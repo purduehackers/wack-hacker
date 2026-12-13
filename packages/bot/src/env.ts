@@ -18,6 +18,8 @@
 import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
 
+import { previewConfig } from "./integrations/commit-overflow.ts";
+
 /**
  * A credential, presented verbatim.
  *
@@ -78,6 +80,7 @@ export const env = createEnv({
 
     /** Enables the winter forum bridge only when the shared signing key is set. */
     COMMIT_OVERFLOW_SECRET: z.string().min(32).optional(),
+    COMMIT_OVERFLOW_PREVIEW: previewConfig.optional(),
 
     /** Mirroring #ship posts to ships.purduehackers.com. */
     SHIP_API_KEY: secret,

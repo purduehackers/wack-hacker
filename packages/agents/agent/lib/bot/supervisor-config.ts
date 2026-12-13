@@ -82,6 +82,9 @@ function botEnvironment(source: AgentEnv): BotProcessEnvironment {
     ...(source.COMMIT_OVERFLOW_SECRET === undefined
       ? {}
       : { COMMIT_OVERFLOW_SECRET: source.COMMIT_OVERFLOW_SECRET }),
+    ...(source.COMMIT_OVERFLOW_PREVIEW === undefined
+      ? {}
+      : { COMMIT_OVERFLOW_PREVIEW: source.COMMIT_OVERFLOW_PREVIEW }),
     SHIP_API_KEY: required(source.SHIP_API_KEY, "SHIP_API_KEY"),
     PHACK_API_KEY: required(source.PHACK_API_KEY, "PHACK_API_KEY"),
     GROQ_API_KEY: required(source.GROQ_API_KEY, "GROQ_API_KEY"),

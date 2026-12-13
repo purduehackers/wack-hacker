@@ -2,9 +2,10 @@ import { createHmac } from "node:crypto";
 
 import { DISCORD_IDS, DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { messageOf, Transient } from "@repo/shared/errors";
+import { jsonCodec } from "@repo/shared/json";
 import { Result } from "@repo/shared/result";
 import type { MessageReaction } from "discord.js";
-import { ChannelType } from "discord.js";
+import { ChannelType, Events } from "discord.js";
 import type { Client, Message, ThreadChannel } from "discord.js";
 import { z } from "zod";
 
@@ -13,7 +14,40 @@ import type { Schedule } from "../framework/schedules.ts";
 
 const FORUM = DISCORD_IDS.channels.COMMIT_OVERFLOW;
 export const SITE = "https://commit.purduehackers.com";
-type Bridge = { secret: string; optedOut: (owner: string) => Promise<boolean> };
+export const previewConfig = jsonCodec(
+  z.strictObject({
+    owner: z.string().regex(/^\d{15,22}$/u),
+    thread: z.string().regex(/^\d{15,22}$/u),
+    origin: z
+      .string()
+      .regex(/^https:\/\/commit-overflow-website-git-[a-z0-9-]+-purdue-hackers\.vercel\.app$/u),
+    secret: z.string().min(32),
+    access: z.string().min(16),
+  }),
+);
+export type PreviewConfig = z.output<typeof previewConfig>;
+export const PREVIEW_END = Date.parse("2026-12-21T06:00:00-05:00");
+export type Bridge = {
+  secret: string;
+  optedOut: (owner: string) => Promise<boolean>;
+  preview?: PreviewConfig;
+};
+export function bridgeFor(
+  secret: string | undefined,
+  preview: PreviewConfig | undefined,
+  optedOut: Bridge["optedOut"],
+): Bridge | undefined {
+  if (secret) return { secret, optedOut };
+  if (preview && Date.now() < PREVIEW_END) return { secret: preview.secret, preview, optedOut };
+  return undefined;
+}
+function inScope(thread: ThreadChannel, bridge: Bridge) {
+  const p = bridge.preview;
+  return (
+    seasonThread(thread) &&
+    (!p || (Date.now() < PREVIEW_END && p.thread === thread.id && p.owner === thread.ownerId))
+  );
+}
 const WELCOME = "Welcome to Commit Overflow!";
 const GREEN = "1054579874616066068";
 export const isMarker = (name: string | undefined, id: string | undefined) =>
@@ -48,9 +82,13 @@ const accepted = z.union([
   z.object({ state: z.literal("ok"), handle: z.string(), accepted: z.array(z.string()) }),
   z.object({ state: z.enum(["duplicate", "stale"]) }),
 ]);
-async function deliver(secret: string, snapshot: unknown) {
-  const response = await fetch(SITE + "/api/discord", {
-    ...signedRequest(JSON.stringify(snapshot), secret),
+async function deliver(secret: string, snapshot: unknown, preview?: PreviewConfig) {
+  const signed = signedRequest(JSON.stringify(snapshot), secret);
+  const response = await fetch((preview?.origin ?? SITE) + "/api/discord", {
+    ...signed,
+    headers: preview
+      ? { ...signed.headers, "x-vercel-protection-bypass": preview.access }
+      : signed.headers,
     redirect: "error",
     signal: AbortSignal.timeout(12_000),
   });
@@ -181,11 +219,12 @@ export async function reconcile(
   deleted = false,
   publish = deliver,
 ) {
+  if (!inScope(thread, bridge)) return;
   const collected = await collectThread(thread, bridge.optedOut, deleted);
   if (!collected) return;
   const { snapshot, approved, unmarked, historyRows } = collected;
-  const result = await publish(bridge.secret, snapshot);
-  if (deleted || result.state !== "ok" || thread.archived) return;
+  const result = await publish(bridge.secret, snapshot, bridge.preview);
+  if (bridge.preview || deleted || result.state !== "ok" || thread.archived) return;
   const { owner } = snapshot;
   await acknowledge(approved, unmarked, new Set(result.accepted), thread.client.user.id);
   await enroll(thread, owner, historyRows, result.handle);
@@ -231,7 +270,7 @@ async function acknowledge(
 
 const running = new Map<string, Promise<void>>();
 async function sync(thread: ThreadChannel, bridge: Bridge, deleted = false) {
-  if (!seasonThread(thread)) return;
+  if (!inScope(thread, bridge)) return;
   const prior = running.get(thread.id);
   const next = (prior ?? Promise.resolve())
     .catch(() => undefined)
@@ -252,7 +291,10 @@ function guarded(action: () => Promise<void>) {
 }
 function refresh(client: Client<true>, id: string, bridge: Bridge) {
   return guarded(async () => {
-    const channel = client.channels.cache.get(id);
+    if (bridge.preview && (id !== bridge.preview.thread || Date.now() >= PREVIEW_END)) return;
+    const channel =
+      client.channels.cache.get(id) ??
+      (bridge.preview ? await client.channels.fetch(id) : undefined);
     if (channel?.isThread()) await sync(channel, bridge);
   });
 }
@@ -263,6 +305,20 @@ async function pin(client: Client<true>, id: string, messageId: string, actor: s
   if (!message.pinnable || message.pinned) return;
   if (actor === thread.ownerId || (await moderator(message, actor, thread.ownerId)))
     await message.pin();
+}
+// Catch changes missed while this gateway was offline, then rely on events.
+export function attachPreviewRecovery(client: Client<true>, bridge: Bridge) {
+  const preview = bridge.preview;
+  if (!preview) return;
+  const catchUp = () => {
+    void refresh(client, preview.thread, bridge).then((result) => {
+      if (Result.isError(result)) console.warn("Commit Overflow preview recovery failed");
+      else console.info("Commit Overflow preview recovery complete");
+    });
+  };
+  client.on(Events.ShardResume, catchUp);
+  client.on(Events.ShardReady, catchUp);
+  catchUp();
 }
 export function commitEvents(bridge: Bridge | undefined): AnyEventHandler[] {
   if (!bridge) return [];
@@ -297,7 +353,7 @@ export function commitEvents(bridge: Bridge | undefined): AnyEventHandler[] {
       kind: "reactionAdd",
       name: "commit-overflow.mark",
       handle: ({ reaction, user }, { client }) =>
-        reaction.emoji.name === "📌"
+        !bridge.preview && reaction.emoji.name === "📌"
           ? guarded(() => pin(client, reaction.message.channelId, reaction.message.id, user.id))
           : isMarker(reaction.emoji.name ?? undefined, reaction.emoji.id ?? undefined)
             ? refresh(client, reaction.message.channelId, bridge)

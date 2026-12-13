@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, setSystemTime } from "bun:test";
 import { createHmac } from "node:crypto";
 
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
@@ -7,6 +7,9 @@ import { ChannelType, type ThreadChannel } from "discord.js";
 import {
   ANNOUNCEMENT_THREAD,
   collectThread,
+  bridgeFor,
+  previewConfig,
+  PREVIEW_END,
   allowedReactor,
   commitEvents,
   isMarker,
@@ -109,10 +112,11 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
       },
     };
   };
+  const published = post("published", "maker", "maker");
   const messages = new Map<string, unknown>();
   for (const entry of [
     post(id, "maker", "maker"),
-    post("published", "maker", "maker"),
+    published,
     post("tooEarly", "maker", "maker"),
     post("reply", "another", "maker"),
     post("unmarked", "maker"),
@@ -147,7 +151,7 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
   };
   // The gateway supplies a Discord.js channel. Narrow the fixture at the same boundary.
   if (!isPublicThread(thread)) throw new Error("Invalid forum fixture");
-  return { thread, actions };
+  return { thread, actions, unmark: () => published.reactions.cache.clear() };
 }
 test("only publishes owner updates with an approved marker, then acknowledges accepted messages and enrolls once", async () => {
   const { thread, actions } = forumThread();
@@ -205,4 +209,62 @@ test("the preview reader gets the same marked posts without Discord writes", asy
   expect(collected?.snapshot).not.toHaveProperty("handle");
   expect(collected?.snapshot.posts.map((p) => p.message)).toEqual(["published", "tooEarly"]);
   expect(actions).toHaveLength(0);
+});
+
+test("a preview publishes marks and unmarks only for the selected owner and project, with zero Discord writes", async () => {
+  setSystemTime(new Date(PREVIEW_END - 60_000));
+  try {
+    const { thread, actions, unmark } = forumThread();
+    const preview = {
+      owner: "maker",
+      thread: thread.id,
+      secret: "p".repeat(32),
+      access: "x".repeat(32),
+      origin: "https://commit-overflow-website-git-test-purdue-hackers.vercel.app",
+    };
+    const target = bridgeFor(undefined, preview, bridge.optedOut);
+    if (!target) throw new Error("Preview did not start");
+    const frames: unknown[] = [];
+    const publish = async (secret: string, snapshot: unknown, config?: unknown) => {
+      expect(secret).toBe(preview.secret);
+      expect(config).toBe(preview);
+      frames.push(snapshot);
+      return { state: "ok" as const, handle: "builder", accepted: ["published"] };
+    };
+    await reconcile(thread, target, false, publish);
+    expect(frames[0]).toMatchObject({ posts: [{ message: "published" }, { message: "tooEarly" }] });
+    unmark();
+    await reconcile(thread, target, false, publish);
+    expect(frames[1]).toMatchObject({ posts: [{ message: "tooEarly" }] });
+    await reconcile(
+      forumThread(DISCORD_IDS.channels.COMMIT_OVERFLOW, "other").thread,
+      target,
+      false,
+      publish,
+    );
+    await reconcile(thread, { ...target, preview: { ...preview, owner: "other" } }, false, publish);
+    expect(bridgeFor(bridge.secret, preview, bridge.optedOut)?.preview).toBeUndefined();
+    setSystemTime(new Date(PREVIEW_END));
+    expect(bridgeFor(undefined, preview, bridge.optedOut)).toBeUndefined();
+    await reconcile(thread, target, false, publish);
+    expect(frames).toHaveLength(2);
+    expect(actions).toHaveLength(0);
+  } finally {
+    setSystemTime();
+  }
+});
+test("preview credentials are only sent to a protected Commit Overflow branch", () => {
+  const options = {
+    owner: "800000000000000000",
+    thread: "900000000000000000",
+    secret: "a".repeat(32),
+    access: "b".repeat(32),
+  };
+  const parse = (origin: string) =>
+    previewConfig.safeParse(JSON.stringify({ ...options, origin })).success;
+  expect(parse("https://commit-overflow-website-git-test-purdue-hackers.vercel.app")).toBe(true);
+  expect(parse("https://commit.purduehackers.com")).toBe(false);
+  expect(
+    parse("https://commit-overflow-website-git-test-purdue-hackers.vercel.app.example.com"),
+  ).toBe(false);
 });

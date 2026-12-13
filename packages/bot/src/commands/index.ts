@@ -62,7 +62,7 @@ export function buildCommands(deps: CommandDeps): Result<readonly SlashCommand[]
 
   return Result.ok([
     ping,
-    commitCommand(deps.redis, deps.commitSecret),
+    ...(deps.commitSecret ? [commitCommand(deps.redis, deps.commitSecret)] : []),
     privacyCommand(deps.redis),
     hackNightCommand({ dashboard: dashboard.value, cms, drops, directory }),
     imageDropCommand({ cms, drops, directory }),

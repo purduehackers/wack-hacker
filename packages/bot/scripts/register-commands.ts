@@ -31,7 +31,7 @@ const credentialsSchema = z.object({
 
 const registrationBody: readonly RESTPostAPIChatInputApplicationCommandsJSONBody[] = [
   ping.builder.toJSON(),
-  commitOverflow.toJSON(),
+  ...(process.env["REGISTER_COMMIT_OVERFLOW"] === "true" ? [commitOverflow.toJSON()] : []),
   privacy.toJSON(),
   hackNight.toJSON(),
   imageDrop.toJSON(),

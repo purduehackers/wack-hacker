@@ -118,7 +118,7 @@ Before rollout, configure `PHACK_TOKEN` on the agent deployment and standalone b
 
 ## Commit Overflow
 
-Set `COMMIT_OVERFLOW_SECRET` to the same random signing key as the [website](https://github.com/purduehackers/commit-overflow-website). Leave it unset to disable forum sync, roles and pins. The supervisor forwards it to the bot at startup. The bot needs no ID or Turso credentials. After a merge, the existing guild registration job includes `/commit-overflow view [user]` for a public project link, update count and days toward the badge.
+Set `COMMIT_OVERFLOW_SECRET` to the same random signing key as the [website](https://github.com/purduehackers/commit-overflow-website). Leave it unset to disable forum sync, roles and pins. The supervisor forwards it to the bot at startup. The bot needs no ID or Turso credentials. At launch, enable the GitHub repository variable `REGISTER_COMMIT_OVERFLOW=true` for the regular guild registration job to include `/commit-overflow view [user]` for a public project link, update count and days toward the badge.
 
 Only the winter forum in `packages/shared/src/discord/constants.ts` participates. A new project thread enrolls its owner and gets a pinned guide. The owner, an organizer or a Hack Bishop can mark the owner's updates with 🟩 or the server green square. The starter and other people's replies stay out of the feed. ✅ means the site accepted that message. 📌 pins a message in Discord. Wack Hacker respects the existing global publishing opt-out.
 
@@ -128,15 +128,13 @@ For rollout, migrate and configure the website first. Verify the bot can read th
 
 ### Test one project on a protected preview
 
-The preview runner reads only the selected owner's project in the winter forum. It skips the pinned forum announcement and uses the normal opt-out, reaction and snapshot logic. It never connects to the Discord gateway, posts messages, changes roles, pins or reacts.
+Wack Hacker uses its existing Discord connection for rehearsals. Leave the production signing key unset. Set the sensitive `COMMIT_OVERFLOW_PREVIEW` variable on the supervisor to a JSON object with these fields.
 
-The protected Wack Hacker preview runs the reader as a standalone function. Each Vercel Queue delivery schedules the next check in 20 seconds. The message carries only a sequence number. Redis holds the active deployment ID, last digest and thread ID. The website gets an HMAC-signed snapshot when it changes or after three hours. ID Directory supplies names and handles.
+- `owner` and `thread` are the exact Discord IDs of the tester and their project thread.
+- `origin` is the registered website preview branch URL without a trailing slash.
+- `secret` matches the preview website's isolated signing key.
+- `access` is a dedicated website deployment protection automation secret.
 
-Build with `bun packages/bot/scripts/build-commit-overflow-preview.ts <directory>` from the repository root. Use a fresh directory linked to `wack-hacker-v2` in the Purdue Hackers team. Deploy from that directory with `vercel deploy --prebuilt` to preview only. The bot project already has `DISCORD_BOT_TOKEN` and `REDIS_URL`. Supply four runtime variables to that deployment from a trusted shell using `-e NAME` for each.
+After startup or a gateway reconnect, the bot reads the selected thread once. A 🟩 or server green square addition or removal triggers an immediate sync. Message edits, replies and deletions use the same handler. Only that thread and owner can reach the protected site. The preview has no timer, role grants, pins, command registration, acknowledgments or welcome posts.
 
-- `COMMIT_OVERFLOW_PREVIEW_OWNER` selects the same Discord ID as the preview site.
-- `COMMIT_OVERFLOW_PREVIEW_URL` is the website branch origin without a trailing slash.
-- `COMMIT_OVERFLOW_PREVIEW_KEY` matches the website preview's separate signing key.
-- `COMMIT_OVERFLOW_PREVIEW_ACCESS` is a dedicated website deployment protection automation secret.
-
-Use authenticated `vercel curl` on that deployment. POST the hex HMAC-SHA256 of the worker deployment ID using the preview key to `/api/control?start`. GET `/api/control` twice to check the sequence advances. Starting a new deployment supersedes the old one. The runner stops December 21, 2026 at 6 am Indianapolis time. Revoke the rehearsal automation secret at cutover. The supervised gateway handles the live event after rollout.
+Test with a reply from the thread owner. Add 🟩, verify the update on the preview and remove 🟩 to check it disappears. At cutover, remove the preview variable, revoke its automation secret and follow the rollout instructions above. The preview stops accepting events at 6 am Indianapolis time on December 21, 2026. Setting a live signing key selects live mode immediately.
