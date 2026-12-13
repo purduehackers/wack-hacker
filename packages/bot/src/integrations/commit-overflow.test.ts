@@ -5,6 +5,8 @@ import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
 import { ChannelType, type ThreadChannel } from "discord.js";
 
 import {
+  ANNOUNCEMENT_THREAD,
+  collectThread,
   allowedReactor,
   commitEvents,
   isMarker,
@@ -52,7 +54,7 @@ function isPublicThread(value: { type: ChannelType }): value is ThreadChannel {
     "send" in value
   );
 }
-function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW) {
+function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id = "topic") {
   const actions: string[] = [];
   const log = (s: string) => actions.push(s);
   const roles = new Set<string>();
@@ -104,7 +106,7 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW) {
   };
   const messages = new Map<string, unknown>();
   for (const entry of [
-    post("topic", "maker", "maker"),
+    post(id, "maker", "maker"),
     post("published", "maker", "maker"),
     post("tooEarly", "maker", "maker"),
     post("reply", "another", "maker"),
@@ -114,7 +116,7 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW) {
   ])
     messages.set(entry.id, entry);
   const thread = {
-    id: "topic",
+    id,
     guild,
     guildId: DISCORD_GUILD_ID,
     ownerId: "maker",
@@ -183,5 +185,17 @@ test("a global opt-out prevents any publication or enrollment", async () => {
   await reconcile(thread, { ...bridge, optedOut: async () => true }, false, async () => {
     throw new Error("should not send");
   });
+  expect(actions).toHaveLength(0);
+});
+
+test("the announcement belongs to an organizer without using up their project", async () => {
+  const notice = forumThread(DISCORD_IDS.channels.COMMIT_OVERFLOW, ANNOUNCEMENT_THREAD);
+  expect(await collectThread(notice.thread, bridge.optedOut)).toBeUndefined();
+  expect(notice.actions).toHaveLength(0);
+});
+test("the preview reader gets the same marked posts without Discord writes", async () => {
+  const { thread, actions } = forumThread();
+  const collected = await collectThread(thread, bridge.optedOut);
+  expect(collected?.snapshot.posts.map((p) => p.message)).toEqual(["published", "tooEarly"]);
   expect(actions).toHaveLength(0);
 });

@@ -125,3 +125,16 @@ Only the winter forum in `packages/shared/src/discord/constants.ts` participates
 The bot signs each complete snapshot for `https://commit.purduehackers.com/api/discord`. Edits, removals, unmarks and deletions resync the thread. Every three hours the bot scans active and archived threads for missed updates and expiring attachment URLs. It avoids sending messages or changing roles in archived threads. The website owns season dates, active-day counts, claims and covers.
 
 For rollout, migrate and configure the website first. Verify the bot can read thread history, send in threads, react, pin and grant the season role. Set the secret on the agent deployment last. Disable the bridge by removing that variable and restarting the supervised bot. The integration tests use local Discord doubles and a fake publisher.
+
+### Test one project on a protected preview
+
+The preview runner reads only the selected owner's project in the winter forum. It skips the pinned forum announcement and uses the normal opt-out, reaction and snapshot logic. It never connects to the Discord gateway, posts messages, changes roles, pins or reacts.
+
+Use the bot's existing `DISCORD_BOT_TOKEN` and `REDIS_URL`. Configure the following in an ignored environment file.
+
+- Set `COMMIT_OVERFLOW_PREVIEW_OWNER` to the same tester Discord ID as the preview site.
+- Set `COMMIT_OVERFLOW_PREVIEW_URL` to the registered website branch URL without a trailing slash.
+- Set `COMMIT_OVERFLOW_PREVIEW_KEY` to the preview site's separate `COMMIT_OVERFLOW_SECRET`.
+- Set `COMMIT_OVERFLOW_PROJECT_DIR` to a directory linked to the website with the Vercel CLI. Sign in to the Purdue Hackers team to access the protected preview.
+
+From `packages/bot`, run `bun --env-file=/path/to/preview.env scripts/preview-commit-overflow.ts --once` to check the connection and sync once. Omit `--once` to poll every 20 seconds until December 21, 2026 at 6 am Indianapolis time. Start a project thread, add a separate reply as the owner, mark the reply with 🟩 and refresh `/me` on the website to claim the page.

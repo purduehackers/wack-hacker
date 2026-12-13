@@ -18,7 +18,10 @@ const WELCOME = "Welcome to Commit Overflow!";
 const GREEN = "1054579874616066068";
 export const isMarker = (name: string | undefined, id: string | undefined) =>
   id === GREEN || name === "🟩";
-const seasonThread = (thread: ThreadChannel) =>
+// The organizer's pinned guide must never occupy their one project slot.
+export const ANNOUNCEMENT_THREAD = "1581764114433450064";
+export const seasonThread = (thread: ThreadChannel) =>
+  thread.id !== ANNOUNCEMENT_THREAD &&
   thread.guildId === DISCORD_GUILD_ID &&
   thread.parentId === FORUM &&
   thread.type === ChannelType.PublicThread;
@@ -116,7 +119,7 @@ function publication(message: Message, historyRows: readonly Message[]) {
   return {
     message: message.id,
     author: message.author.id,
-    content: message.cleanContent,
+    content: message.cleanContent ?? message.content,
     posted: message.createdTimestamp,
     attachments,
     replies: historyRows.filter((m) => !m.author.bot && m.reference?.messageId === message.id)
@@ -124,14 +127,12 @@ function publication(message: Message, historyRows: readonly Message[]) {
   };
 }
 
-export async function reconcile(
+export async function collectThread(
   thread: ThreadChannel,
-  bridge: Bridge,
+  optedOut: Bridge["optedOut"],
   deleted = false,
-  publish = deliver,
 ) {
   if (!seasonThread(thread) || !thread.ownerId) return;
-  const { secret, optedOut } = bridge;
   const observed = Date.now();
   const owner = thread.ownerId;
   const common = {
@@ -140,12 +141,16 @@ export async function reconcile(
     thread: thread.id,
     owner,
     observed,
-    title: thread.name,
+    title: deleted ? "Removed" : thread.name,
     created: thread.createdTimestamp ?? observed,
   };
   if (deleted) {
-    await publish(secret, { ...common, deleted: true, handle: "removed", posts: [] });
-    return;
+    return {
+      snapshot: { ...common, deleted: true, handle: "removed", posts: [] },
+      historyRows: [],
+      approved: [],
+      unmarked: [],
+    };
   }
   if (await optedOut(owner)) return;
   const historyRows = await history(thread);
@@ -158,12 +163,30 @@ export async function reconcile(
     if (await marked(message, owner)) approved.push(message);
     else if (message.reactions.cache.get("✅")?.me) unmarked.push(message);
   }
-  const result = await publish(secret, {
-    ...common,
-    handle: starter.author.username,
-    posts: approved.map((m) => publication(m, historyRows)),
-  });
-  if (result.state !== "ok" || thread.archived) return;
+  return {
+    snapshot: {
+      ...common,
+      handle: starter.author.username,
+      posts: approved.map((m) => publication(m, historyRows)),
+    },
+    historyRows,
+    approved,
+    unmarked,
+  };
+}
+
+export async function reconcile(
+  thread: ThreadChannel,
+  bridge: Bridge,
+  deleted = false,
+  publish = deliver,
+) {
+  const collected = await collectThread(thread, bridge.optedOut, deleted);
+  if (!collected) return;
+  const { snapshot, approved, unmarked, historyRows } = collected;
+  const result = await publish(bridge.secret, snapshot);
+  if (deleted || result.state !== "ok" || thread.archived) return;
+  const { owner } = snapshot;
   await acknowledge(approved, unmarked, new Set(result.accepted), thread.client.user.id);
   await enroll(thread, owner, historyRows, result.handle);
 }
