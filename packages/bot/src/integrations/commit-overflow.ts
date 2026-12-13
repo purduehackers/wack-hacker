@@ -167,6 +167,7 @@ export async function collectThread(
     snapshot: {
       ...common,
       handle: starter.author.username,
+      avatarHash: starter.author.avatar,
       posts: approved.map((m) => publication(m, historyRows)),
     },
     historyRows,

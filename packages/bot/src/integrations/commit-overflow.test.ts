@@ -91,7 +91,12 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
       });
     return {
       id,
-      author: { id: author, username: author, bot: false },
+      author: {
+        id: author,
+        username: author,
+        avatar: (author === "maker" ? "a" : "b").repeat(32),
+        bot: false,
+      },
       guild,
       createdTimestamp: 1,
       attachments: new Map(),
@@ -155,6 +160,7 @@ test("only publishes owner updates with an approved marker, then acknowledges ac
   expect(snapshots[0]).toMatchObject({
     thread: "topic",
     owner: "maker",
+    avatarHash: "a".repeat(32),
     posts: [
       { message: "published", content: "body published", replies: 1 },
       { message: "tooEarly", replies: 0 },
