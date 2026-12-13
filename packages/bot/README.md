@@ -130,11 +130,13 @@ For rollout, migrate and configure the website first. Verify the bot can read th
 
 The preview runner reads only the selected owner's project in the winter forum. It skips the pinned forum announcement and uses the normal opt-out, reaction and snapshot logic. It never connects to the Discord gateway, posts messages, changes roles, pins or reacts.
 
-Use the bot's existing `DISCORD_BOT_TOKEN` and `REDIS_URL`. Configure the following in an ignored environment file.
+The protected Wack Hacker preview runs the reader as a standalone function. Each Vercel Queue delivery schedules the next check in 20 seconds. The message carries only a sequence number. Redis holds the active deployment ID, last digest and thread ID. The website gets an HMAC-signed snapshot when it changes or after three hours. ID Directory supplies names and handles.
 
-- Set `COMMIT_OVERFLOW_PREVIEW_OWNER` to the same tester Discord ID as the preview site.
-- Set `COMMIT_OVERFLOW_PREVIEW_URL` to the registered website branch URL without a trailing slash.
-- Set `COMMIT_OVERFLOW_PREVIEW_KEY` to the preview site's separate `COMMIT_OVERFLOW_SECRET`.
-- Set `COMMIT_OVERFLOW_PROJECT_DIR` to a directory linked to the website with the Vercel CLI. Sign in to the Purdue Hackers team to access the protected preview.
+Build with `bun packages/bot/scripts/build-commit-overflow-preview.ts <directory>` from the repository root. Use a fresh directory linked to `wack-hacker-v2` in the Purdue Hackers team. Deploy from that directory with `vercel deploy --prebuilt` to preview only. The bot project already has `DISCORD_BOT_TOKEN` and `REDIS_URL`. Supply four runtime variables to that deployment from a trusted shell using `-e NAME` for each.
 
-From `packages/bot`, run `bun --env-file=/path/to/preview.env scripts/preview-commit-overflow.ts --once` to check the connection and sync once. Omit `--once` to poll every 20 seconds until December 21, 2026 at 6 am Indianapolis time. Start a project thread, add a separate reply as the owner, mark the reply with 🟩 and refresh `/me` on the website to claim the page.
+- `COMMIT_OVERFLOW_PREVIEW_OWNER` selects the same Discord ID as the preview site.
+- `COMMIT_OVERFLOW_PREVIEW_URL` is the website branch origin without a trailing slash.
+- `COMMIT_OVERFLOW_PREVIEW_KEY` matches the website preview's separate signing key.
+- `COMMIT_OVERFLOW_PREVIEW_ACCESS` is a dedicated website deployment protection automation secret.
+
+Use authenticated `vercel curl` on that deployment. POST the hex HMAC-SHA256 of the worker deployment ID using the preview key to `/api/control?start`. GET `/api/control` twice to check the sequence advances. Starting a new deployment supersedes the old one. The runner stops December 21, 2026 at 6 am Indianapolis time. Revoke the rehearsal automation secret at cutover. The supervised gateway handles the live event after rollout.

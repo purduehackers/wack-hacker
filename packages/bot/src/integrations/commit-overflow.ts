@@ -146,7 +146,7 @@ export async function collectThread(
   };
   if (deleted) {
     return {
-      snapshot: { ...common, deleted: true, handle: "removed", posts: [] },
+      snapshot: { ...common, deleted: true, posts: [] },
       historyRows: [],
       approved: [],
       unmarked: [],
@@ -166,7 +166,6 @@ export async function collectThread(
   return {
     snapshot: {
       ...common,
-      handle: starter.author.username,
       avatarHash: starter.author.avatar,
       posts: approved.map((m) => publication(m, historyRows)),
     },

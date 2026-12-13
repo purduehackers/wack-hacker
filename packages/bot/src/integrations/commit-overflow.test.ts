@@ -202,6 +202,7 @@ test("the announcement belongs to an organizer without using up their project", 
 test("the preview reader gets the same marked posts without Discord writes", async () => {
   const { thread, actions } = forumThread();
   const collected = await collectThread(thread, bridge.optedOut);
+  expect(collected?.snapshot).not.toHaveProperty("handle");
   expect(collected?.snapshot.posts.map((p) => p.message)).toEqual(["published", "tooEarly"]);
   expect(actions).toHaveLength(0);
 });
