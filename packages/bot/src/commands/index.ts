@@ -22,6 +22,7 @@ import { createDashboardWriter } from "../integrations/dashboard.ts";
 import { createEventDirectory } from "../integrations/event-directory.ts";
 import { createImageDropStore } from "../integrations/image-drop.ts";
 import { createPhackLinkWriter } from "../integrations/phack-links.ts";
+import { commitCommand } from "./commit-overflow.ts";
 import { hackNightCommand } from "./hack-night.ts";
 import { imageDropCommand } from "./image-drop.ts";
 import { phackCommand } from "./phack.ts";
@@ -29,6 +30,7 @@ import { ping } from "./ping.ts";
 import { privacyCommand } from "./privacy.ts";
 
 export interface CommandDeps {
+  readonly commitSecret?: string | undefined;
   readonly redis: RedisClient;
   readonly vercelToken: string;
   readonly phackToken: string;
@@ -60,6 +62,7 @@ export function buildCommands(deps: CommandDeps): Result<readonly SlashCommand[]
 
   return Result.ok([
     ping,
+    ...(deps.commitSecret ? [commitCommand(deps.redis, deps.commitSecret)] : []),
     privacyCommand(deps.redis),
     hackNightCommand({ dashboard: dashboard.value, cms, drops, directory }),
     imageDropCommand({ cms, drops, directory }),

@@ -119,3 +119,4 @@ jobs:
           # The script refuses to run unless this matches the guild id compiled into
           # @repo/shared/discord, so a misconfigured secret cannot register elsewhere.
           CONFIRM_COMMAND_GUILD: "772576325897945119"
+          REGISTER_COMMIT_OVERFLOW: ${{ vars.REGISTER_COMMIT_OVERFLOW }}

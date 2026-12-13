@@ -40,6 +40,8 @@ import { traceOperation } from "./observability.ts";
  */
 type EventKind =
   | "mention"
+  | "threadCreate"
+  | "threadDelete"
   | "message"
   | "messageUpdate"
   | "messageDelete"
@@ -57,6 +59,8 @@ interface EventContext {
 export type ReactorLike = ClientEvents[Events.MessageReactionAdd][1];
 
 interface EventPayloads {
+  threadCreate: ClientEvents[Events.ThreadCreate][0];
+  threadDelete: ClientEvents[Events.ThreadDelete][0];
   mention: ClientEvents[Events.MessageCreate][0];
   message: ClientEvents[Events.MessageCreate][0];
   messageUpdate: {
@@ -145,6 +149,8 @@ type Registry = { [K in EventKind]: EventHandler<K>[] };
 function buildRegistry(declared: readonly AnyEventHandler[]): Registry {
   const registry: Registry = {
     mention: [],
+    threadCreate: [],
+    threadDelete: [],
     message: [],
     messageUpdate: [],
     messageDelete: [],
@@ -156,6 +162,12 @@ function buildRegistry(declared: readonly AnyEventHandler[]): Registry {
   for (const handler of declared) {
     // Switching on the discriminant is what narrows each handler to its kind.
     switch (handler.kind) {
+      case "threadCreate":
+        registry.threadCreate.push(handler);
+        break;
+      case "threadDelete":
+        registry.threadDelete.push(handler);
+        break;
       case "mention":
         registry.mention.push(handler);
         break;
@@ -297,6 +309,7 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
     });
   });
 
+  attachThreads(client, deps, registry, guard);
   client.on(Events.MessageReactionAdd, (reaction, user) => {
     guard("event.router.reactionAdd", async () => {
       if (user.bot) return;
@@ -331,5 +344,25 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
         deps,
       );
     });
+  });
+}
+
+function attachThreads(
+  client: Client<true>,
+  deps: RouterDeps,
+  registry: Registry,
+  guard: (op: string, work: () => Promise<void>) => void,
+) {
+  const botUserId = client.user.id;
+  client.on(Events.ThreadCreate, (thread, newlyCreated) => {
+    if (!newlyCreated) return;
+    guard("event.router.threadCreate", () =>
+      runAll(registry.threadCreate, thread, { client, botUserId, isBotMention: false }, deps),
+    );
+  });
+  client.on(Events.ThreadDelete, (thread) => {
+    guard("event.router.threadDelete", () =>
+      runAll(registry.threadDelete, thread, { client, botUserId, isBotMention: false }, deps),
+    );
   });
 }

@@ -103,6 +103,8 @@ export const env = createEnv({
     DISCORD_BOT_CLIENT_ID: secret.optional(),
     AGENT_URL: httpUrl.optional(),
     DASHBOARD_GLOBAL_CONFIG: secret.optional(),
+    COMMIT_OVERFLOW_SECRET: z.string().min(32).optional(),
+    COMMIT_OVERFLOW_PREVIEW: secret.optional(),
     SHIP_API_KEY: secret.optional(),
     PHACK_API_KEY: secret.optional(),
     GROQ_API_KEY: secret.optional(),

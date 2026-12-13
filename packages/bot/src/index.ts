@@ -21,6 +21,7 @@
 import { createConversationStore, type ConversationStore } from "@repo/shared/conversations";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { messageOf } from "@repo/shared/errors";
+import { isOptedOut } from "@repo/shared/privacy";
 import { getRedis } from "@repo/shared/redis";
 import type { RedisClient } from "@repo/shared/redis";
 import { Result } from "@repo/shared/result";
@@ -45,6 +46,7 @@ import { installSignalHandlers, onShutdown, shutdown } from "./framework/lifecyc
 import { consoleReporter } from "./framework/observability.ts";
 import { startScheduler } from "./framework/schedules.ts";
 import { startServer } from "./framework/server.ts";
+import { bridgeFor, attachPreviewRecovery } from "./integrations/commit-overflow.ts";
 import { buildSchedules } from "./schedules/index.ts";
 import { createConversationFlow } from "./utils/conversation/index.ts";
 
@@ -110,8 +112,27 @@ function logStartupSummary(input: {
   );
 }
 
+function configuredCommands(redis: RedisClient) {
+  const built = buildCommands({
+    commitSecret: env.COMMIT_OVERFLOW_SECRET,
+    redis,
+    phackToken: env.PHACK_TOKEN,
+    phackUrl: env.PHACK_URL,
+    vercelToken: env.VERCEL_API_TOKEN,
+    dashboardGlobalConfig: env.DASHBOARD_GLOBAL_CONFIG,
+    cmsApiKey: env.PAYLOAD_CMS_API_KEY,
+    reporter: consoleReporter,
+  });
+  if (Result.isError(built)) {
+    console.error(`startup aborted: ${messageOf(built.error)}`);
+    process.exit(1);
+  }
+  return built.value;
+}
+
 function configuredSchedules(redis: RedisClient) {
   return buildSchedules({
+    commitSecret: env.COMMIT_OVERFLOW_SECRET,
     redis,
     cmsApiKey: env.PAYLOAD_CMS_API_KEY,
     socials: { accountId: env.INSTAGRAM_USER_ID, token: env.INSTAGRAM_ACCESS_TOKEN },
@@ -132,20 +153,7 @@ async function main(): Promise<void> {
     url: env.REDIS_URL,
   });
 
-  const built = buildCommands({
-    redis,
-    phackToken: env.PHACK_TOKEN,
-    phackUrl: env.PHACK_URL,
-    vercelToken: env.VERCEL_API_TOKEN,
-    dashboardGlobalConfig: env.DASHBOARD_GLOBAL_CONFIG,
-    cmsApiKey: env.PAYLOAD_CMS_API_KEY,
-    reporter: consoleReporter,
-  });
-  if (Result.isError(built)) {
-    console.error(`startup aborted: ${messageOf(built.error)}`);
-    process.exit(1);
-  }
-  const commands = built.value;
+  const commands = configuredCommands(redis);
 
   let operationalReady = false;
   const conversations = createConversationStore({ redis });
@@ -184,7 +192,11 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const commitBridge = bridgeFor(env.COMMIT_OVERFLOW_SECRET, env.COMMIT_OVERFLOW_PREVIEW, (id) =>
+    isOptedOut(redis, id),
+  );
   const handlers = buildEventHandlers({
+    commitBridge,
     redis,
     agent: flow,
     reporter: consoleReporter,
@@ -201,6 +213,7 @@ async function main(): Promise<void> {
     dedup: createDeduplicator(redis),
   });
 
+  if (commitBridge?.preview) attachPreviewRecovery(ready, commitBridge);
   const scheduler = startScheduler({
     schedules: configuredSchedules(redis),
     client: ready,

@@ -19,6 +19,7 @@ import { createTurnMessageStore } from "../agent/turn-messages.ts";
 import { createDeduplicator } from "../framework/dedup.ts";
 import type { AnyEventHandler } from "../framework/events.ts";
 import { createCmsClient } from "../integrations/cms.ts";
+import { commitEvents, type Bridge } from "../integrations/commit-overflow.ts";
 import { createGitHubCodeClient } from "../integrations/github-code.ts";
 import { createImageDropStore } from "../integrations/image-drop.ts";
 import { createShipsClient } from "../integrations/ships.ts";
@@ -37,6 +38,7 @@ import { rsvpReminder } from "./rsvp-reminder.ts";
 import { createTranscriber, transcribeVoiceMessage } from "./transcribe-voice-message.ts";
 
 export interface EventDeps {
+  readonly commitBridge?: Bridge | undefined;
   readonly redis: RedisClient;
   readonly agent: ConversationFlow;
   readonly reporter: Reporter;
@@ -56,6 +58,7 @@ export function buildEventHandlers(deps: EventDeps): readonly AnyEventHandler[] 
   const gateway = createGateway({ apiKey: deps.vercelToken, teamIdOrSlug: "purdue-hackers" });
 
   return [
+    ...commitEvents(deps.commitBridge),
     agentChat({ agent: deps.agent }),
     conversationDone({ agent: deps.agent, turnMessages }),
     chatFeedback({ turnMessages, reporter: deps.reporter }),
