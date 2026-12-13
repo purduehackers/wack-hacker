@@ -1,0 +1,187 @@
+import { expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
+import { ChannelType, type ThreadChannel } from "discord.js";
+
+import {
+  allowedReactor,
+  commitEvents,
+  isMarker,
+  reconcile,
+  signedRequest,
+} from "./commit-overflow.ts";
+
+const bridge = { secret: "a".repeat(32), optedOut: async () => false };
+
+test("the winter forum has an explicit opt-in and known green markers", () => {
+  expect(commitEvents(undefined)).toHaveLength(0);
+  expect(commitEvents(bridge).map((e) => e.kind)).toEqual([
+    "threadCreate",
+    "threadDelete",
+    "message",
+    "messageUpdate",
+    "messageDelete",
+    "reactionAdd",
+    "reactionRemove",
+  ]);
+  expect(isMarker("🟩", undefined)).toBe(true);
+  expect(isMarker("gh_green_square", "1054579874616066068")).toBe(true);
+  expect(isMarker("gh_green_square", "bogus")).toBe(false);
+  expect(isMarker("✅", undefined)).toBe(false);
+  expect(allowedReactor("maker", "maker", [])).toBe(true);
+  expect(allowedReactor("other", "maker", [])).toBe(false);
+  expect(allowedReactor("helper", "maker", [DISCORD_IDS.roles.ORGANIZER])).toBe(true);
+  expect(allowedReactor("helper", "maker", [DISCORD_IDS.roles.HACK_BISHOP])).toBe(true);
+});
+test("signs exact bytes and the timestamp", () => {
+  const body = JSON.stringify({ content: "a 🟩" });
+  const request = signedRequest(body, "sample", 1_800_000_000_000);
+  expect(request.headers["x-commit-time"]).toBe("1800000000000");
+  expect(request.headers["x-commit-signature"]).toBe(
+    createHmac("sha256", "sample")
+      .update("1800000000000." + body)
+      .digest("hex"),
+  );
+});
+function isPublicThread(value: { type: ChannelType }): value is ThreadChannel {
+  return (
+    value.type === ChannelType.PublicThread &&
+    "messages" in value &&
+    "guild" in value &&
+    "send" in value
+  );
+}
+function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW) {
+  const actions: string[] = [];
+  const log = (s: string) => actions.push(s);
+  const roles = new Set<string>();
+  const guild = {
+    members: {
+      fetch: async () => ({
+        roles: {
+          cache: roles,
+          add: (id: string) => {
+            roles.add(id);
+            log("role:" + id);
+          },
+        },
+      }),
+    },
+  };
+  const post = (id: string, author: string, reactor?: string) => {
+    const cache = new Map<string, unknown>();
+    if (reactor)
+      cache.set("🟩", {
+        emoji: { name: "🟩" },
+        users: { fetch: async () => new Map([[reactor, { id: reactor, bot: false }]]) },
+      });
+    if (id === "removed")
+      cache.set("✅", {
+        emoji: { name: "✅" },
+        me: true,
+        users: {
+          remove: () => {
+            cache.delete("✅");
+            log("removed");
+          },
+        },
+      });
+    return {
+      id,
+      author: { id: author, username: author, bot: false },
+      guild,
+      createdTimestamp: 1,
+      attachments: new Map(),
+      cleanContent: "body " + id,
+      reference: { messageId: id === "reply" ? "published" : undefined },
+      reactions: { cache },
+      react: () => {
+        log("ack:" + id);
+        cache.set("✅", { emoji: { name: "✅" }, me: true });
+      },
+    };
+  };
+  const messages = new Map<string, unknown>();
+  for (const entry of [
+    post("topic", "maker", "maker"),
+    post("published", "maker", "maker"),
+    post("tooEarly", "maker", "maker"),
+    post("reply", "another", "maker"),
+    post("unmarked", "maker"),
+    post("removed", "maker"),
+    post("stranger", "maker", "another"),
+  ])
+    messages.set(entry.id, entry);
+  const thread = {
+    id: "topic",
+    guild,
+    guildId: DISCORD_GUILD_ID,
+    ownerId: "maker",
+    name: "My project",
+    parentId,
+    type: ChannelType.PublicThread,
+    client: { user: { id: "bot" } },
+    messages: { fetch: async () => messages },
+    send: ({ content }: { content: string }) => {
+      log("welcome");
+      const note = {
+        author: { id: "bot", bot: true },
+        content,
+        pinned: false,
+        pin: () => {
+          note.pinned = true;
+          log("pin");
+        },
+      };
+      messages.set("welcome", note);
+      return note;
+    },
+  };
+  // The gateway supplies a Discord.js channel. Narrow the fixture at the same boundary.
+  if (!isPublicThread(thread)) throw new Error("Invalid forum fixture");
+  return { thread, actions };
+}
+test("only publishes owner updates with an approved marker, then acknowledges accepted messages and enrolls once", async () => {
+  const { thread, actions } = forumThread();
+  const snapshots: unknown[] = [];
+  const publish = async (_secret: string, data: unknown) => {
+    snapshots.push(data);
+    return { state: "ok" as const, handle: "maker", accepted: ["published"] };
+  };
+  await reconcile(thread, bridge, false, publish);
+  expect(snapshots[0]).toMatchObject({
+    thread: "topic",
+    owner: "maker",
+    posts: [
+      { message: "published", content: "body published", replies: 1 },
+      { message: "tooEarly", replies: 0 },
+    ],
+  });
+  expect(actions).toEqual([
+    "ack:published",
+    "removed",
+    "role:" + DISCORD_IDS.roles.COMMIT_OVERFLOW,
+    "welcome",
+    "pin",
+  ]);
+  await reconcile(thread, bridge, false, publish);
+  expect(actions.slice(5)).toEqual([]);
+  await reconcile(thread, bridge, true, publish);
+  expect(snapshots.at(-1)).toMatchObject({ deleted: true, posts: [] });
+  await reconcile(forumThread("other").thread, bridge, false, publish);
+  expect(snapshots.length).toBe(3);
+});
+test("a duplicate thread has no Discord side effects", async () => {
+  const { thread, actions } = forumThread();
+  await reconcile(thread, bridge, false, async () => ({ state: "duplicate" }));
+  expect(actions).toHaveLength(0);
+});
+
+test("a global opt-out prevents any publication or enrollment", async () => {
+  const { thread, actions } = forumThread();
+  await reconcile(thread, { ...bridge, optedOut: async () => true }, false, async () => {
+    throw new Error("should not send");
+  });
+  expect(actions).toHaveLength(0);
+});

@@ -110,8 +110,27 @@ function logStartupSummary(input: {
   );
 }
 
+function configuredCommands(redis: RedisClient) {
+  const built = buildCommands({
+    commitSecret: env.COMMIT_OVERFLOW_SECRET,
+    redis,
+    phackToken: env.PHACK_TOKEN,
+    phackUrl: env.PHACK_URL,
+    vercelToken: env.VERCEL_API_TOKEN,
+    dashboardGlobalConfig: env.DASHBOARD_GLOBAL_CONFIG,
+    cmsApiKey: env.PAYLOAD_CMS_API_KEY,
+    reporter: consoleReporter,
+  });
+  if (Result.isError(built)) {
+    console.error(`startup aborted: ${messageOf(built.error)}`);
+    process.exit(1);
+  }
+  return built.value;
+}
+
 function configuredSchedules(redis: RedisClient) {
   return buildSchedules({
+    commitSecret: env.COMMIT_OVERFLOW_SECRET,
     redis,
     cmsApiKey: env.PAYLOAD_CMS_API_KEY,
     socials: { accountId: env.INSTAGRAM_USER_ID, token: env.INSTAGRAM_ACCESS_TOKEN },
@@ -132,20 +151,7 @@ async function main(): Promise<void> {
     url: env.REDIS_URL,
   });
 
-  const built = buildCommands({
-    redis,
-    phackToken: env.PHACK_TOKEN,
-    phackUrl: env.PHACK_URL,
-    vercelToken: env.VERCEL_API_TOKEN,
-    dashboardGlobalConfig: env.DASHBOARD_GLOBAL_CONFIG,
-    cmsApiKey: env.PAYLOAD_CMS_API_KEY,
-    reporter: consoleReporter,
-  });
-  if (Result.isError(built)) {
-    console.error(`startup aborted: ${messageOf(built.error)}`);
-    process.exit(1);
-  }
-  const commands = built.value;
+  const commands = configuredCommands(redis);
 
   let operationalReady = false;
   const conversations = createConversationStore({ redis });
@@ -185,6 +191,7 @@ async function main(): Promise<void> {
   }
 
   const handlers = buildEventHandlers({
+    commitSecret: env.COMMIT_OVERFLOW_SECRET,
     redis,
     agent: flow,
     reporter: consoleReporter,

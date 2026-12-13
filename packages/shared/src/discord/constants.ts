@@ -5,9 +5,9 @@
  * than configuration. If a role or channel is recreated upstream, change it
  * here — there is no runtime lookup to fall back on.
  *
- * Deliberately *not* carried over from the prior implementation: the `BISHOP` and
- * `WELCOMERS` roles, the `LOUNGE` and `INTRO` channels, and the `SIGHORSE`
- * category. All five were unreferenced there — vestiges of removed features —
+ * Deliberately *not* carried over from the prior implementation: the
+ * `WELCOMERS` role, the `LOUNGE` and `INTRO` channels, and the `SIGHORSE`
+ * category. All four were unreferenced there — vestiges of removed features —
  * and porting them would imply behaviour that does not exist.
  */
 export const DISCORD_GUILD_ID = "772576325897945119";
@@ -15,6 +15,8 @@ export const DISCORD_GUILD_ID = "772576325897945119";
 export const DISCORD_IDS = {
   roles: {
     ADMIN: "1344066433172373656",
+    HACK_BISHOP: "1468459091604279450",
+    COMMIT_OVERFLOW: "1581168372442206311",
     ORGANIZER: "1012751663322382438",
     /** Granted by `praise`; unlocks ship and checkpoint celebration replies. */
     WACKY: "1419119560627458129",
@@ -22,6 +24,7 @@ export const DISCORD_IDS = {
     HACK_NIGHT_PING: "1348025087894355979",
   },
   channels: {
+    COMMIT_OVERFLOW: "1581759908079214844",
     /** Ships need a URL or attachment and at least six explanation words. */
     SHIP: "904896819165814794",
     /** New public YouTube, blog, and Instagram posts. */

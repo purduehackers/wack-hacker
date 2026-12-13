@@ -29,7 +29,7 @@ src/
   utils/
     conversation/     the reconciler (see below)
     dates.ts          wall-clock helpers for one timezone
-  commands/         /ping /privacy /hack-night /image-drop /phack
+  commands/         /commit-overflow /ping /privacy /hack-night /image-drop /phack
   events/           agent chat, auto-thread, praise, ship + dashboard mirrors,
                     voice transcription, GitHub code previews, image drops, chat indexer
   schedules/        social announcements, website event sync, hack-night countdown, photography thread, cleanup
@@ -115,3 +115,13 @@ It listens on `PORT` (default 8080) for the agent's render, parked and scheduled
 The command uses the shortener API through the shared Eden client. Set `PHACK_TOKEN`; `PHACK_URL` defaults to `https://phack.rs`.
 The Sandbox supervisor forwards both variables. Keep `VERCEL_API_TOKEN` for `/hack-night`, which updates a separate config store.
 Before rollout, configure `PHACK_TOKEN` on the agent deployment and standalone bot hosts, then rebuild the bot image.
+
+## Commit Overflow
+
+Set `COMMIT_OVERFLOW_SECRET` to the same random signing key as the [website](https://github.com/purduehackers/commit-overflow-website). Leave it unset to disable forum sync, roles and pins. The supervisor forwards it to the bot at startup. The bot needs no ID or Turso credentials. After a merge, the existing guild registration job includes `/commit-overflow view [user]` for a public project link, update count and days toward the badge.
+
+Only the winter forum in `packages/shared/src/discord/constants.ts` participates. A new project thread enrolls its owner and gets a pinned guide. The owner, an organizer or a Hack Bishop can mark the owner's updates with 🟩 or the server green square. The starter and other people's replies stay out of the feed. ✅ means the site accepted that message. 📌 pins a message in Discord. Wack Hacker respects the existing global publishing opt-out.
+
+The bot signs each complete snapshot for `https://commit.purduehackers.com/api/discord`. Edits, removals, unmarks and deletions resync the thread. Every three hours the bot scans active and archived threads for missed updates and expiring attachment URLs. It avoids sending messages or changing roles in archived threads. The website owns season dates, active-day counts, claims and covers.
+
+For rollout, migrate and configure the website first. Verify the bot can read thread history, send in threads, react, pin and grant the season role. Set the secret on the agent deployment last. Disable the bridge by removing that variable and restarting the supervised bot. The integration tests use local Discord doubles and a fake publisher.

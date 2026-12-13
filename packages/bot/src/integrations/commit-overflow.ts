@@ -1,0 +1,328 @@
+import { createHmac } from "node:crypto";
+
+import { DISCORD_IDS, DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { messageOf, Transient } from "@repo/shared/errors";
+import { Result } from "@repo/shared/result";
+import type { MessageReaction } from "discord.js";
+import { ChannelType } from "discord.js";
+import type { Client, Message, ThreadChannel } from "discord.js";
+import { z } from "zod";
+
+import { defineEvent, type AnyEventHandler } from "../framework/events.ts";
+import type { Schedule } from "../framework/schedules.ts";
+
+const FORUM = DISCORD_IDS.channels.COMMIT_OVERFLOW;
+export const SITE = "https://commit.purduehackers.com";
+type Bridge = { secret: string; optedOut: (owner: string) => Promise<boolean> };
+const WELCOME = "Welcome to Commit Overflow!";
+const GREEN = "1054579874616066068";
+export const isMarker = (name: string | undefined, id: string | undefined) =>
+  id === GREEN || name === "🟩";
+const seasonThread = (thread: ThreadChannel) =>
+  thread.guildId === DISCORD_GUILD_ID &&
+  thread.parentId === FORUM &&
+  thread.type === ChannelType.PublicThread;
+export const allowedReactor = (actor: string, owner: string, roles: readonly string[]) =>
+  actor === owner ||
+  roles.includes(DISCORD_IDS.roles.ORGANIZER) ||
+  roles.includes(DISCORD_IDS.roles.HACK_BISHOP);
+
+export function signedRequest(body: string, secret: string, time = Date.now()) {
+  const stamp = String(time);
+  return {
+    method: "POST",
+    body,
+    headers: {
+      "content-type": "application/json",
+      "x-commit-time": stamp,
+      "x-commit-signature": createHmac("sha256", secret)
+        .update(stamp + "." + body)
+        .digest("hex"),
+    },
+  } as const;
+}
+const accepted = z.union([
+  z.object({ state: z.literal("ok"), handle: z.string(), accepted: z.array(z.string()) }),
+  z.object({ state: z.enum(["duplicate", "stale"]) }),
+]);
+async function deliver(secret: string, snapshot: unknown) {
+  const response = await fetch(SITE + "/api/discord", {
+    ...signedRequest(JSON.stringify(snapshot), secret),
+    redirect: "error",
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) throw new Error(`Commit Overflow returned ${response.status}`);
+  return accepted.parse(await response.json());
+}
+
+async function moderator(message: Message, actor: string, owner: string) {
+  const member = await message.guild?.members.fetch(actor).catch((err: unknown) => {
+    if (err instanceof Error && "code" in err && err.code === 10_007) return undefined;
+    throw err;
+  });
+  return member !== undefined && allowedReactor(actor, owner, [...member.roles.cache.keys()]);
+}
+async function marked(message: Message, owner: string) {
+  for (const reaction of message.reactions.cache.values()) {
+    if (!isMarker(reaction.emoji.name ?? undefined, reaction.emoji.id ?? undefined)) continue;
+    if (await authorizedMark(message, owner, reaction)) return true;
+  }
+  return false;
+}
+async function authorizedMark(message: Message, owner: string, reaction: MessageReaction) {
+  let cursor: string | undefined;
+  for (;;) {
+    const users = await reaction.users.fetch({
+      limit: 100,
+      ...(cursor ? { after: cursor } : {}),
+    });
+    if (users.has(owner)) return true;
+    for (const actor of users.values()) {
+      if (actor.bot) continue;
+      if (await moderator(message, actor.id, owner)) return true;
+    }
+    if (users.size < 100) break;
+    cursor = users.lastKey();
+    if (!cursor) throw new Error("Missing reaction cursor");
+  }
+  return false;
+}
+
+async function history(thread: ThreadChannel) {
+  const historyRows: Message[] = [];
+  let before: string | undefined;
+  for (;;) {
+    const page = await thread.messages.fetch({
+      limit: 100,
+      cache: false,
+      ...(before ? { before } : {}),
+    });
+    historyRows.push(...page.values());
+    if (page.size < 100) return historyRows;
+    before = page.lastKey();
+    if (!before) throw new Error("Missing message cursor");
+  }
+}
+function publication(message: Message, historyRows: readonly Message[]) {
+  const attachments = [...message.attachments.values()].map((a) => ({
+    type: a.contentType?.startsWith("image/")
+      ? "image"
+      : a.contentType?.startsWith("video/")
+        ? "video"
+        : "file",
+    alt: a.description ?? a.name,
+    url: a.url,
+  }));
+  return {
+    message: message.id,
+    author: message.author.id,
+    content: message.cleanContent,
+    posted: message.createdTimestamp,
+    attachments,
+    replies: historyRows.filter((m) => !m.author.bot && m.reference?.messageId === message.id)
+      .length,
+  };
+}
+
+export async function reconcile(
+  thread: ThreadChannel,
+  bridge: Bridge,
+  deleted = false,
+  publish = deliver,
+) {
+  if (!seasonThread(thread) || !thread.ownerId) return;
+  const { secret, optedOut } = bridge;
+  const observed = Date.now();
+  const owner = thread.ownerId;
+  const common = {
+    guild: DISCORD_GUILD_ID,
+    forum: FORUM,
+    thread: thread.id,
+    owner,
+    observed,
+    title: thread.name,
+    created: thread.createdTimestamp ?? observed,
+  };
+  if (deleted) {
+    await publish(secret, { ...common, deleted: true, handle: "removed", posts: [] });
+    return;
+  }
+  if (await optedOut(owner)) return;
+  const historyRows = await history(thread);
+  const starter = historyRows.find((m) => m.id === thread.id);
+  if (!starter || starter.author.bot || starter.author.id !== owner) return;
+  const approved: Message[] = [];
+  const unmarked: Message[] = [];
+  for (const message of historyRows) {
+    if (message.author.id !== owner || message.id === thread.id || message.author.bot) continue;
+    if (await marked(message, owner)) approved.push(message);
+    else if (message.reactions.cache.get("✅")?.me) unmarked.push(message);
+  }
+  const result = await publish(secret, {
+    ...common,
+    handle: starter.author.username,
+    posts: approved.map((m) => publication(m, historyRows)),
+  });
+  if (result.state !== "ok" || thread.archived) return;
+  await acknowledge(approved, unmarked, new Set(result.accepted), thread.client.user.id);
+  await enroll(thread, owner, historyRows, result.handle);
+}
+
+async function enroll(
+  thread: ThreadChannel,
+  owner: string,
+  historyRows: readonly Message[],
+  handle: string,
+) {
+  const member = await thread.guild.members.fetch(owner);
+  if (!member.roles.cache.has(DISCORD_IDS.roles.COMMIT_OVERFLOW))
+    await member.roles.add(DISCORD_IDS.roles.COMMIT_OVERFLOW, "Commit Overflow 2026 enrollment");
+  const welcome =
+    historyRows.find(
+      (m) => m.author.id === thread.client.user.id && m.content.startsWith(WELCOME),
+    ) ??
+    (await thread.send({
+      content: `${WELCOME} Post updates in this thread. Use 📌 to pin a message. React to your own update with 🟩 to publish it on the public feed. Work on 10 different days to earn your badge. Days reset at 6 am in Indianapolis. Your page is ${SITE}/@${handle}. Sign in with Purdue Hackers ID at ${SITE}/me to customize it.`,
+      allowedMentions: { parse: [] },
+      nonce: thread.id,
+      enforceNonce: true,
+    }));
+  if (!welcome.pinned) await welcome.pin();
+}
+
+async function acknowledge(
+  approved: readonly Message[],
+  unmarked: Message[],
+  published: Set<string>,
+  botId: string,
+) {
+  for (const message of approved) {
+    if (!published.has(message.id)) {
+      if (message.reactions.cache.get("✅")?.me) unmarked.push(message);
+      continue;
+    }
+    if (!message.reactions.cache.get("✅")?.me) await message.react("✅");
+  }
+  for (const message of unmarked) await message.reactions.cache.get("✅")?.users.remove(botId);
+}
+
+const running = new Map<string, Promise<void>>();
+async function sync(thread: ThreadChannel, bridge: Bridge, deleted = false) {
+  if (!seasonThread(thread)) return;
+  const prior = running.get(thread.id);
+  const next = (prior ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => reconcile(thread, bridge, deleted));
+  running.set(thread.id, next);
+  try {
+    await next;
+  } finally {
+    if (running.get(thread.id) === next) running.delete(thread.id);
+  }
+}
+function guarded(action: () => Promise<void>) {
+  return Result.tryPromise({
+    try: action,
+    catch: (cause) =>
+      new Transient({ operation: "sync Commit Overflow", detail: messageOf(cause) }),
+  });
+}
+function refresh(client: Client<true>, id: string, bridge: Bridge) {
+  return guarded(async () => {
+    const channel = client.channels.cache.get(id);
+    if (channel?.isThread()) await sync(channel, bridge);
+  });
+}
+async function pin(client: Client<true>, id: string, messageId: string, actor: string) {
+  const thread = client.channels.cache.get(id);
+  if (!thread?.isThread() || !seasonThread(thread) || !thread.ownerId) return;
+  const message = await thread.messages.fetch(messageId);
+  if (!message.pinnable || message.pinned) return;
+  if (actor === thread.ownerId || (await moderator(message, actor, thread.ownerId)))
+    await message.pin();
+}
+export function commitEvents(bridge: Bridge | undefined): AnyEventHandler[] {
+  if (!bridge) return [];
+  return [
+    defineEvent({
+      kind: "threadCreate",
+      name: "commit-overflow.join",
+      dedupKey: (t) => t.id,
+      handle: (t) => guarded(() => sync(t, bridge)),
+    }),
+    defineEvent({
+      kind: "threadDelete",
+      name: "commit-overflow.retire",
+      handle: (t) => guarded(() => sync(t, bridge, true)),
+    }),
+    defineEvent({
+      kind: "message",
+      name: "commit-overflow.reply",
+      handle: (m, { client }) => refresh(client, m.channelId, bridge),
+    }),
+    defineEvent({
+      kind: "messageUpdate",
+      name: "commit-overflow.edit",
+      handle: ({ message }, { client }) => refresh(client, message.channelId, bridge),
+    }),
+    defineEvent({
+      kind: "messageDelete",
+      name: "commit-overflow.delete",
+      handle: (m, { client }) => refresh(client, m.channelId, bridge),
+    }),
+    defineEvent({
+      kind: "reactionAdd",
+      name: "commit-overflow.mark",
+      handle: ({ reaction, user }, { client }) =>
+        reaction.emoji.name === "📌"
+          ? guarded(() => pin(client, reaction.message.channelId, reaction.message.id, user.id))
+          : isMarker(reaction.emoji.name ?? undefined, reaction.emoji.id ?? undefined)
+            ? refresh(client, reaction.message.channelId, bridge)
+            : Promise.resolve(Result.ok()),
+    }),
+    defineEvent({
+      kind: "reactionRemove",
+      name: "commit-overflow.unmark",
+      handle: ({ reaction }, { client }) =>
+        isMarker(reaction.emoji.name ?? undefined, reaction.emoji.id ?? undefined)
+          ? refresh(client, reaction.message.channelId, bridge)
+          : Promise.resolve(Result.ok()),
+    }),
+  ];
+}
+
+// Refresh expiring attachment URLs and repair gateway gaps without publishing partial snapshots.
+export function commitSchedule(bridge: Bridge): Schedule {
+  return {
+    name: "commit-overflow.reconcile",
+    cron: "17 */3 * * *",
+    run: ({ client }) =>
+      guarded(async () => {
+        const forum = await client.channels.fetch(FORUM);
+        if (forum?.type !== ChannelType.GuildForum || forum.guildId !== DISCORD_GUILD_ID)
+          throw new Error("Unexpected Commit Overflow forum");
+        const seasonThreads = [...(await forum.threads.fetchActive()).threads.values()];
+        let before: Date | undefined;
+        for (;;) {
+          const page = await forum.threads.fetchArchived({
+            limit: 100,
+            ...(before ? { before } : {}),
+          });
+          seasonThreads.push(...page.threads.values());
+          if (!page.hasMore) break;
+          const cursor = page.threads.last()?.archivedAt;
+          if (!cursor) throw new Error("Missing thread cursor");
+          before = cursor;
+        }
+        let failures = 0;
+        for (const thread of seasonThreads) {
+          try {
+            await sync(thread, bridge);
+          } catch {
+            failures++;
+          }
+        }
+        if (failures > 0) throw new Error(`Could not reconcile ${failures} threads`);
+      }),
+  };
+}

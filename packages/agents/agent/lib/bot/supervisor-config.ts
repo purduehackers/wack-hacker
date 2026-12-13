@@ -79,6 +79,9 @@ function botEnvironment(source: AgentEnv): BotProcessEnvironment {
     PHACK_URL: source.PHACK_URL,
     DASHBOARD_GLOBAL_CONFIG: required(source.DASHBOARD_GLOBAL_CONFIG, "DASHBOARD_GLOBAL_CONFIG"),
     PAYLOAD_CMS_API_KEY: required(source.PAYLOAD_CMS_API_KEY, "PAYLOAD_CMS_API_KEY"),
+    ...(source.COMMIT_OVERFLOW_SECRET === undefined
+      ? {}
+      : { COMMIT_OVERFLOW_SECRET: source.COMMIT_OVERFLOW_SECRET }),
     SHIP_API_KEY: required(source.SHIP_API_KEY, "SHIP_API_KEY"),
     PHACK_API_KEY: required(source.PHACK_API_KEY, "PHACK_API_KEY"),
     GROQ_API_KEY: required(source.GROQ_API_KEY, "GROQ_API_KEY"),
