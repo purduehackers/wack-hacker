@@ -6,21 +6,28 @@ function clamp(value: number, min: number, max: number) {
   return value < min ? min : Math.min(value, max);
 }
 
-// Keep placement in sync with commit-overflow-website/src/lib/hat.ts.
+// Use the brim geometry from commit-overflow-website/src/lib/hat.ts.
 // Coordinates are on the 128px dither grid, before Discord's circular crop.
 const centered = { x: 68, y: 27, size: 64 };
 const side = 64;
 
 function silhouette(pixels: Buffer) {
-  const background = (offset: number) => {
-    const alpha = pixels.readUInt8(offset + 3);
-    const corner = pixels.readUInt8(3);
-    if (alpha < 96 || corner < 96) return alpha < 96 && corner < 96;
-    return [0, 1, 2].every(
-      (c) => Math.abs(pixels.readUInt8(offset + c) - pixels.readUInt8(c)) < 32,
-    );
+  // Estimate each row's background from its edges so a smooth gradient
+  // doesn't look like a head. Transparent avatars use alpha alone.
+  const transparent = pixels.readUInt8(3) < 96;
+  const background = (x: number, y: number) => {
+    const row = y * side * 4;
+    const offset = row + x * 4;
+    if (transparent) return pixels.readUInt8(offset + 3) < 96;
+    if (pixels.readUInt8(offset + 3) < 96) return false;
+    return [0, 1, 2].every((channel) => {
+      const left = pixels.readUInt8(row + channel);
+      const right = pixels.readUInt8(row + (side - 1) * 4 + channel);
+      const expected = left + ((right - left) * x) / (side - 1);
+      return Math.abs(pixels.readUInt8(offset + channel) - expected) < 32;
+    });
   };
-  if (!background((side - 1) * 4)) return centered;
+  if (!background(side - 1, 0)) return centered;
 
   // Follow the first substantial silhouette down to its widest connected span.
   let crown = -1;
@@ -29,7 +36,7 @@ function silhouette(pixels: Buffer) {
   for (let y = 0; y < 48 && (crown < 0 || y <= crown + 9); y++) {
     let start = 0;
     for (let x = 0; x <= side; x++) {
-      if (x < side && !background((y * side + x) * 4)) continue;
+      if (x < side && !background(x, y)) continue;
       const width = x - start;
       if (width >= 8 && start < right && x > left && (crown < 0 || width > right - left)) {
         if (crown < 0) crown = y;

@@ -28,6 +28,29 @@ describe("Commit Overflow rendering", () => {
     );
   });
 
+  test("places the brim over the same head on solid and gradient backgrounds", async () => {
+    async function firstRedPixel(gradientStep: number) {
+      const pixels = Buffer.alloc(64 * 64 * 3);
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          const head = y >= 25 && x >= 12 && x < 32;
+          const offset = (y * 64 + x) * 3;
+          pixels.fill(head ? 12 : 120 + gradientStep * (x + y), offset, offset + 3);
+        }
+      }
+      const avatar = await sharp(pixels, { raw: { width: 64, height: 64, channels: 3 } })
+        .png()
+        .toBuffer();
+      const png = await renderPfp(avatar, true);
+      const rgb = await sharp(png).removeAlpha().raw().toBuffer();
+      return rgb.indexOf(Buffer.from("ef3444", "hex")) / 3;
+    }
+    const solid = await firstRedPixel(0);
+    expect(solid % 512).toBeLessThan(256);
+    expect(Math.floor(solid / 512)).toBeGreaterThan(120);
+    expect(await firstRedPixel(1)).toBe(solid);
+  });
+
   test("the hat follows an off-center silhouette on a transparent background", async () => {
     const silhouette = Buffer.alloc(64 * 64 * 4);
     for (let y = 25; y < 64; y++) {
@@ -84,6 +107,20 @@ describe("Commit Overflow Discord avatars", () => {
     expect(downloads).toEqual([
       `https://cdn.discordapp.com/avatars/${viewer.user.id}/${viewer.user.avatar}.png?size=512`,
     ]);
+  });
+
+  test("adds the Santa hat to the requester's avatar on a second call", async () => {
+    const { ctx, downloads } = fixture();
+    const plain = await generatePfp(pfpInputSchema.parse({}), ctx);
+    const festive = await generatePfp(pfpInputSchema.parse({ santaHat: true }), ctx);
+    expect(festive).toMatchObject({ ok: true, filename: "commit-overflow-viewer-santa.png" });
+    expect(plain.ok).toBe(true);
+    expect(downloads).toHaveLength(2);
+    expect(downloads[1]).toBe(downloads[0]);
+    if (plain.ok && festive.ok) {
+      expect(festive.body.equals(plain.body)).toBe(false);
+      expect(festive.alt).toContain("Santa hat");
+    }
   });
 
   test.each([other.user.id, `<@${other.user.id}>`, "@BuiLder"])(
