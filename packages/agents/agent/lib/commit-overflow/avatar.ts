@@ -10,6 +10,7 @@ import { renderPfp } from "./render.ts";
 
 const username = z.string().regex(/^(?!.*\.\.)[a-z0-9._]{2,32}$/iu);
 const mention = /^<@!?(\d{17,20})>$/u;
+const offset = z.int().min(-512).max(512).optional();
 export const pfpInputSchema = z.strictObject({
   member: z
     .string()
@@ -20,7 +21,13 @@ export const pfpInputSchema = z.strictObject({
     )
     .optional()
     .describe("Omit for yourself. Otherwise supply a Discord mention, user ID or exact username."),
-  santaHat: z.boolean().default(false).describe("Add the pixel Santa hat only when requested."),
+  santaHat: z.boolean().default(false).describe("Set true when adding or moving the Santa hat."),
+  hatOffsetX: offset.describe(
+    "Total pixels from automatic placement, positive right and negative left. Include prior horizontal nudges.",
+  ),
+  hatOffsetY: offset.describe(
+    "Total pixels from automatic placement, positive down and negative up. Include prior vertical nudges.",
+  ),
 });
 
 const memberSchema = z.object({
@@ -92,12 +99,12 @@ export async function generatePfp(input: z.output<typeof pfpInputSchema>, ctx: P
   });
   if (!response.ok) throw new Error("Discord avatar unavailable");
   const bytes = await readMediaBody(response, 4_000_000);
-  const body = await renderPfp(bytes, input.santaHat);
+  const picture = await renderPfp(bytes, input);
   const name = username.safeParse(user.username).data?.toLowerCase();
   const editor = "https://commit.purduehackers.com/pfp-generator";
   return {
     ok: true,
-    body,
+    ...picture,
     filename: `commit-overflow${name ? "-" + name : ""}${input.santaHat ? "-santa" : ""}.png`,
     alt: `Discord avatar dithered in Commit Overflow green${input.santaHat ? " with a Santa hat" : ""}.`,
     ...(name ? { editorUrl: `${editor}?username=${name}` } : {}),

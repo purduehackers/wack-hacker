@@ -17,9 +17,16 @@ function gradient() {
     .toBuffer();
 }
 
+async function firstHatPixel(body: Buffer) {
+  const rgb = await sharp(body).removeAlpha().raw().toBuffer();
+  const pixel = rgb.indexOf(Buffer.from("ef3444", "hex")) / 3;
+  expect(pixel).toBeGreaterThanOrEqual(0);
+  return { x: pixel % 512, y: Math.floor(pixel / 512) };
+}
+
 describe("Commit Overflow rendering", () => {
   test("matches the website's Atkinson output including the 4×4 dot grid", async () => {
-    const png = await renderPfp(await gradient(), false);
+    const { body: png } = await renderPfp(await gradient(), { santaHat: false });
     expect(await sharp(png).metadata()).toMatchObject({ format: "png", width: 512, height: 512 });
     const rgb = await sharp(png).removeAlpha().raw().toBuffer();
     // Raw RGB from commit-overflow-website@82d2ac6 makePfp(gradient()), independent of PNG encoding.
@@ -37,10 +44,14 @@ describe("Commit Overflow rendering", () => {
       .png()
       .toBuffer();
     const pixels = async (hat: boolean) =>
-      sharp(await renderPfp(icon, hat))
+      sharp((await renderPfp(icon, { santaHat: hat })).body)
         .removeAlpha()
         .raw()
         .toBuffer();
+    const auto = await renderPfp(icon, { santaHat: true });
+    const moved = await renderPfp(icon, { santaHat: true, hatOffsetX: -13, hatOffsetY: 7 });
+    const origin = await firstHatPixel(auto.body);
+    expect(await firstHatPixel(moved.body)).toEqual({ x: origin.x - 13, y: origin.y + 7 });
     const plain = await pixels(false);
     const festive = await pixels(true);
     let changed = 0;
@@ -73,7 +84,7 @@ describe("Commit Overflow rendering", () => {
       const avatar = await sharp(pixels, { raw: { width: 64, height: 64, channels: 3 } })
         .png()
         .toBuffer();
-      const png = await renderPfp(avatar, true);
+      const { body: png } = await renderPfp(avatar, { santaHat: true });
       const rgb = await sharp(png).removeAlpha().raw().toBuffer();
       return rgb.indexOf(Buffer.from("ef3444", "hex")) / 3;
     }
@@ -91,7 +102,7 @@ describe("Commit Overflow rendering", () => {
     const avatar = await sharp(silhouette, { raw: { width: 64, height: 64, channels: 4 } })
       .png()
       .toBuffer();
-    const png = await renderPfp(avatar, true);
+    const { body: png } = await renderPfp(avatar, { santaHat: true });
     const rgb = await sharp(png).removeAlpha().raw().toBuffer();
     const red = rgb.indexOf(Buffer.from("ef3444", "hex")) / 3;
     expect(red % 512).toBeGreaterThan(256);
@@ -209,5 +220,39 @@ describe("Commit Overflow Discord avatars", () => {
         generatePfp({ santaHat: false }, { ...ctx, download: async () => new Response(body) }),
       );
     }
+  });
+});
+
+describe("Commit Overflow hat nudges", () => {
+  test("returns applied offsets for successive nudges and resets to automatic placement", async () => {
+    const { ctx } = fixture();
+    const render = async (horizontal: number, vertical: number) => {
+      const input = pfpInputSchema.parse({
+        santaHat: true,
+        hatOffsetX: horizontal,
+        hatOffsetY: vertical,
+      });
+      const picture = await generatePfp(input, ctx);
+      if (!picture.ok) throw new Error(picture.error);
+      return { ...picture, pixel: await firstHatPixel(picture.body) };
+    };
+    const auto = await render(0, 0);
+    const right = await render(10, 0);
+    expect(right.pixel).toEqual({ x: auto.pixel.x + 10, y: auto.pixel.y });
+    const up = await render(right.hatOffsetX ?? 0, -9);
+    expect(up.pixel).toEqual({ x: right.pixel.x, y: right.pixel.y - 9 });
+    const edge = await render(512, -512);
+    expect(edge.hatOffsetX).toBeLessThan(512);
+    expect(edge.hatOffsetY).toBeGreaterThan(-512);
+    expect(edge.pixel).toEqual({
+      x: auto.pixel.x + (edge.hatOffsetX ?? 0),
+      y: auto.pixel.y + (edge.hatOffsetY ?? 0),
+    });
+    expect((await render(0, 0)).body.equals(auto.body)).toBe(true);
+  });
+
+  test("rejects fractional and out-of-range offsets", () => {
+    expect(pfpInputSchema.safeParse({ santaHat: true, hatOffsetX: 0.5 }).success).toBe(false);
+    expect(pfpInputSchema.safeParse({ santaHat: true, hatOffsetY: -513 }).success).toBe(false);
   });
 });
