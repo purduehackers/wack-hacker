@@ -28,6 +28,38 @@ describe("Commit Overflow rendering", () => {
     );
   });
 
+  test("a square icon gets a small hat on its upper-right corner inside the Discord crop", async () => {
+    const icon = await sharp(
+      Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#bbb"/><rect x="96" y="100" width="308" height="308"/></svg>',
+      ),
+    )
+      .png()
+      .toBuffer();
+    const pixels = async (hat: boolean) =>
+      sharp(await renderPfp(icon, hat))
+        .removeAlpha()
+        .raw()
+        .toBuffer();
+    const plain = await pixels(false);
+    const festive = await pixels(true);
+    let changed = 0;
+    let outside = 0;
+    let touchesCorner = false;
+    for (let y = 0; y < 512; y += 4) {
+      for (let x = 0; x < 512; x += 4) {
+        const offset = (y * 512 + x) * 3;
+        if (plain.readUIntBE(offset, 3) === festive.readUIntBE(offset, 3)) continue;
+        changed++;
+        if (x < 240 || y >= 168 || Math.hypot(x - 254, y - 254) > 256) outside++;
+        if (x >= 380 && x < 404 && y >= 100 && y < 124) touchesCorner = true;
+      }
+    }
+    expect(changed).toBeGreaterThan(400);
+    expect(outside).toBe(0);
+    expect(touchesCorner).toBe(true);
+  });
+
   test("places the brim over the same head on solid and gradient backgrounds", async () => {
     async function firstRedPixel(gradientStep: number) {
       const pixels = Buffer.alloc(64 * 64 * 3);
