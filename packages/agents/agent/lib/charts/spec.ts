@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { artifactIdSchema } from "../artifacts/schema.ts";
+import { toolJsonObject } from "../schema.ts";
 
 export const chartSpecSchema = z.strictObject({
   type: z.enum(["line", "bar", "stacked-bar", "area", "scatter", "histogram", "heatmap", "donut"]),
@@ -40,7 +41,7 @@ export const chartSpecSchema = z.strictObject({
 export const chartInputSchema = z
   .strictObject({
     spec: chartSpecSchema,
-    rows: z.array(z.record(z.string(), z.json())).min(1).max(5000).optional(),
+    rows: z.array(toolJsonObject).min(1).max(5000).optional(),
     datasetId: artifactIdSchema.optional(),
     rowsPath: z
       .string()

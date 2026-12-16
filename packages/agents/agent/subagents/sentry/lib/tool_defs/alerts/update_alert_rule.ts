@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { sentryOpts, sentryOrg } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
@@ -18,8 +19,8 @@ export const update_alert_rule = defineTool({
     project_slug: z.string().describe("Project slug"),
     rule_id: sentryNumericId.describe("Alert rule ID"),
     name: z.string().optional(),
-    conditions: z.array(z.record(z.string(), z.json())).optional(),
-    actions: z.array(z.record(z.string(), z.json())).optional(),
+    conditions: z.array(toolJsonObject).optional(),
+    actions: z.array(toolJsonObject).optional(),
     action_match: z.enum(["all", "any", "none"]).optional(),
     frequency: z.int().min(1).optional(),
     environment: z.string().optional(),

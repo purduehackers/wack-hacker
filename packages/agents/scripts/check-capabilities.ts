@@ -53,6 +53,7 @@ const accessSchema = z.looseObject({
 const toolSpecSchema = z.looseObject({
   description: z.string().trim().min(1),
   access: accessSchema,
+  input: z.instanceof(z.ZodType),
 });
 
 interface DomainSurface {
@@ -140,6 +141,15 @@ async function checkDomain(domain: string): Promise<DomainSurface> {
   const baseTools = z.array(z.string()).parse(skillModule[`${constant}_BASE_TOOL_NAMES`]);
   const toolSpecs = z.record(z.string(), toolSpecSchema).parse(registryModule[`${constant}_TOOLS`]);
   const tools = Object.keys(toolSpecs);
+
+  // Muse rejects the whole turn if any visible tool has a recursive input.
+  for (const [name, spec] of Object.entries(toolSpecs)) {
+    try {
+      z.toJSONSchema(spec.input, { io: "input", cycles: "throw" });
+    } catch (cause) {
+      throw new Error(`Cannot serialize ${domain}/${name} for the model`, { cause });
+    }
+  }
 
   const skills = z
     .array(registrySkillSchema)

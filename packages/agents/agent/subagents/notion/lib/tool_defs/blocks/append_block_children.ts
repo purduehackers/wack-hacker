@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion } from "../../client.ts";
 import { isAppendBlockChildrenParameters } from "../../notion-input.ts";
 
@@ -10,10 +11,7 @@ export const append_block_children = defineTool({
   access: { risk: "write" },
   input: z.strictObject({
     block_id: z.string().describe("Parent block or page UUID"),
-    children: z
-      .array(z.record(z.string(), z.json()))
-      .min(1)
-      .describe("Array of block objects to append"),
+    children: z.array(toolJsonObject).min(1).describe("Array of block objects to append"),
     after: z
       .string()
       .optional()

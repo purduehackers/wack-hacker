@@ -2,6 +2,7 @@ import { updateAnIssue, unwrapResult } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { sentryOpts, sentryOrg } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
@@ -19,8 +20,7 @@ export const update_issue = defineTool({
     has_seen: z.boolean().optional().describe("Mark as seen/unseen"),
     is_bookmarked: z.boolean().optional().describe("Bookmark/unbookmark"),
     priority: z.enum(["critical", "high", "medium", "low"]).optional(),
-    status_details: z
-      .record(z.string(), z.json())
+    status_details: toolJsonObject
       .optional()
       .describe(
         "Status details (e.g. { inNextRelease: true } for resolve, { ignoreDuration: 30 } for ignore)",

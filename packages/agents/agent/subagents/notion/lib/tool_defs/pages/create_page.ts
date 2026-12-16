@@ -2,6 +2,7 @@ import type { CreatePageParameters } from "@notionhq/client/build/src/api-endpoi
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion, resolveDataSourceId } from "../../client.ts";
 import { parseCover, parseIcon } from "../../constants.ts";
 import { isCreatePageProperties } from "../../notion-input.ts";
@@ -12,10 +13,7 @@ export const create_page = defineTool({
   input: z.strictObject({
     parent_type: z.enum(["page_id", "database_id"]).describe("Parent type"),
     parent_id: z.string().describe("Parent page or database UUID"),
-    properties: z
-      .record(z.string(), z.json())
-      .optional()
-      .describe("Page properties (Notion property format)"),
+    properties: toolJsonObject.optional().describe("Page properties (Notion property format)"),
     markdown: z.string().optional().describe("Page body content as markdown"),
     icon: z.string().optional().describe("Emoji or external URL for page icon"),
     cover: z.url().optional().describe("External URL for page cover image"),

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion } from "../../client.ts";
 import { isUpdateBlockParameters } from "../../notion-input.ts";
 
@@ -10,9 +11,9 @@ export const update_block = defineTool({
   access: { risk: "destructive" },
   input: z.strictObject({
     block_id: z.string().describe("Block UUID"),
-    block_content: z
-      .record(z.string(), z.json())
-      .describe("Block content in Notion API format, keyed by block type"),
+    block_content: toolJsonObject.describe(
+      "Block content in Notion API format, keyed by block type",
+    ),
     archived: z.boolean().optional().describe("Set true to archive"),
   }),
   execute: async ({ block_id, block_content, archived }) => {

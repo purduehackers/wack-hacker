@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import { z } from "zod";
+
 import { chartCsv, chartPoints, fieldValue } from "../../agent/lib/charts/data.ts";
 import { renderChart } from "../../agent/lib/charts/render.ts";
 import { chartInputSchema, chartSpecSchema } from "../../agent/lib/charts/spec.ts";
@@ -17,6 +19,15 @@ function spec(options: Partial<ChartSpec> = {}) {
 }
 
 describe("chart semantics", () => {
+  test("exposes an acyclic tool input and validates nested JSON in chart rows", () => {
+    expect(() => z.toJSONSchema(chartInputSchema, { io: "input", cycles: "throw" })).not.toThrow();
+    const rows = [{ date: "A", metrics: [{ type: "reactions", value: 42 }] }];
+    expect(chartInputSchema.parse({ spec: spec(), rows }).rows).toEqual(rows);
+    expect(
+      chartInputSchema.safeParse({ spec: spec(), rows: [{ metrics: [{ value: 42n }] }] }).success,
+    ).toBe(false);
+  });
+
   test("missing values stay unknown through aggregation", () => {
     const points = chartPoints(
       [{ date: "A", value: 5 }, { date: "A" }],

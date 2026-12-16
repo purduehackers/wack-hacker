@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { toolJsonObject } from "../../../lib/schema.ts";
 import { cursorPaginationInputShape, notionSortSchema } from "../../notion/lib/shared-constants.ts";
 
 /**
@@ -11,7 +12,7 @@ import { cursorPaginationInputShape, notionSortSchema } from "../../notion/lib/s
  * export, and the copy had already started to drift.
  */
 export const crmQueryInputShape = {
-  filter: z.record(z.string(), z.json()).optional(),
+  filter: toolJsonObject.optional(),
   sorts: z.array(notionSortSchema).optional(),
   ...cursorPaginationInputShape,
 };

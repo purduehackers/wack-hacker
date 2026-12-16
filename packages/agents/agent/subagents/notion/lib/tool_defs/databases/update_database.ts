@@ -5,6 +5,7 @@ import type {
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { firstDataSourceId, notion, richTextToPlain } from "../../client.ts";
 import { isUpdateDataSourceProperties } from "../../notion-input.ts";
 
@@ -14,8 +15,7 @@ export const update_database = defineTool({
   input: z.strictObject({
     database_id: z.string().describe("Database UUID"),
     title: z.string().optional().describe("New database title"),
-    properties: z
-      .record(z.string(), z.json())
+    properties: toolJsonObject
       .optional()
       .describe("Properties to add, update, or remove (set to null)"),
   }),
