@@ -167,7 +167,7 @@ export async function deliveryArtifacts(dispatchId: string) {
   });
 }
 
-/** Publish a complete chart's exports together, within the Discord reply budget. */
+/** Attach a complete set of files together, within the Discord reply budget. */
 export async function attachArtifacts(ids: readonly string[], scope: ArtifactScope) {
   await getDb(tursoConfig()).transaction(async (tx) => {
     const records = await tx
@@ -178,10 +178,10 @@ export async function attachArtifacts(ids: readonly string[], scope: ArtifactSco
       (row) =>
         ids.includes(row.id) && row.ownerId === scope.ownerId && row.scopeId === scope.scopeId,
     );
-    if (requested.length !== ids.length) throw new Error("Chart exports are not complete");
+    if (requested.length !== ids.length) throw new Error("Reply attachments are not complete");
     const visible = records.filter((row) => row.visible || ids.includes(row.id));
     if (visible.length > 10 || visible.reduce((sum, row) => sum + row.bytes, 0) > 24_000_000)
-      throw new Error("Reply exceeds 10 attachments or 24 MB; request fewer charts");
+      throw new Error("Reply exceeds 10 attachments or 24 MB; request fewer files");
     await tx
       .update(agentArtifacts)
       .set({ visible: true })

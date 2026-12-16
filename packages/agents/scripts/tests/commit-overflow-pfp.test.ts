@@ -1,0 +1,144 @@
+import { describe, expect, test } from "bun:test";
+import { rejects } from "node:assert/strict";
+import { createHash } from "node:crypto";
+
+import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import sharp from "sharp";
+
+import { generatePfp, pfpInputSchema } from "../../agent/lib/commit-overflow/avatar.ts";
+import { renderPfp } from "../../agent/lib/commit-overflow/render.ts";
+
+function gradient() {
+  const gray = Buffer.from(
+    Array.from({ length: 128 * 128 }, (_, i) => (i * 17 + Math.floor(i / 128) * 13) % 256),
+  );
+  return sharp(gray, { raw: { width: 128, height: 128, channels: 1 } })
+    .png()
+    .toBuffer();
+}
+
+describe("Commit Overflow rendering", () => {
+  test("matches the website's Atkinson output including the 4×4 dot grid", async () => {
+    const png = await renderPfp(await gradient(), false);
+    expect(await sharp(png).metadata()).toMatchObject({ format: "png", width: 512, height: 512 });
+    const rgb = await sharp(png).removeAlpha().raw().toBuffer();
+    // Raw RGB from commit-overflow-website@82d2ac6 makePfp(gradient()), independent of PNG encoding.
+    expect(createHash("sha256").update(rgb).digest("hex")).toBe(
+      "1f5ab12f10afe742fa9f5bbca5c0b35fe984f41d43c77cffcdcec96bcb00d7a4",
+    );
+  });
+
+  test("the hat follows an off-center silhouette on a transparent background", async () => {
+    const silhouette = Buffer.alloc(64 * 64 * 4);
+    for (let y = 25; y < 64; y++) {
+      for (let x = 33; x < 53; x++) silhouette.writeUInt32BE(0xeeeeeeff, (y * 64 + x) * 4);
+    }
+    const avatar = await sharp(silhouette, { raw: { width: 64, height: 64, channels: 4 } })
+      .png()
+      .toBuffer();
+    const png = await renderPfp(avatar, true);
+    const rgb = await sharp(png).removeAlpha().raw().toBuffer();
+    const red = rgb.indexOf(Buffer.from("ef3444", "hex")) / 3;
+    expect(red % 512).toBeGreaterThan(256);
+    expect(Math.floor(red / 512)).toBeGreaterThan(120);
+    expect(Math.floor(red / 512)).toBeLessThan(200);
+    expect(rgb.subarray(red * 3, red * 3 + 12).toString("hex")).toBe("ef3444".repeat(4));
+  });
+});
+
+const viewer = {
+  user: { id: "141111111111111111", username: "viewer", avatar: "a_" + "b".repeat(32) },
+};
+const other = { user: { id: "142222222222222222", username: "builder", avatar: "c".repeat(32) } };
+const members = `/guilds/${DISCORD_GUILD_ID}/members`;
+
+function fixture() {
+  const downloads: string[] = [];
+  const ctx: Parameters<typeof generatePfp>[1] = {
+    requesterId: viewer.user.id,
+    signal: new AbortController().signal,
+    rest: {
+      get: async (route, options) => {
+        if (route === `${members}/${viewer.user.id}`) return viewer;
+        if (route === `${members}/${other.user.id}`) return other;
+        expect(route).toBe(`${members}/search`);
+        expect(options?.query?.get("query")).toBe("builder");
+        return [{ ...viewer, nick: "builder" }, other];
+      },
+    },
+    optedOut: async () => false,
+    download: async (url, init) => {
+      expect(init.redirect).toBe("error");
+      downloads.push(url);
+      return new Response(await gradient());
+    },
+  };
+  return { ctx, downloads };
+}
+
+describe("Commit Overflow Discord avatars", () => {
+  test("defaults to the authenticated user's static avatar without a hat", async () => {
+    const { ctx, downloads } = fixture();
+    const picture = await generatePfp(pfpInputSchema.parse({}), ctx);
+    expect(picture).toMatchObject({ ok: true, filename: "commit-overflow-viewer.png" });
+    expect(downloads).toEqual([
+      `https://cdn.discordapp.com/avatars/${viewer.user.id}/${viewer.user.avatar}.png?size=512`,
+    ]);
+  });
+
+  test.each([other.user.id, `<@${other.user.id}>`, "@BuiLder"])(
+    "resolves %s to the exact guild member",
+    async (member) => {
+      const { ctx, downloads } = fixture();
+      const picture = await generatePfp(pfpInputSchema.parse({ member, santaHat: true }), ctx);
+      expect(picture).toMatchObject({
+        ok: true,
+        filename: "commit-overflow-builder-santa.png",
+        editorUrl: "https://commit.purduehackers.com/pfp-generator?username=builder",
+      });
+      expect(downloads).toEqual([
+        `https://cdn.discordapp.com/avatars/${other.user.id}/${other.user.avatar}.png?size=512`,
+      ]);
+    },
+  );
+
+  test("uses the matching Discord default avatar", async () => {
+    const { ctx, downloads } = fixture();
+    await generatePfp(
+      { santaHat: false },
+      {
+        ...ctx,
+        // oxlint-disable-next-line unicorn/no-null -- Discord sends a null avatar hash for its default picture
+        rest: { get: async () => ({ user: { ...viewer.user, avatar: null } }) },
+      },
+    );
+    expect(downloads).toEqual(["https://cdn.discordapp.com/embed/avatars/4.png"]);
+  });
+
+  test("never fetches an opted-out, missing, ambiguous or pending member's picture", async () => {
+    const { ctx, downloads } = fixture();
+    const input = { member: "builder", santaHat: false };
+    expect(
+      (await generatePfp(input, { ...ctx, optedOut: async (id) => id === other.user.id })).ok,
+    ).toBe(false);
+    for (const hits of [[], [viewer], [other, other], [{ ...other, pending: true }]]) {
+      const rest = { get: async (route: string) => (route.endsWith("/search") ? hits : viewer) };
+      expect((await generatePfp(input, { ...ctx, rest })).ok).toBe(false);
+    }
+    const pending = { get: async () => ({ ...viewer, pending: true }) };
+    expect((await generatePfp(input, { ...ctx, rest: pending })).ok).toBe(false);
+    expect(downloads).toHaveLength(0);
+  });
+
+  test("rejects arbitrary URLs, oversized responses and invalid images", async () => {
+    expect(pfpInputSchema.safeParse({ member: "https://example.org/avatar.png" }).success).toBe(
+      false,
+    );
+    const { ctx } = fixture();
+    for (const body of [Buffer.alloc(4_000_001), Buffer.from("broken")]) {
+      await rejects(
+        generatePfp({ santaHat: false }, { ...ctx, download: async () => new Response(body) }),
+      );
+    }
+  });
+});

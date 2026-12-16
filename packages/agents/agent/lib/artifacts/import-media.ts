@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { readMediaBody } from "../discord/media.ts";
 import { MAX_ARTIFACT_BYTES, saveArtifact } from "./store.ts";
 import type { ArtifactScope } from "./store.ts";
 
@@ -46,22 +47,7 @@ export async function importAttachment(
     ].includes(mediaType)
   )
     throw new Error("Unsupported media type; use PNG, JPEG, WebP, GIF, MP4, MOV or PDF");
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Attachment has no body");
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const next = await reader.read();
-    if (next.done) break;
-    length += next.value.length;
-    if (length > MAX_ARTIFACT_BYTES) {
-      await reader.cancel();
-      throw new Error(
-        "Attachment exceeds 8 MB; supply an existing stable public media URL for larger files",
-      );
-    }
-    chunks.push(next.value);
-  }
+  const body = await readMediaBody(response, MAX_ARTIFACT_BYTES);
   const filename = (new URL(url).pathname.split("/").at(-1) ?? "media")
     .replaceAll(/[^\w.-]/gu, "_")
     .slice(-100);
@@ -70,7 +56,7 @@ export async function importAttachment(
     kind: "media",
     filename,
     mediaType,
-    body: Buffer.concat(chunks),
+    body,
     metadata: { source: "Discord attachment" },
   });
 }

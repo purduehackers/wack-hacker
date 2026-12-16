@@ -41,6 +41,8 @@ Thirteen native provider domains plus the auxiliary `code` capability — **720 
 
 Buffer includes all 49 public API operations and one local history query. The root `render_chart` tool produces PNG/SVG/CSV from any authorized dataset or supplied table; `publish_artifact` provides stable public media URLs when requested. See [setup and rollout](../../docs/operations/buffer-and-charts.md).
 
+Members can ask “Overflowify my PFP” or “Make a Commit Overflow avatar for @username with a Santa hat.” The root tool `commit_overflow_pfp` checks server membership and publishing preferences, then attaches a 512×512 PNG to the Discord reply. It uses the [generator’s](https://commit.purduehackers.com/pfp-generator) four-color Atkinson dither. The editor link lets members move, resize or rotate the hat. Delivery uses `DISCORD_BOT_TOKEN`, `ARTIFACT_READ_WRITE_TOKEN` and `CHART_ATTACHMENTS_ENABLED=true`, independently of project sync.
+
 Each domain's own `README.md` carries its skill tree and full tool table,
 generated from its registry; `AGENTS.md` beside it holds what the next person
 adding a tool there needs to know about the upstream API.

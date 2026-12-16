@@ -12,6 +12,7 @@ import { RiskLevel } from "../lib/policy/types.ts";
 import type { JsonValue } from "../lib/serialization.ts";
 
 const risks = {
+  commit_overflow_pfp: CORE_TOOL_DESCRIPTORS.commit_overflow_pfp.risk,
   documentation: CORE_TOOL_DESCRIPTORS.documentation.risk,
   web_search: CORE_TOOL_DESCRIPTORS.web_search.risk,
   resolve_organizer: CORE_TOOL_DESCRIPTORS.resolve_organizer.risk,

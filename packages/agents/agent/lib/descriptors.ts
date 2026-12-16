@@ -8,6 +8,13 @@ import {
 } from "./policy/types.ts";
 
 export const CORE_TOOL_DESCRIPTORS = {
+  commit_overflow_pfp: {
+    kind: CapabilityKind.Tool,
+    name: "commit_overflow_pfp",
+    minRole: UserRole.Public,
+    risk: RiskLevel.Write,
+    confirmation: Confirmation.None,
+  },
   render_chart: {
     kind: CapabilityKind.Tool,
     name: "render_chart",

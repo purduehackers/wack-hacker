@@ -1,0 +1,105 @@
+import type { REST } from "@discordjs/rest";
+import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { httpStatusOf } from "@repo/shared/errors";
+import { discordSnowflake } from "@repo/shared/formats";
+import { Routes } from "discord-api-types/v10";
+import { z } from "zod";
+
+import { readMediaBody } from "../discord/media.ts";
+import { renderPfp } from "./render.ts";
+
+const username = z.string().regex(/^(?!.*\.\.)[a-z0-9._]{2,32}$/iu);
+const mention = /^<@!?(\d{17,20})>$/u;
+export const pfpInputSchema = z.strictObject({
+  member: z
+    .string()
+    .trim()
+    .refine(
+      (s) => mention.test(s) || username.safeParse(s.replace(/^@/u, "")).success,
+      "Use a Discord mention, user ID or exact username.",
+    )
+    .optional()
+    .describe("Omit for yourself. Otherwise supply a Discord mention, user ID or exact username."),
+  santaHat: z.boolean().default(false).describe("Add the pixel Santa hat only when requested."),
+});
+
+const memberSchema = z.object({
+  pending: z.boolean().optional(),
+  user: z.object({
+    id: discordSnowflake,
+    username: z.string().min(1),
+    avatar: z
+      .string()
+      .regex(/^(?:a_)?[0-9a-f]{32}$/u)
+      .nullable(),
+  }),
+});
+
+async function memberById(rest: Pick<REST, "get">, id: string, signal: AbortSignal) {
+  try {
+    const member = memberSchema.parse(
+      await rest.get(Routes.guildMember(DISCORD_GUILD_ID, discordSnowflake.parse(id)), { signal }),
+    );
+    return !member.pending && member.user.id === id ? member.user : undefined;
+  } catch (cause) {
+    if (httpStatusOf(cause) === 404) return undefined;
+    throw cause;
+  }
+}
+
+interface PfpContext {
+  readonly rest: Pick<REST, "get">;
+  readonly requesterId: string;
+  readonly signal: AbortSignal;
+  readonly optedOut: (id: string) => Promise<boolean>;
+  readonly download: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+async function findUser(member: string | undefined, { rest, requesterId, signal }: PfpContext) {
+  const viewer = await memberById(rest, requesterId, signal);
+  if (!viewer || !member) return viewer;
+  const id = mention.exec(member)?.[1] ?? discordSnowflake.safeParse(member).data;
+  if (id) return id === requesterId ? viewer : memberById(rest, id, signal);
+
+  // Discord searches nickname and username prefixes. Never use the first hit.
+  const name = member.replace(/^@/u, "").toLowerCase();
+  const query = new URLSearchParams({ query: name, limit: "1000" });
+  const results = await rest.get(Routes.guildMembersSearch(DISCORD_GUILD_ID), { query, signal });
+  const matches = z
+    .array(memberSchema)
+    .parse(results)
+    .filter((match) => !match.pending && match.user.username.toLowerCase() === name);
+  return matches.length === 1 ? matches[0]?.user : undefined;
+}
+
+export async function generatePfp(input: z.output<typeof pfpInputSchema>, ctx: PfpContext) {
+  const user = await findUser(input.member, ctx);
+  if (!user || (await ctx.optedOut(user.id))) {
+    return {
+      ok: false,
+      error:
+        "Profile picture unavailable. Use an active Purdue Hackers member's mention or exact username.",
+    } as const;
+  }
+
+  // The web generator uses the global avatar and a static frame for animated avatars.
+  const path = user.avatar
+    ? `avatars/${user.id}/${user.avatar}.png?size=512`
+    : `embed/avatars/${(BigInt(user.id) >> 22n) % 6n}.png`;
+  const response = await ctx.download(`https://cdn.discordapp.com/${path}`, {
+    redirect: "error",
+    signal: ctx.signal,
+  });
+  if (!response.ok) throw new Error("Discord avatar unavailable");
+  const bytes = await readMediaBody(response, 4_000_000);
+  const body = await renderPfp(bytes, input.santaHat);
+  const name = username.safeParse(user.username).data?.toLowerCase();
+  const editor = "https://commit.purduehackers.com/pfp-generator";
+  return {
+    ok: true,
+    body,
+    filename: `commit-overflow${name ? "-" + name : ""}${input.santaHat ? "-santa" : ""}.png`,
+    alt: `Discord avatar dithered in Commit Overflow green${input.santaHat ? " with a Santa hat" : ""}.`,
+    ...(name ? { editorUrl: `${editor}?username=${name}` } : {}),
+  } as const;
+}
