@@ -12,8 +12,8 @@ so this domain still calls `edgeConfig.*`. `packages/bot` has 1.28 and talks to
 the REST endpoint directly for that reason.
 
 One of three domains wiring `provider-redaction`, with `redactInput: true`.
-Largest domain at 166 tools; its subagent runs `anthropic/claude-sonnet-5` and
-deliberately omits the gateway caching block the DeepSeek domains use.
+The Vercel specialist inherits its model and gateway caching settings from
+`agent/lib/model.ts` alongside the other domains.
 
 ## Shape of the API
 

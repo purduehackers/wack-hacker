@@ -29,6 +29,7 @@ import { antiSpam } from "./anti-spam.ts";
 import { autoThread } from "./auto-thread.ts";
 import { bheePing } from "./bhee-ping.ts";
 import { chatFeedback } from "./chat-indexer.ts";
+import { DECISION_MODEL_ID } from "./decision-model.ts";
 import { emitDashboardMessages } from "./emit-dashboard-message.ts";
 import { deleteShipMessage, emitShipMessage } from "./emit-ship-message.ts";
 import { githubCodePreview } from "./github-code-preview.ts";
@@ -76,7 +77,7 @@ export function buildEventHandlers(deps: EventDeps): readonly AnyEventHandler[] 
       redis: deps.redis,
     }),
     transcribeVoiceMessage(createTranscriber({ apiKey: deps.groqApiKey })),
-    bheePing(gateway.decisionModel("typesafe-ai/jev-1.14.0")),
+    bheePing(gateway.decisionModel(DECISION_MODEL_ID)),
     antiSpam(),
   ];
 }

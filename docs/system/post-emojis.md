@@ -1,7 +1,8 @@
 # Checkpoint and ship emoji selection
 
-The bot uses `typesafe-ai/jev-1.14.0` through
-Vercel AI Gateway and AI SDK `experimental_decide` (requires AI SDK 7.0.173).
+The bot uses [Perplexity Decider Flash v1.3](https://vercel.com/ai-gateway/models/perplexity/pplx-decider-flash-v1.3)
+through Vercel AI Gateway and AI SDK `experimental_decide`. Emoji scoring and
+Hack Night entry detection share the model ID in `packages/bot/src/events/decision-model.ts`.
 
 ## Candidates and ranking
 
@@ -13,9 +14,9 @@ scoring. Numeric inputs, symbol inputs and project tools such as the laptop
 remain eligible. A few descriptions include project meanings such as Rust for
 crab, Python for snake and fabrication for printer.
 
-Jev scores every candidate in batches of up to 128, with up to three requests
+The model scores every candidate in batches of up to 128, with up to three requests
 at a time. Scores run from 0 (unrelated) to 4 (central subject, tool or medium).
-A candidate needs at least 2 (loosely related) in either source to qualify.
+A candidate needs at least 2 (related to the work) in either source to qualify.
 With both sources present, the ranking uses **75% image score + 25% caption
 score**. With one source, its score determines the order.
 
@@ -26,8 +27,9 @@ Flower playing cards count toward both games and plants. If only a flower
 qualifies, the bot adds a single flower.
 
 The image pass excludes the caption, so a conflicting caption cannot override
-what the model sees before weighting. Instructions tell the model to focus on
-the work's subject, medium and tools and discount incidental details. The
+what the model sees before weighting. For each emoji, the model scores the
+best matching image in the post. A symbol should only qualify when the project
+is the symbol itself. Incidental shapes and colors are weak matches. The
 selector strips URLs from the caption and forwarded text before applying the
 8,000-character limit. A link with a Discord image preview can earn reactions
 from the image alone. A bare link with no caption or usable image skips scoring.
@@ -44,14 +46,9 @@ deadline. Unreadable images are skipped; remaining images still contribute.
 
 `sharp` applies orientation, takes the first animation frame, flattens
 transparency, resizes the full frame to at most 1024px per side, and pads sides
-shorter than 280px. The result is a still JPEG with metadata removed, satisfying
-[Jev's image constraints](https://docs.typesafe.ai/images.md). Source formats
-are limited to what the installed sharp build can decode. Videos are not sent.
-
-TypeSafe currently calls image support experimental. Live Gateway checks
-accepted image file parts without an application-side TypeSafe opt-in header;
-Gateway handles the provider transport. Images appear once in each batch's
-shared state, rather than being repeated inside every candidate question.
+shorter than 280px. Each batch includes the resulting JPEGs once in its shared
+state with metadata removed. Source formats are limited to what the installed
+sharp build can decode. Videos are excluded.
 
 ## Failure behavior and configuration
 
@@ -71,7 +68,9 @@ into the bot container. The bot validates this credential at startup; the agent
 requires it only when supervision is enabled. Use an API key for the long-lived
 container, not a copied short-lived Vercel OIDC token.
 
-## Cost choice
+## Historical cost comparison for PR #202
+
+These measurements cover the earlier Jev and OpenAI implementations only.
 
 | Model                       | Input per million tokens |             Cached input | Output |
 | --------------------------- | -----------------------: | -----------------------: | -----: |
@@ -82,12 +81,9 @@ Sources: [Gateway catalog](https://ai-gateway.vercel.sh/v1/models),
 [TypeSafe pricing](https://help.typesafe.ai/articles/5187202169-how-much-does-jev-cost),
 and [OpenAI Decisions pricing](https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability).
 
-Jev has the lower uncached rate and was approximately 75% cheaper in our live
-comparison of the complete catalog. Provider token accounting differs. OpenAI
-cache hits can be cheaper, but cache writes also cost money and no sustained
-hit rate has been measured here. This choice does not assume account credits or
-future cache discounts. Revisit it if production usage shows cheaper effective
-pricing elsewhere. Retries and additional images can add cost.
+Jev cost approximately 75% less than OpenAI in that comparison of the complete
+catalog. Provider token accounting differs. Retries and additional images can
+add cost.
 
 ## Implementations researched
 
