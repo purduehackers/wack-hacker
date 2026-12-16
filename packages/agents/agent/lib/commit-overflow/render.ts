@@ -1,0 +1,120 @@
+import sharp, { type Sharp } from "sharp";
+
+import sticker from "../../../assets/santa-hat.svg" with { type: "text" };
+
+function clamp(value: number, min: number, max: number) {
+  return value < min ? min : Math.min(value, max);
+}
+
+// Keep placement in sync with commit-overflow-website/src/lib/hat.ts.
+// Coordinates are on the 128px dither grid, before Discord's circular crop.
+const centered = { x: 68, y: 27, size: 64 };
+const side = 64;
+
+function silhouette(pixels: Buffer) {
+  const background = (offset: number) => {
+    const alpha = pixels.readUInt8(offset + 3);
+    const corner = pixels.readUInt8(3);
+    if (alpha < 96 || corner < 96) return alpha < 96 && corner < 96;
+    return [0, 1, 2].every(
+      (c) => Math.abs(pixels.readUInt8(offset + c) - pixels.readUInt8(c)) < 32,
+    );
+  };
+  if (!background((side - 1) * 4)) return centered;
+
+  // Follow the first substantial silhouette down to its widest connected span.
+  let crown = -1;
+  let left = 0;
+  let right = side;
+  for (let y = 0; y < 48 && (crown < 0 || y <= crown + 9); y++) {
+    let start = 0;
+    for (let x = 0; x <= side; x++) {
+      if (x < side && !background((y * side + x) * 4)) continue;
+      const width = x - start;
+      if (width >= 8 && start < right && x > left && (crown < 0 || width > right - left)) {
+        if (crown < 0) crown = y;
+        left = start;
+        right = x;
+      }
+      start = x + 1;
+    }
+  }
+  if (crown < 3 || right - left < 12) return centered;
+  const size = clamp(Math.round((right - left) * 2.4), 42, 94);
+  const inset = Math.ceil(size * 0.45) + 3;
+  const x = clamp(left + right + Math.round(size * 0.08), inset, 128 - inset);
+  const y = Math.max(2 * crown, Math.ceil(size * 0.33 + 4 + (x - 64) ** 2 / 100));
+  return { x, y, size };
+}
+
+async function hatOverlay(source: Sharp) {
+  const pixels = await source
+    .resize(side, side)
+    .toColourspace("srgb")
+    .ensureAlpha()
+    .raw()
+    .toBuffer();
+  const { x, y, size } = silhouette(pixels);
+  const height = Math.round((size * 36) / 56);
+  const input = await sharp(Buffer.from(sticker))
+    .resize(size, height, { fit: "fill", kernel: sharp.kernel.nearest })
+    .png()
+    .toBuffer();
+  return { input, left: x - Math.round(size / 2), top: y - Math.round(height / 2) };
+}
+
+// Match commit-overflow-website/src/lib/cover.ts makePfp, including float32 rounding.
+const grid = 128;
+const palette = [0x0d0d0d, 0x205c34, 0x46bd66, 0xa4ffbb] as const;
+
+function atkinson(gray: Buffer) {
+  const values = Float32Array.from(gray, (g) => g / 255);
+  const rgb = Buffer.alloc(grid * grid * 3);
+  const spread = (x: number, y: number, error: number) => {
+    if (x < 0 || x >= grid || y >= grid) return;
+    const index = y * grid + x;
+    values[index] = (values[index] ?? 0) + error;
+  };
+  for (const [i, value] of values.entries()) {
+    const x = i % grid;
+    const y = Math.floor(i / grid);
+    const tone = clamp(Math.round(value * 3), 0, 3);
+    rgb.writeUIntBE(palette[tone] ?? palette[0], i * 3, 3);
+    // Atkinson passes six eighths of the error to still-unvisited neighbors.
+    const error = (value - tone / 3) / 8;
+    spread(x + 1, y, error);
+    spread(x + 2, y, error);
+    spread(x - 1, y + 1, error);
+    spread(x, y + 1, error);
+    spread(x + 1, y + 1, error);
+    spread(x, y + 2, error);
+  }
+  return rgb;
+}
+
+export async function renderPfp(bytes: Buffer, santaHat: boolean) {
+  const source = sharp(bytes, { limitInputPixels: 24_000_000, failOn: "error" }).rotate();
+  if ((await source.metadata()).format !== "png") throw new Error("Expected a Discord PNG");
+  const gray = await source
+    .clone()
+    .resize(grid, grid, { fit: "cover" })
+    .flatten({ background: "#0d0d0d" })
+    .greyscale()
+    .normalise()
+    .raw()
+    .toBuffer();
+  const base = sharp(atkinson(gray), { raw: { width: grid, height: grid, channels: 3 } });
+  // Composite at the native dot size so the sticker and avatar share hard 4px edges.
+  const picture = santaHat
+    ? sharp(
+        await base
+          .composite([await hatOverlay(source)])
+          .png()
+          .toBuffer(),
+      )
+    : base;
+  return picture
+    .resize(512, 512, { kernel: sharp.kernel.nearest })
+    .png({ palette: true })
+    .toBuffer();
+}

@@ -63,7 +63,7 @@ function attachmentSync(rest: RestClient) {
     Result.tryPromise({
       try: () =>
         synchronizeAttachments({ rest, channelId, messageId, artifacts, load, beforeWrite }),
-      catch: toDiscordError("synchronize chart attachments"),
+      catch: toDiscordError("synchronize reply attachments"),
     });
 }
 

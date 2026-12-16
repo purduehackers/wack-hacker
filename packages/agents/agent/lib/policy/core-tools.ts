@@ -1,3 +1,4 @@
+import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import {
   Forbidden,
   RateLimited,
@@ -17,10 +18,19 @@ import { decideCapability } from "./engine.ts";
 import { requirePrincipal } from "./principal.ts";
 import { readBudgetContext } from "./stores.ts";
 
-function integrationConfigured(name: CoreToolName): boolean {
+function integrationConfigured(name: CoreToolName, current: SessionAuthContext | null): boolean {
+  const canAttach = env.CHART_ATTACHMENTS_ENABLED && env.ARTIFACT_READ_WRITE_TOKEN !== undefined;
   switch (name) {
+    case "commit_overflow_pfp":
+      return (
+        canAttach &&
+        env.DISCORD_BOT_TOKEN !== undefined &&
+        current?.authenticator === "discord" &&
+        current.attributes.guildId === DISCORD_GUILD_ID &&
+        Boolean(current.attributes.discordDispatchId)
+      );
     case "render_chart":
-      return env.CHART_ATTACHMENTS_ENABLED && env.ARTIFACT_READ_WRITE_TOKEN !== undefined;
+      return canAttach;
     case "publish_artifact":
       return (
         env.ARTIFACT_READ_WRITE_TOKEN !== undefined &&
@@ -45,7 +55,7 @@ function integrationConfigured(name: CoreToolName): boolean {
 
 /** Role-gated discovery is resolved from the current Eve delivery on every turn. */
 export function isCoreToolVisible(name: CoreToolName, current: SessionAuthContext | null): boolean {
-  if (!integrationConfigured(name)) return false;
+  if (!integrationConfigured(name, current)) return false;
   const principal = requirePrincipal(current);
   if (Result.isError(principal)) return false;
   const decision = decideCapability(principal.value, CORE_TOOL_DESCRIPTORS[name]);
@@ -53,7 +63,7 @@ export function isCoreToolVisible(name: CoreToolName, current: SessionAuthContex
 }
 
 export async function authorizeCoreTool(name: CoreToolName, ctx: ToolContext) {
-  if (!integrationConfigured(name)) {
+  if (!integrationConfigured(name, ctx.session.auth.current)) {
     return {
       allowed: false,
       output: {

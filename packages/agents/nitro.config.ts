@@ -1,5 +1,5 @@
 /**
- * Teaches the bundler to load `.md` as text.
+ * Load Markdown skills and the Commit Overflow SVG sticker as text.
  *
  * Skill prose lives in `subagents/<domain>/skill_defs/*.md` and is imported
  * with `with { type: "text" }`. Bun honors that attribute on its own, but the
@@ -12,4 +12,4 @@
  * file the build stops at the first `.md` import instead of shipping something
  * subtly wrong.
  */
-export default { rolldownConfig: { moduleTypes: { ".md": "text" } } };
+export default { rolldownConfig: { moduleTypes: { ".md": "text", ".svg": "text" } } };
