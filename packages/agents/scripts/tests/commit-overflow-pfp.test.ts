@@ -17,6 +17,16 @@ function gradient() {
     .toBuffer();
 }
 
+function squareIcon() {
+  return sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#bbb"/><rect x="96" y="100" width="308" height="308"/></svg>',
+    ),
+  )
+    .png()
+    .toBuffer();
+}
+
 async function firstHatPixel(body: Buffer) {
   const rgb = await sharp(body).removeAlpha().raw().toBuffer();
   const pixel = rgb.indexOf(Buffer.from("ef3444", "hex")) / 3;
@@ -36,13 +46,7 @@ describe("Commit Overflow rendering", () => {
   });
 
   test("a square icon gets a small hat on its upper-right corner inside the Discord crop", async () => {
-    const icon = await sharp(
-      Buffer.from(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#bbb"/><rect x="96" y="100" width="308" height="308"/></svg>',
-      ),
-    )
-      .png()
-      .toBuffer();
+    const icon = await squareIcon();
     const pixels = async (hat: boolean) =>
       sharp((await renderPfp(icon, { santaHat: hat })).body)
         .removeAlpha()
@@ -133,6 +137,7 @@ function fixture() {
       },
     },
     optedOut: async () => false,
+    loadEdit: async () => undefined,
     download: async (url, init) => {
       expect(init.redirect).toBe("error");
       downloads.push(url);
@@ -226,29 +231,74 @@ describe("Commit Overflow Discord avatars", () => {
 describe("Commit Overflow hat nudges", () => {
   test("returns applied offsets for successive nudges and resets to automatic placement", async () => {
     const { ctx } = fixture();
-    const render = async (horizontal: number, vertical: number) => {
-      const input = pfpInputSchema.parse({
-        santaHat: true,
-        hatOffsetX: horizontal,
-        hatOffsetY: vertical,
-      });
-      const picture = await generatePfp(input, ctx);
+    let saved: unknown;
+    const render = async (change: {
+      hatOffsetX?: number;
+      hatOffsetY?: number;
+      resetHat?: boolean;
+    }) => {
+      const input = pfpInputSchema.parse({ santaHat: true, ...change });
+      const picture = await generatePfp(input, { ...ctx, loadEdit: async () => saved });
       if (!picture.ok) throw new Error(picture.error);
+      saved = structuredClone(picture.edit);
       return { ...picture, pixel: await firstHatPixel(picture.body) };
     };
-    const auto = await render(0, 0);
-    const right = await render(10, 0);
+    const auto = await render({});
+    const right = await render({ hatOffsetX: 10 });
     expect(right.pixel).toEqual({ x: auto.pixel.x + 10, y: auto.pixel.y });
-    const up = await render(right.hatOffsetX ?? 0, -9);
+    const up = await render({ hatOffsetY: -9 });
     expect(up.pixel).toEqual({ x: right.pixel.x, y: right.pixel.y - 9 });
-    const edge = await render(512, -512);
+    const edge = await render({ hatOffsetX: 512, hatOffsetY: -512 });
     expect(edge.hatOffsetX).toBeLessThan(512);
     expect(edge.hatOffsetY).toBeGreaterThan(-512);
     expect(edge.pixel).toEqual({
       x: auto.pixel.x + (edge.hatOffsetX ?? 0),
       y: auto.pixel.y + (edge.hatOffsetY ?? 0),
     });
-    expect((await render(0, 0)).body.equals(auto.body)).toBe(true);
+    expect((await render({ resetHat: true })).body.equals(auto.body)).toBe(true);
+  });
+
+  test("moving a tilted hat after changing Discord avatars only translates the original sticker", async () => {
+    const { ctx, downloads } = fixture();
+    const icon = await squareIcon();
+    const first = await generatePfp(
+      { santaHat: true },
+      { ...ctx, download: async () => new Response(icon) },
+    );
+    if (!first.ok || !first.edit) throw new Error("Missing first render");
+    const moved = await generatePfp(
+      { santaHat: true, hatOffsetX: -8 },
+      {
+        ...ctx,
+        rest: { get: async () => ({ user: { ...viewer.user, avatar: "d".repeat(32) } }) },
+        loadEdit: async (id) => {
+          expect(id).toBe(viewer.user.id);
+          return structuredClone(first.edit);
+        },
+      },
+    );
+    if (!moved.ok) throw new Error(moved.error);
+    expect(downloads).toHaveLength(0);
+    expect(moved.edit).toEqual({ ...first.edit, horizontal: -8 });
+    const expected = await renderPfp(icon, { santaHat: true, hatOffsetX: -8 });
+    expect(moved.body.equals(expected.body)).toBe(true);
+    const origin = await firstHatPixel(first.body);
+    expect(await firstHatPixel(moved.body)).toEqual({ ...origin, x: origin.x - 8 });
+  });
+
+  test("expired edits never redraw from the current avatar and opt-outs block reads", async () => {
+    const { ctx, downloads } = fixture();
+    const input = { santaHat: true, hatOffsetX: 8 };
+    expect((await generatePfp(input, ctx)).ok).toBe(false);
+    expect(downloads).toHaveLength(0);
+    const denied = await generatePfp(input, {
+      ...ctx,
+      optedOut: async () => true,
+      loadEdit: async () => {
+        throw new Error("Unexpected lookup");
+      },
+    });
+    expect(denied.ok).toBe(false);
   });
 
   test("rejects fractional and out-of-range offsets", () => {

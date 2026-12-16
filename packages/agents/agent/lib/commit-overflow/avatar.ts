@@ -6,7 +6,7 @@ import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { readMediaBody } from "../discord/media.ts";
-import { renderPfp } from "./render.ts";
+import { hatEditSchema, moveHat, renderPfp } from "./render.ts";
 
 const username = z.string().regex(/^(?!.*\.\.)[a-z0-9._]{2,32}$/iu);
 const mention = /^<@!?(\d{17,20})>$/u;
@@ -23,11 +23,12 @@ export const pfpInputSchema = z.strictObject({
     .describe("Omit for yourself. Otherwise supply a Discord mention, user ID or exact username."),
   santaHat: z.boolean().default(false).describe("Set true when adding or moving the Santa hat."),
   hatOffsetX: offset.describe(
-    "Total pixels from automatic placement, positive right and negative left. Include prior horizontal nudges.",
+    "Move the last hat by this many pixels, positive right or negative left. Omit on a fresh render.",
   ),
   hatOffsetY: offset.describe(
-    "Total pixels from automatic placement, positive down and negative up. Include prior vertical nudges.",
+    "Move the last hat by this many pixels, positive down or negative up. Omit on a fresh render.",
   ),
+  resetHat: z.boolean().optional().describe("Restore the last hat to its original position."),
 });
 
 const memberSchema = z.object({
@@ -59,6 +60,7 @@ interface PfpContext {
   readonly requesterId: string;
   readonly signal: AbortSignal;
   readonly optedOut: (id: string) => Promise<boolean>;
+  readonly loadEdit: (memberId: string) => Promise<unknown>;
   readonly download: (url: string, init: RequestInit) => Promise<Response>;
 }
 
@@ -89,6 +91,33 @@ export async function generatePfp(input: z.output<typeof pfpInputSchema>, ctx: P
     } as const;
   }
 
+  const moving = input.resetHat || input.hatOffsetX !== undefined || input.hatOffsetY !== undefined;
+  const saved = moving ? hatEditSchema.safeParse(await ctx.loadEdit(user.id)).data : undefined;
+  if (moving && !saved) {
+    return {
+      ok: false,
+      error:
+        "No editable hat for this member in this channel. Start a new Santa hat PFP from a hat-free avatar before nudging.",
+    } as const;
+  }
+  const picture = saved ? await moveHat(saved, input) : await freshPfp(user, input, ctx);
+  const name = username.safeParse(user.username).data?.toLowerCase();
+  const editor = "https://commit.purduehackers.com/pfp-generator";
+  return {
+    ok: true,
+    ...picture,
+    memberId: user.id,
+    filename: `commit-overflow${name ? "-" + name : ""}${picture.edit ? "-santa" : ""}.png`,
+    alt: `Discord avatar dithered in Commit Overflow green${picture.edit ? " with a Santa hat" : ""}.`,
+    ...(name ? { editorUrl: `${editor}?username=${name}` } : {}),
+  } as const;
+}
+
+async function freshPfp(
+  user: z.output<typeof memberSchema>["user"],
+  input: z.output<typeof pfpInputSchema>,
+  ctx: PfpContext,
+) {
   // The web generator uses the global avatar and a static frame for animated avatars.
   const path = user.avatar
     ? `avatars/${user.id}/${user.avatar}.png?size=512`
@@ -99,14 +128,5 @@ export async function generatePfp(input: z.output<typeof pfpInputSchema>, ctx: P
   });
   if (!response.ok) throw new Error("Discord avatar unavailable");
   const bytes = await readMediaBody(response, 4_000_000);
-  const picture = await renderPfp(bytes, input);
-  const name = username.safeParse(user.username).data?.toLowerCase();
-  const editor = "https://commit.purduehackers.com/pfp-generator";
-  return {
-    ok: true,
-    ...picture,
-    filename: `commit-overflow${name ? "-" + name : ""}${input.santaHat ? "-santa" : ""}.png`,
-    alt: `Discord avatar dithered in Commit Overflow green${input.santaHat ? " with a Santa hat" : ""}.`,
-    ...(name ? { editorUrl: `${editor}?username=${name}` } : {}),
-  } as const;
+  return renderPfp(bytes, input);
 }

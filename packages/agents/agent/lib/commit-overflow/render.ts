@@ -1,4 +1,5 @@
 import sharp, { type Sharp } from "sharp";
+import { z } from "zod";
 
 import sticker from "../../../assets/santa-hat.svg" with { type: "text" };
 
@@ -143,7 +144,23 @@ interface HatOptions {
   hatOffsetY?: number | undefined;
 }
 
-async function positionHat(source: Sharp, options: HatOptions) {
+// Keep the two layers separate. A member can set the finished PNG as their
+// Discord avatar between turns, so downloading it again would bake in a hat.
+const image = z.base64().max(100_000);
+const coordinate = z.int().min(0).max(512);
+export const hatEditSchema = z.object({
+  base: image,
+  sticker: image,
+  initialLeft: coordinate,
+  initialTop: coordinate,
+  width: coordinate.positive(),
+  height: coordinate.positive(),
+  horizontal: z.int().min(-512).max(512),
+  vertical: z.int().min(-512).max(512),
+});
+type HatEdit = z.output<typeof hatEditSchema>;
+
+async function prepareHat(source: Sharp, base: Sharp): Promise<HatEdit> {
   const overlay = await hatOverlay(source);
   // The tilted SVG fills the whole canvas. Remove transparent padding so
   // edge limits follow the visible sticker, including the pom-pom.
@@ -156,16 +173,44 @@ async function positionHat(source: Sharp, options: HatOptions) {
   const initialTop = (overlay.top - (info.trimOffsetTop ?? 0)) * scale;
   const width = info.width * scale;
   const height = info.height * scale;
-  const left = clamp(initialLeft + (options.hatOffsetX ?? 0), 0, 512 - width);
-  const top = clamp(initialTop + (options.hatOffsetY ?? 0), 0, 512 - height);
   // Scale before compositing so even a one-pixel nudge preserves hard dot edges.
   const input = await sharp(data)
     .resize(width, height, { kernel: sharp.kernel.nearest })
     .png()
     .toBuffer();
   return {
-    layer: { input, left, top },
-    offsets: { hatOffsetX: left - initialLeft, hatOffsetY: top - initialTop },
+    base: (await base.png().toBuffer()).toString("base64"),
+    sticker: input.toString("base64"),
+    initialLeft,
+    initialTop,
+    width,
+    height,
+    horizontal: 0,
+    vertical: 0,
+  };
+}
+
+export async function moveHat(
+  edit: HatEdit,
+  options: HatOptions & { resetHat?: boolean | undefined },
+) {
+  const { initialLeft, initialTop, width, height } = edit;
+  const horizontal = options.resetHat ? 0 : edit.horizontal + (options.hatOffsetX ?? 0);
+  const vertical = options.resetHat ? 0 : edit.vertical + (options.hatOffsetY ?? 0);
+  const left = clamp(initialLeft + horizontal, 0, 512 - width);
+  const top = clamp(initialTop + vertical, 0, 512 - height);
+  const input = Buffer.from(edit.sticker, "base64");
+  const body = await sharp(Buffer.from(edit.base, "base64"), { limitInputPixels: grid * grid })
+    .resize(512, 512, { kernel: sharp.kernel.nearest })
+    .composite([{ input, left, top, limitInputPixels: 512 * 512 }])
+    .png({ palette: true })
+    .toBuffer();
+  const updated = { ...edit, horizontal: left - initialLeft, vertical: top - initialTop };
+  return {
+    body,
+    hatOffsetX: updated.horizontal,
+    hatOffsetY: updated.vertical,
+    edit: updated,
   };
 }
 
@@ -181,9 +226,10 @@ export async function renderPfp(bytes: Buffer, options: HatOptions) {
     .raw()
     .toBuffer();
   const base = sharp(atkinson(gray), { raw: { width: grid, height: grid, channels: 3 } });
-  const picture = base.resize(512, 512, { kernel: sharp.kernel.nearest });
-  const hat = options.santaHat ? await positionHat(source, options) : undefined;
-  if (hat) picture.composite([hat.layer]);
-  const body = await picture.png({ palette: true }).toBuffer();
-  return { body, ...hat?.offsets };
+  if (options.santaHat) return moveHat(await prepareHat(source, base), options);
+  const body = await base
+    .resize(512, 512, { kernel: sharp.kernel.nearest })
+    .png({ palette: true })
+    .toBuffer();
+  return { body, edit: undefined, hatOffsetX: undefined, hatOffsetY: undefined };
 }

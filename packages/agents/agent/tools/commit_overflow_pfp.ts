@@ -15,7 +15,7 @@ export default defineDynamic({
       if (!isCoreToolVisible("commit_overflow_pfp", ctx.session.auth.current)) return undefined;
       return defineTool({
         description:
-          "Overflowify a Purdue Hackers member's Discord profile picture. Attach a 512×512 green Atkinson-dithered PNG to this reply, optionally with an automatically placed Santa hat. Does not change their account. To nudge the hat, rerun with santaHat enabled and cumulative pixel offsets. Returns applied offsets after clamping to the image edges.",
+          "Overflowify a Purdue Hackers member's Discord profile picture. Attach a 512×512 green Atkinson-dithered PNG to this reply, optionally with an automatically placed Santa hat. Does not change their account. To move the last hat, pass only the relative change this turn. Returns total offsets. Omit offsets for a fresh PFP.",
         inputSchema: pfpInputSchema,
         execute: async (input, toolCtx) =>
           guardToolExecution(async () => {
@@ -23,15 +23,19 @@ export default defineDynamic({
             if (!authorization.allowed) return authorization.output;
             try {
               const scope = artifactScope(toolCtx);
+              const redis = getRedis({ url: env.REDIS_URL });
+              const editKey = (memberId: string) =>
+                `pfp:hat:v1:${scope.ownerId}:${scope.scopeId}:${memberId}`;
               const picture = await generatePfp(input, {
                 rest: discordRest(),
                 requesterId: authorization.principal.userId,
                 signal: AbortSignal.any([toolCtx.abortSignal, AbortSignal.timeout(15_000)]),
-                optedOut: (id) => isOptedOut(getRedis({ url: env.REDIS_URL }), id),
+                optedOut: (id) => isOptedOut(redis, id),
+                loadEdit: (id) => redis.get(editKey(id)),
                 download: fetch,
               });
               if (!picture.ok) return picture;
-              const { body, filename, alt, ...result } = picture;
+              const { body, filename, alt, edit, memberId, ...result } = picture;
               const saved = await saveArtifact(scope, {
                 key: toolCtx.callId,
                 kind: "commit-overflow-pfp",
@@ -41,6 +45,7 @@ export default defineDynamic({
                 metadata: { alt },
               });
               await attachArtifacts([saved.id], scope);
+              if (edit) await redis.set(editKey(memberId), edit, { ex: 24 * 60 * 60 });
               return { ...result, filename, delivery: "Attached to the final Discord reply" };
             } catch (cause) {
               return coreToolFailure("Commit Overflow profile picture", cause);
