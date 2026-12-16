@@ -1,17 +1,12 @@
 import { defineAgent } from "eve";
 
+import { AGENT_MODEL } from "./lib/model.ts";
+
 const TWO_HOURS_MS = 2 * 60 * 60_000;
 
 export default defineAgent({
   build: { externalDependencies: ["@resvg/resvg-js", "sharp"] },
-  model: "deepseek/deepseek-v4-flash-0731",
-  modelOptions: {
-    providerOptions: {
-      // DeepSeek caches implicitly; `auto` also covers a gateway fallback to a
-      // provider that needs explicit cache_control breakpoints.
-      gateway: { caching: "auto" },
-    },
-  },
+  ...AGENT_MODEL,
   compaction: { thresholdPercent: 0.8 },
   // No token limits: Eve's own defaults are more generous than anything worth
   // hand-picking here — 40M provider-reported input tokens for a root session,

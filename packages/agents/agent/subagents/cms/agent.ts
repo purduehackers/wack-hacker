@@ -1,5 +1,6 @@
 import { defineAgent, defineDynamic } from "eve";
 
+import { AGENT_MODEL } from "../../lib/model.ts";
 import { subagentDiscoverable } from "../../lib/policy/discovery.ts";
 import { SUBAGENT_OUTPUT_SCHEMA } from "../../lib/subagent-output.ts";
 import { CMS_RUNTIME } from "./lib/runtime.ts";
@@ -16,14 +17,7 @@ export default defineDynamic({
           "RSVPs, email blasts, hack night sessions, microgrant and shelter showcases, the media " +
           "library, CMS users, and service accounts. Use for events on purduehackers.com, RSVPs, " +
           "email blasts, hack nights, ugrants, shelter projects, media, or CMS access.",
-        model: "deepseek/deepseek-v4-flash-0731",
-        modelOptions: {
-          providerOptions: {
-            // DeepSeek caches implicitly, so this only matters if the gateway
-            // ever falls back to a provider needing explicit cache markers.
-            gateway: { caching: "auto" },
-          },
-        },
+        ...AGENT_MODEL,
         outputSchema: SUBAGENT_OUTPUT_SCHEMA,
       });
     },

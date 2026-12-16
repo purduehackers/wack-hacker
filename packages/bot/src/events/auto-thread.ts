@@ -12,7 +12,7 @@
  *    get deleted.
  * 2. **Threading.** A compliant post gets a thread, so replies do not bury the
  *    next person's work. The bot adds up to three reactions from distinct
- *    categories using Jev's scores. The WACKY role still unlocks a celebration
+ *    categories using relevance scores. The WACKY role still unlocks a celebration
  *    reply if the model is unavailable.
  *
  * The DM is best-effort: a user with DMs closed still gets their message

@@ -69,7 +69,7 @@ export function postImageUrls(message: PostImageMessage): readonly URL[] {
   return [...urls.values()].slice(0, MAX_IMAGES);
 }
 
-/** Jev accepts still JPEG/PNG, each side 280–1568px. Preserve the whole frame. */
+/** Preserve the full frame in a still JPEG with each side between 280 and 1024px. */
 export async function preparePostImage(data: Uint8Array): Promise<PostEmojiImage> {
   if (data.byteLength > MAX_INPUT_BYTES) throw new Error("Post image exceeds byte limit");
   const resized = await sharp(data, { limitInputPixels: 40_000_000, pages: 1 })

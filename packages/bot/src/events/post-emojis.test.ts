@@ -137,12 +137,41 @@ describe("post emoji scoring", () => {
     await selectPostEmojis({ text: link + "x".repeat(20_000), kind: "checkpoint" }, model);
     expect(seen.size).toBe(POST_EMOJI_CANDIDATES.length);
   });
+});
 
+describe("post emoji image scoring", () => {
   test("image relevance outweighs conflicting text by three to one", async () => {
     const model = scoredModel({ "🧶": 4, "🎨": 4, "🍰": 4 }, { "🎹": 4, "🎮": 3, "💻": 2 });
     expect(
       await selectPostEmojis({ text: "a scarf", kind: "ship", images: [picture] }, model),
     ).toEqual(["🎹", "🎮", "💻"]);
+  });
+
+  test("sends both images together in every visual batch without the caption", async () => {
+    const images = [picture, { ...picture, data: new Uint8Array([4, 5, 6]) }];
+    const scored = scoredModel({}, { "🏀": 4, "🍎": 3 });
+    const seen = new Set<string>();
+    const model = new DecisionMockModelV4({
+      doDecide: async (options) => {
+        if (options.state.some((part) => part.type === "file")) {
+          expect(options.state[0]).toEqual({ type: "json", value: { kind: "ship" } });
+          expect(options.state.slice(1)).toMatchObject(
+            images.map(({ data, mediaType }) => ({
+              type: "file",
+              mediaType,
+              data: { type: "data", data },
+            })),
+          );
+          for (const key of Object.keys(options.questions)) seen.add(key);
+        }
+        return scored.doDecide(options);
+      },
+    });
+    expect(await selectPostEmojis({ text: "a scarf", kind: "ship", images }, model)).toEqual([
+      "🏀",
+      "🍎",
+    ]);
+    expect(seen.size).toBe(POST_EMOJI_CANDIDATES.length);
   });
 
   test.each(["", "<https://example.org/>"])(
@@ -167,7 +196,9 @@ describe("post emoji scoring", () => {
       ).toEqual(["🎹"]);
     },
   );
+});
 
+describe("post emoji empty inputs and failures", () => {
   test("skips inference for bare links without a preview", async () => {
     const model = new DecisionMockModelV4({
       doDecide: async () => {

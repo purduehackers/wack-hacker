@@ -53,7 +53,7 @@ all keys and Lua live in `packages/shared/src/conversations`.
 | Runtime/package manager | Bun                                                            | Bot runtime, scripts, workspace install, formatting/lint/build entrypoints                                                                            |
 | Agent framework         | Eve 0.31.3                                                     | Sessions, custom channel, state, lifecycle events, dynamic subagents/skills/tools, approval hooks, schedules                                          |
 | Agent sandbox           | Eve `defaultBackend()` or pinned Vercel backend                | Per-session shell/filesystem for built-in tools; code subagent uses an explicit one-vCPU allowlisted Vercel Sandbox                                   |
-| Models                  | AI SDK through Vercel AI Gateway                               | Root agent and every subagent except `code` use `deepseek/deepseek-v4-flash-0731`; `code` uses `openai/gpt-5.6-luna`                                  |
+| Models                  | AI SDK through Vercel AI Gateway                               | The root agent and all 13 specialists share `meta/muse-ember-1.1` through `agent/lib/model.ts`                                                        |
 | Discord                 | discord.js and `@discordjs/rest`                               | Gateway objects in the bot; `@discordjs/rest` for the bot's renderer and, separately, the agent's Discord domain tools                                |
 | Coordination            | Redis                                                          | Conversation aggregate, leases, receipts, budgets, approval records, event dedup, active bot generation                                               |
 | Relational data         | Turso/libSQL + Drizzle                                         | Schedules, application-append-only action audit, global shopping cart                                                                                 |
@@ -207,7 +207,7 @@ gateway REST token is still usable; Sentry flushes last.
 
 `packages/agents/agent/agent.ts` defines the root agent:
 
-- model: `deepseek/deepseek-v4-flash-0731`;
+- `meta/muse-ember-1.1` from the shared model configuration
 - compaction at 80% context;
 - two-hour session timeout;
 - No token limit. Eve's default applies: 40,000,000 provider-reported input

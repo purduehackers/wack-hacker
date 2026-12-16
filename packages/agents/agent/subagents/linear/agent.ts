@@ -1,5 +1,6 @@
 import { defineAgent, defineDynamic } from "eve";
 
+import { AGENT_MODEL } from "../../lib/model.ts";
 import { subagentDiscoverable } from "../../lib/policy/discovery.ts";
 import { SUBAGENT_OUTPUT_SCHEMA } from "../../lib/subagent-output.ts";
 import { LINEAR_RUNTIME } from "./lib/runtime.ts";
@@ -14,14 +15,7 @@ export default defineDynamic({
         description:
           "Manage Linear issues, projects, initiatives, documents, cycles, labels, teams, and users. " +
           "Use for project management, issues, tickets, sprints, epics, status updates, or Linear workspace data.",
-        model: "deepseek/deepseek-v4-flash-0731",
-        modelOptions: {
-          providerOptions: {
-            // DeepSeek caches implicitly, so this only matters if the gateway
-            // ever falls back to a provider needing explicit cache markers.
-            gateway: { caching: "auto" },
-          },
-        },
+        ...AGENT_MODEL,
         outputSchema: SUBAGENT_OUTPUT_SCHEMA,
       });
     },
