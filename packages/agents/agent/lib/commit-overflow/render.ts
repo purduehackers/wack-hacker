@@ -11,6 +11,26 @@ function clamp(value: number, min: number, max: number) {
 const centered = { x: 68, y: 27, size: 64 };
 const side = 64;
 
+function isWideIcon(
+  background: (x: number, y: number) => boolean,
+  left: number,
+  right: number,
+  crown: number,
+) {
+  if (right - left < 28 || crown > 30) return false;
+  let straightRows = 0;
+  for (let y = crown; y < crown + 10; y++) {
+    if (
+      !background(left + 1, y) &&
+      !background(right - 2, y) &&
+      (left < 2 || background(left - 2, y)) &&
+      (right >= side - 1 || background(right + 1, y))
+    )
+      straightRows++;
+  }
+  return straightRows >= 8;
+}
+
 function silhouette(pixels: Buffer) {
   // Estimate each row's background from its edges so a smooth gradient
   // doesn't look like a head. Transparent avatars use alpha alone.
@@ -47,6 +67,14 @@ function silhouette(pixels: Buffer) {
     }
   }
   if (crown < 3 || right - left < 12) return centered;
+  // A broad, flat top with vertical sides is usually an icon. Perch the
+  // brim on its upper-right corner without covering the artwork inside.
+  if (isWideIcon(background, left, right, crown)) {
+    const size = clamp(right - left + 6, 36, 46);
+    const x = clamp(2 * right - 12, 40, 88);
+    const y = Math.max(2 * crown - 5, 22);
+    return { x, y, size, tilt: 22 };
+  }
   const size = clamp(Math.round((right - left) * 2.4), 42, 94);
   const inset = Math.ceil(size * 0.45) + 3;
   const x = clamp(left + right + Math.round(size * 0.08), inset, 128 - inset);
@@ -61,7 +89,17 @@ async function hatOverlay(source: Sharp) {
     .ensureAlpha()
     .raw()
     .toBuffer();
-  const { x, y, size } = silhouette(pixels);
+  const placement = silhouette(pixels);
+  const { x, y, size } = placement;
+  if ("tilt" in placement) {
+    // Rotate the original paths before rasterizing to keep the pixel edges crisp.
+    const overlay = `<svg xmlns="http://www.w3.org/2000/svg" width="${grid}" height="${grid}">
+      <g transform="translate(${x} ${y}) rotate(${placement.tilt}) scale(${size / 56}) translate(-28 -18)">
+        ${sticker}
+      </g>
+    </svg>`;
+    return { input: Buffer.from(overlay), left: 0, top: 0 };
+  }
   const height = Math.round((size * 36) / 56);
   const input = await sharp(Buffer.from(sticker))
     .resize(size, height, { fit: "fill", kernel: sharp.kernel.nearest })
