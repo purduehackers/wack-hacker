@@ -23,12 +23,34 @@ export const pfpInputSchema = z.strictObject({
     .describe("Omit for yourself. Otherwise supply a Discord mention, user ID or exact username."),
   santaHat: z.boolean().default(false).describe("Set true when adding or moving the Santa hat."),
   hatOffsetX: offset.describe(
-    "Move the last hat by this many pixels, positive right or negative left. Omit on a fresh render.",
+    "Move the last hat by this many pixels, positive right or negative left.",
   ),
   hatOffsetY: offset.describe(
-    "Move the last hat by this many pixels, positive down or negative up. Omit on a fresh render.",
+    "Move the last hat by this many pixels, positive down or negative up.",
   ),
-  resetHat: z.boolean().optional().describe("Restore the last hat to its original position."),
+  hatRotationDegrees: z
+    .number()
+    .min(-360)
+    .max(360)
+    .optional()
+    .describe("Turn by degrees this turn. Positive clockwise, negative counterclockwise."),
+  hatSizeChangePercent: z
+    .number()
+    .min(-99)
+    .max(200)
+    .optional()
+    .describe(
+      "Relative size change this turn. Use 20 for 20% bigger, -20 for 20% smaller, 100 for double.",
+    ),
+  freshHat: z
+    .boolean()
+    .optional()
+    .describe("Set true only to start a NEW hat with custom adjustments on the current avatar."),
+  resetHatPosition: z
+    .boolean()
+    .optional()
+    .describe("Reset only the position, preserving rotation and size."),
+  resetHat: z.boolean().optional().describe("Restore original position, rotation and size."),
 });
 
 const memberSchema = z.object({
@@ -91,13 +113,20 @@ export async function generatePfp(input: z.output<typeof pfpInputSchema>, ctx: P
     } as const;
   }
 
-  const moving = input.resetHat || input.hatOffsetX !== undefined || input.hatOffsetY !== undefined;
-  const saved = moving ? hatEditSchema.safeParse(await ctx.loadEdit(user.id)).data : undefined;
-  if (moving && !saved) {
+  const editing =
+    !input.freshHat &&
+    (input.resetHat ||
+      input.resetHatPosition ||
+      input.hatOffsetX !== undefined ||
+      input.hatOffsetY !== undefined ||
+      input.hatRotationDegrees !== undefined ||
+      input.hatSizeChangePercent !== undefined);
+  const saved = editing ? hatEditSchema.safeParse(await ctx.loadEdit(user.id)).data : undefined;
+  if (editing && !saved) {
     return {
       ok: false,
       error:
-        "No editable hat for this member in this channel. Start a new Santa hat PFP from a hat-free avatar before nudging.",
+        "No editable hat for this member in this channel. Start a new Santa hat PFP from a hat-free avatar before editing.",
     } as const;
   }
   const picture = saved ? await moveHat(saved, input) : await freshPfp(user, input, ctx);
@@ -128,5 +157,5 @@ async function freshPfp(
   });
   if (!response.ok) throw new Error("Discord avatar unavailable");
   const bytes = await readMediaBody(response, 4_000_000);
-  return renderPfp(bytes, input);
+  return renderPfp(bytes, { ...input, santaHat: input.santaHat || (input.freshHat ?? false) });
 }

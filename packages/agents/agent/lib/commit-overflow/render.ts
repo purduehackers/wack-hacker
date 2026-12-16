@@ -142,6 +142,10 @@ interface HatOptions {
   santaHat: boolean;
   hatOffsetX?: number | undefined;
   hatOffsetY?: number | undefined;
+  hatRotationDegrees?: number | undefined;
+  hatSizeChangePercent?: number | undefined;
+  resetHat?: boolean | undefined;
+  resetHatPosition?: boolean | undefined;
 }
 
 // Keep the two layers separate. A member can set the finished PNG as their
@@ -157,6 +161,8 @@ export const hatEditSchema = z.object({
   height: coordinate.positive(),
   horizontal: z.int().min(-512).max(512),
   vertical: z.int().min(-512).max(512),
+  rotation: z.number().min(-360).max(360).default(0),
+  scale: z.number().min(0.25).max(3).default(1),
 });
 type HatEdit = z.output<typeof hatEditSchema>;
 
@@ -187,29 +193,71 @@ async function prepareHat(source: Sharp, base: Sharp): Promise<HatEdit> {
     height,
     horizontal: 0,
     vertical: 0,
+    rotation: 0,
+    scale: 1,
   };
 }
 
-export async function moveHat(
-  edit: HatEdit,
-  options: HatOptions & { resetHat?: boolean | undefined },
-) {
-  const { initialLeft, initialTop, width, height } = edit;
-  const horizontal = options.resetHat ? 0 : edit.horizontal + (options.hatOffsetX ?? 0);
-  const vertical = options.resetHat ? 0 : edit.vertical + (options.hatOffsetY ?? 0);
-  const left = clamp(initialLeft + horizontal, 0, 512 - width);
-  const top = clamp(initialTop + vertical, 0, 512 - height);
-  const input = Buffer.from(edit.sticker, "base64");
+// Always transform the saved original. Repeatedly scaling an edited PNG
+// would blur the pixel art and make a reset lossy.
+async function transformSticker(edit: HatEdit, rotation: number, requestedScale: number) {
+  const original = Buffer.from(edit.sticker, "base64");
+  if (rotation === 0 && requestedScale === 1) {
+    return { input: original, width: edit.width, height: edit.height, scale: 1 };
+  }
+  const rotated = await sharp(original, { limitInputPixels: 512 * 512 })
+    .rotate(rotation, { background: "#00000000" })
+    .png()
+    .toBuffer({ resolveWithObject: true });
+  const { width, height } = rotated.info;
+  const scale = clamp(requestedScale, 0.25, Math.min(3, 512 / width, 512 / height));
+  const targetWidth = Math.round(width * scale);
+  const targetHeight = Math.round(height * scale);
+  const input =
+    scale === 1
+      ? rotated.data
+      : await sharp(rotated.data)
+          .resize(targetWidth, targetHeight, { fit: "fill", kernel: sharp.kernel.nearest })
+          .png()
+          .toBuffer();
+  return { input, width: targetWidth, height: targetHeight, scale };
+}
+
+export async function moveHat(edit: HatEdit, options: HatOptions) {
+  const resetPosition = options.resetHat || options.resetHatPosition;
+  const horizontal = resetPosition ? 0 : edit.horizontal + (options.hatOffsetX ?? 0);
+  const vertical = resetPosition ? 0 : edit.vertical + (options.hatOffsetY ?? 0);
+  const rotation = options.resetHat ? 0 : (edit.rotation + (options.hatRotationDegrees ?? 0)) % 360;
+  const requestedScale = options.resetHat
+    ? 1
+    : edit.scale * (1 + (options.hatSizeChangePercent ?? 0) / 100);
+  const layer = await transformSticker(edit, rotation, requestedScale);
+  // Anchor transformations at the original center, including after a nudge.
+  const originLeft = edit.initialLeft + Math.round((edit.width - layer.width) / 2);
+  const originTop = edit.initialTop + Math.round((edit.height - layer.height) / 2);
+  const left = clamp(originLeft + horizontal, 0, 512 - layer.width);
+  const top = clamp(originTop + vertical, 0, 512 - layer.height);
+  const input = layer.input;
   const body = await sharp(Buffer.from(edit.base, "base64"), { limitInputPixels: grid * grid })
     .resize(512, 512, { kernel: sharp.kernel.nearest })
     .composite([{ input, left, top, limitInputPixels: 512 * 512 }])
     .png({ palette: true })
     .toBuffer();
-  const updated = { ...edit, horizontal: left - initialLeft, vertical: top - initialTop };
+  const updated = {
+    ...edit,
+    rotation,
+    scale: layer.scale,
+    horizontal: left - originLeft,
+    vertical: top - originTop,
+  };
   return {
     body,
     hatOffsetX: updated.horizontal,
     hatOffsetY: updated.vertical,
+    hatRotationFromOriginal: rotation,
+    hatSizePercentOfOriginal: Math.round(layer.scale * 100),
+    sizeLimited: layer.scale !== requestedScale,
+    positionLimited: updated.horizontal !== horizontal || updated.vertical !== vertical,
     edit: updated,
   };
 }
