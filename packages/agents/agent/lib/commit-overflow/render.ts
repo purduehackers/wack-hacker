@@ -137,7 +137,39 @@ function atkinson(gray: Buffer) {
   return rgb;
 }
 
-export async function renderPfp(bytes: Buffer, santaHat: boolean) {
+interface HatOptions {
+  santaHat: boolean;
+  hatOffsetX?: number | undefined;
+  hatOffsetY?: number | undefined;
+}
+
+async function positionHat(source: Sharp, options: HatOptions) {
+  const overlay = await hatOverlay(source);
+  // The tilted SVG fills the whole canvas. Remove transparent padding so
+  // edge limits follow the visible sticker, including the pom-pom.
+  const { data, info } = await sharp(overlay.input)
+    .trim({ threshold: 1, lineArt: true })
+    .png()
+    .toBuffer({ resolveWithObject: true });
+  const scale = 512 / grid;
+  const initialLeft = (overlay.left - (info.trimOffsetLeft ?? 0)) * scale;
+  const initialTop = (overlay.top - (info.trimOffsetTop ?? 0)) * scale;
+  const width = info.width * scale;
+  const height = info.height * scale;
+  const left = clamp(initialLeft + (options.hatOffsetX ?? 0), 0, 512 - width);
+  const top = clamp(initialTop + (options.hatOffsetY ?? 0), 0, 512 - height);
+  // Scale before compositing so even a one-pixel nudge preserves hard dot edges.
+  const input = await sharp(data)
+    .resize(width, height, { kernel: sharp.kernel.nearest })
+    .png()
+    .toBuffer();
+  return {
+    layer: { input, left, top },
+    offsets: { hatOffsetX: left - initialLeft, hatOffsetY: top - initialTop },
+  };
+}
+
+export async function renderPfp(bytes: Buffer, options: HatOptions) {
   const source = sharp(bytes, { limitInputPixels: 24_000_000, failOn: "error" }).rotate();
   if ((await source.metadata()).format !== "png") throw new Error("Expected a Discord PNG");
   const gray = await source
@@ -149,17 +181,9 @@ export async function renderPfp(bytes: Buffer, santaHat: boolean) {
     .raw()
     .toBuffer();
   const base = sharp(atkinson(gray), { raw: { width: grid, height: grid, channels: 3 } });
-  // Composite at the native dot size so the sticker and avatar share hard 4px edges.
-  const picture = santaHat
-    ? sharp(
-        await base
-          .composite([await hatOverlay(source)])
-          .png()
-          .toBuffer(),
-      )
-    : base;
-  return picture
-    .resize(512, 512, { kernel: sharp.kernel.nearest })
-    .png({ palette: true })
-    .toBuffer();
+  const picture = base.resize(512, 512, { kernel: sharp.kernel.nearest });
+  const hat = options.santaHat ? await positionHat(source, options) : undefined;
+  if (hat) picture.composite([hat.layer]);
+  const body = await picture.png({ palette: true }).toBuffer();
+  return { body, ...hat?.offsets };
 }

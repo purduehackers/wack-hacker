@@ -15,7 +15,7 @@ export default defineDynamic({
       if (!isCoreToolVisible("commit_overflow_pfp", ctx.session.auth.current)) return undefined;
       return defineTool({
         description:
-          "Overflowify a Purdue Hackers member's Discord profile picture. Attach a 512×512 green Atkinson-dithered PNG to this reply, optionally with an automatically placed Santa hat. Does not change their account. Use the editor link for manual adjustments.",
+          "Overflowify a Purdue Hackers member's Discord profile picture. Attach a 512×512 green Atkinson-dithered PNG to this reply, optionally with an automatically placed Santa hat. Does not change their account. To nudge the hat, rerun with santaHat enabled and cumulative pixel offsets. Returns applied offsets after clamping to the image edges.",
         inputSchema: pfpInputSchema,
         execute: async (input, toolCtx) =>
           guardToolExecution(async () => {
