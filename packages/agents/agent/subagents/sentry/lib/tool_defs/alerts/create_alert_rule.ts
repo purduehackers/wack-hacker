@@ -2,6 +2,7 @@ import { deprecatedCreateAnIssueAlertRuleForAProject, unwrapResult } from "@sent
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { sentryOpts, sentryOrg } from "../../client.ts";
 
 export const create_alert_rule = defineTool({
@@ -12,11 +13,9 @@ export const create_alert_rule = defineTool({
     project_slug: z.string().describe("Project slug"),
     name: z.string().describe("Alert rule name"),
     conditions: z
-      .array(z.record(z.string(), z.json()))
+      .array(toolJsonObject)
       .describe("Array of condition objects (e.g. new issue, event frequency)"),
-    actions: z
-      .array(z.record(z.string(), z.json()))
-      .describe("Array of action objects (e.g. send notification)"),
+    actions: z.array(toolJsonObject).describe("Array of action objects (e.g. send notification)"),
     action_match: z
       .enum(["all", "any", "none"])
       .optional()

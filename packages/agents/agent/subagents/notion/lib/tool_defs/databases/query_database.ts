@@ -2,6 +2,7 @@ import type { QueryDataSourceParameters } from "@notionhq/client/build/src/api-e
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion, resolveDataSourceId } from "../../client.ts";
 import { isQueryFilter, isQuerySorts } from "../../notion-input.ts";
 import { cursorPaginationInputShape, notionSortSchema } from "../../shared-constants.ts";
@@ -11,8 +12,7 @@ export const query_database = defineTool({
   access: { risk: "read" },
   input: z.strictObject({
     database_id: z.string().describe("Database UUID"),
-    filter: z
-      .record(z.string(), z.json())
+    filter: toolJsonObject
       .optional()
       .describe("Notion filter object (see skill guidance for syntax)"),
     sorts: z.array(notionSortSchema).optional(),

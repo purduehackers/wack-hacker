@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion } from "../../client.ts";
 import { COMPANIES_DATA_SOURCE_ID } from "../../constants.ts";
 import { isCreateProperties } from "../../notion-input.ts";
@@ -11,8 +12,7 @@ export const create_company = defineTool({
   requires: "NOTION_TOKEN",
   input: z.strictObject({
     name: z.string().describe("Company name (required)"),
-    properties: z
-      .record(z.string(), z.json())
+    properties: toolJsonObject
       .optional()
       .describe("Additional Notion properties keyed by property name"),
   }),

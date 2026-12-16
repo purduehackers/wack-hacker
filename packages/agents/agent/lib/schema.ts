@@ -25,3 +25,9 @@ export const stringToInt = z.codec(z.string().regex(z.regexes.integer), z.int(),
 
 /** Redis returns a stored counter as a number or as the decimal text it was set with. */
 export const storedInt = z.union([z.int(), stringToInt]);
+
+/**
+ * Muse rejects recursive schemas anywhere in the tools for a turn. Expose an
+ * open JSON object to the model and validate each nested value when parsing.
+ */
+export const toolJsonObject = z.record(z.string(), z.unknown().pipe(z.json()));
