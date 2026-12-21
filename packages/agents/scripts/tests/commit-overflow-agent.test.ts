@@ -13,6 +13,7 @@ import {
   isOwnerPost,
   markerEmojis,
   parseMessageRef,
+  postSummary,
   reactionState,
   seasonThread,
   type Message,
@@ -41,6 +42,7 @@ function message(overrides: Partial<Message> = {}): Message {
     timestamp: "2026-12-22T15:00:00.000Z",
     author: { id: OWNER },
     attachments: [],
+    message_snapshots: [],
     ...overrides,
   };
 }
@@ -144,6 +146,26 @@ describe("Commit Overflow specialist", () => {
     expect(isOwnerPost(thread, message({ author: { id: "1300000000000000004" } }))).toBe(false);
     expect(isOwnerPost(thread, message({ author: { id: OWNER, bot: true } }))).toBe(false);
     expect(isOwnerPost(thread, message({ type: MessageType.ThreadStarterMessage }))).toBe(false);
+  });
+
+  test("a forwarded update is summarized from its snapshot", () => {
+    const summary = postSummary(
+      thread,
+      message({
+        content: "",
+        attachments: [],
+        message_snapshots: [
+          {
+            message: {
+              content: "first commit from the original channel",
+              attachments: [{ id: "1300000000000000005" }],
+            },
+          },
+        ],
+      }),
+    );
+    expect(summary.excerpt).toBe("first commit from the original channel");
+    expect(summary.attachments).toBe(1);
   });
 
   test("warns when the site will not count a post's day", () => {
