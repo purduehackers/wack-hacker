@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { ParkedPayload, RenderArtifact, RenderIntent } from "@repo/shared/wire";
+import type { ParkedPayload, RenderArtifact, RenderEmbed, RenderIntent } from "@repo/shared/wire";
 
 import { createRenderPublisher } from "../../agent/lib/discord/render-intent.ts";
 
@@ -31,7 +31,10 @@ const files: RenderArtifact[] = ["png", "svg", "csv"].map((extension, index) => 
   description: "Test chart",
 }));
 
-function fixture(artifacts: () => Promise<RenderArtifact[] | undefined>) {
+function fixture(
+  artifacts: () => Promise<RenderArtifact[] | undefined>,
+  embeds?: () => Promise<RenderEmbed[] | undefined>,
+) {
   const publications: RenderIntent[] = [];
   const settled: RenderIntent[] = [];
   const publisher = createRenderPublisher({
@@ -47,6 +50,7 @@ function fixture(artifacts: () => Promise<RenderArtifact[] | undefined>) {
       },
     },
     artifacts,
+    ...(embeds === undefined ? {} : { embeds }),
     botUrl: async () => "https://example.com",
     botSecret: "fixture",
   });
@@ -77,5 +81,31 @@ describe("Discord chart completion", () => {
     });
     await failed.publisher.settleAndPark({ ...intent, phase: "failed" }, parked);
     expect(failed.settled[0]?.artifacts).toBeUndefined();
+  });
+});
+
+describe("Discord reply embeds", () => {
+  const card: RenderEmbed = { title: "Wack Hacker", description: "Day 3 of 22" };
+
+  test("a completed reply carries the embeds its tools queued", async () => {
+    const { publisher, settled } = fixture(
+      async () => undefined,
+      async () => [card],
+    );
+    await publisher.settleAndPark(intent, parked);
+    expect(settled[0]?.embeds).toEqual([card]);
+    expect(settled[0]?.artifacts).toBeUndefined();
+  });
+
+  test("an unreadable embed queue still lets the reply render", async () => {
+    const { publisher, settled } = fixture(
+      async () => files,
+      async () => {
+        throw new Error("Redis is down");
+      },
+    );
+    await publisher.settleAndPark(intent, parked);
+    expect(settled[0]?.artifacts).toEqual(files);
+    expect(settled[0]?.embeds).toBeUndefined();
   });
 });

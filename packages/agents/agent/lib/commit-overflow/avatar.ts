@@ -65,7 +65,7 @@ const memberSchema = z.object({
   }),
 });
 
-export async function memberById(rest: Pick<REST, "get">, id: string, signal: AbortSignal) {
+async function memberById(rest: Pick<REST, "get">, id: string, signal: AbortSignal) {
   try {
     const member = memberSchema.parse(
       await rest.get(Routes.guildMember(DISCORD_GUILD_ID, discordSnowflake.parse(id)), { signal }),

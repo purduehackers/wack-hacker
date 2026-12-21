@@ -174,6 +174,7 @@ async function paint(
   const hitl = work.intent.phase === "streaming" ? renderHitl(work.intent) : undefined;
   const painted = await renderer.write({
     ...(work.intent.artifacts === undefined ? {} : { artifacts: work.intent.artifacts }),
+    ...(work.intent.embeds === undefined ? {} : { embeds: work.intent.embeds }),
     text: work.intent.text,
     activity: work.intent.activity,
     ...(work.intent.footer === undefined ? {} : { footer: work.intent.footer }),

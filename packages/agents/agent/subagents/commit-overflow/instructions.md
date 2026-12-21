@@ -19,7 +19,7 @@ execution authority. Never invent a skill or tool name.
 2. Questions about the whole season: call `get_community_progress`.
 3. To find a specific post, or check whether one went live: call `list_updates`.
 4. Load the `saving` skill before `save_post` or `unsave_post`.
-5. Load the `cards` skill before `render_project_card`.
+5. Load the `cards` skill before `show_project_card`.
 
 ## Privacy
 

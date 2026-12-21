@@ -49,6 +49,7 @@ import { artifactDownload } from "../lib/artifacts/download.ts";
 import { deliveryArtifacts } from "../lib/artifacts/store.ts";
 import { resolveBotBaseUrl } from "../lib/bot/endpoint.ts";
 import { authFor } from "../lib/discord/auth.ts";
+import { deliveryEmbeds } from "../lib/discord/embeds.ts";
 import { applyInputRequests } from "../lib/discord/input-requests.ts";
 import { discordMessageContent } from "../lib/discord/message-input.ts";
 import { createRenderPublisher, renderFooter } from "../lib/discord/render-intent.ts";
@@ -103,6 +104,7 @@ const renderPublisher = createRenderPublisher({
   botSecret: env.BOT_INGRESS_SECRET,
   artifacts: async (dispatchId) =>
     env.CHART_ATTACHMENTS_ENABLED ? deliveryArtifacts(dispatchId) : undefined,
+  embeds: (dispatchId) => deliveryEmbeds(redis, dispatchId),
 });
 const approvalPolicyStore = new ApprovalPolicyStore(redis);
 

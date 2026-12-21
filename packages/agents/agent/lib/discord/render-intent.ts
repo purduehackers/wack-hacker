@@ -2,7 +2,7 @@
 
 import type { ConversationStore } from "@repo/shared/conversations";
 import { BOT_ROUTES } from "@repo/shared/wire";
-import type { ParkedPayload, RenderArtifact, RenderIntent } from "@repo/shared/wire";
+import type { ParkedPayload, RenderArtifact, RenderEmbed, RenderIntent } from "@repo/shared/wire";
 
 type RenderPublication = Awaited<ReturnType<ConversationStore["render"]["publish"]>>;
 
@@ -31,15 +31,35 @@ export interface RenderPublisherDeps {
   readonly botUrl: () => Promise<string>;
   readonly botSecret: string;
   readonly artifacts: (dispatchId: string) => Promise<RenderArtifact[] | undefined>;
+  /** Embeds tools queued for the reply. Optional so a deployment without them still renders. */
+  readonly embeds?: (dispatchId: string) => Promise<RenderEmbed[] | undefined>;
 }
 
 export function createRenderPublisher(deps: RenderPublisherDeps) {
+  // An embed is decoration on a reply that already says what it shows, so a
+  // failed lookup is logged and the text still goes out.
+  const embedsFor = async (dispatchId: string) => {
+    try {
+      return await deps.embeds?.(dispatchId);
+    } catch (cause) {
+      console.warn("reply embeds could not be read; rendering without them", cause);
+      return undefined;
+    }
+  };
+
   // Completion also passes through settleAndPark, which replaces earlier frames.
   // Resolve files at both write boundaries so the terminal frame retains them.
   const withArtifacts = async (intent: RenderIntent): Promise<RenderIntent> => {
     if (intent.phase !== "completed") return intent;
-    const artifacts = await deps.artifacts(intent.dispatchId);
-    return artifacts === undefined ? intent : { ...intent, artifacts };
+    const [artifacts, embeds] = await Promise.all([
+      deps.artifacts(intent.dispatchId),
+      embedsFor(intent.dispatchId),
+    ]);
+    return {
+      ...intent,
+      ...(artifacts === undefined ? {} : { artifacts }),
+      ...(embeds === undefined ? {} : { embeds }),
+    };
   };
 
   return {

@@ -15,7 +15,7 @@ export default defineDynamic({
       }
       return defineAgent({
         description:
-          "Purdue Hackers' Commit Overflow winter build season. When the user wants a member's project, stats, streaks or recent updates, community progress, a rendered progress card, or to save (publish with 🟩) or unsave a Commit Overflow post.",
+          "Purdue Hackers' Commit Overflow winter build season. When the user wants a member's project, stats, streaks or recent updates, community progress, a project card, or to save (publish with 🟩) or unsave a Commit Overflow post.",
         ...AGENT_MODEL,
         outputSchema: SUBAGENT_OUTPUT_SCHEMA,
       });

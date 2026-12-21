@@ -15,8 +15,9 @@ Three of them:
   site's `src/lib/agent.ts` owns those shapes; `lib/site.ts` parses them. A site
   deploy without an action rejects it as a malformed snapshot with 400.
 - **Discord REST**, as the bot user (`DISCORD_BOT_TOKEN`). Reactions only. Nothing
-  here posts messages.
-- **Redis** — the save grants in `@repo/shared/commit-overflow`.
+  here posts messages: the project card is an embed queued with
+  `agent/lib/discord/embeds.ts`, which the bot sets on the final reply.
+- **Redis** — the save grants in `@repo/shared/commit-overflow`, and queued embeds.
 
 ## The save contract with the bot
 

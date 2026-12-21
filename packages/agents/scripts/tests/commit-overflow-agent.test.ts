@@ -2,10 +2,10 @@
 import { describe, expect, test } from "bun:test";
 
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { renderEmbedsSchema } from "@repo/shared/wire";
 import { MessageType } from "discord-api-types/v10";
-import sharp from "sharp";
 
-import { cardAlt, cardSvg, renderCard } from "../../agent/subagents/commit-overflow/lib/card.ts";
+import { deliveryEmbeds, queueEmbed } from "../../agent/lib/discord/embeds.ts";
 import {
   ANNOUNCEMENT_THREAD,
   FORUM,
@@ -17,6 +17,11 @@ import {
   type Message,
   type Thread,
 } from "../../agent/subagents/commit-overflow/lib/discord.ts";
+import {
+  activityGraph,
+  avatarUrl,
+  projectEmbed,
+} from "../../agent/subagents/commit-overflow/lib/embed.ts";
 import { seasonNote } from "../../agent/subagents/commit-overflow/lib/saving.ts";
 
 const THREAD = "1300000000000000001";
@@ -61,7 +66,35 @@ const profile = {
   stats: { total: 3, longest: 2, current: 1 },
   updates: 12,
   goal: 10,
+  recent: [
+    {
+      message: POST,
+      day: days[3] ?? "",
+      posted: Date.UTC(2026, 11, 24, 15),
+      content: "Shipped the *parser* [link](https://example.com)",
+      link: `https://discord.com/channels/${DISCORD_GUILD_ID}/${THREAD}/${POST}`,
+      attachments: 0,
+      image: null,
+    },
+  ],
 };
+
+/** Enough of Redis's HSET/HVALS behind `eval` for the embed queue. */
+function fakeRedis() {
+  const hashes = new Map<string, Map<string, string>>();
+  return {
+    hashes,
+    eval: async (script: string, keys: string[], args: (string | number)[]) => {
+      const hash = hashes.get(keys[0] ?? "") ?? new Map<string, string>();
+      hashes.set(keys[0] ?? "", hash);
+      if (script.includes("HVALS")) return [...hash.values()].map((v) => JSON.parse(v));
+      const [field, value, max] = args.map(String);
+      if (!hash.has(field ?? "") && hash.size >= Number(max)) return 0;
+      hash.set(field ?? "", value ?? "");
+      return 1;
+    },
+  };
+}
 
 describe("Commit Overflow specialist", () => {
   test("reads message links only from the Purdue Hackers server, and bare IDs from the current thread", () => {
@@ -124,15 +157,40 @@ describe("Commit Overflow specialist", () => {
     expect(seasonNote(message({ timestamp: "2027-01-12T11:00:00.000Z" }))).toContain("after");
   });
 
-  test("the card escapes and fits member text, and renders a 1200×675 PNG", async () => {
-    const svg = cardSvg(profile);
-    expect(svg).toContain("A &lt;very&gt; long project title");
-    expect(svg).not.toContain("<very>");
-    expect(svg).not.toContain("🎄");
-    expect(svg).toContain("+2");
-    expect(svg).toContain("DAY 4 OF 22");
-    const png = await renderCard(profile);
-    expect(await sharp(png).metadata()).toMatchObject({ format: "png", width: 1200, height: 675 });
-    expect(cardAlt(profile)).toContain("3 of 10 badge days");
+  test("the card is a Discord embed that escapes member text and graphs the season", () => {
+    const embed = projectEmbed(profile, avatarUrl({ id: OWNER, avatar: null }));
+    expect(embed.url).toBe(profile.page);
+    expect(embed.title).toStartWith("A <very> long project title");
+    expect(embed.thumbnail?.url).toStartWith("https://cdn.discordapp.com/embed/avatars/");
+    expect(embed.fields?.[0]).toEqual({ name: "Badge", value: "3/10 days", inline: true });
+    expect(embed.footer?.text).toBe("Builder 🎄 · @builder · Day 4 of 22");
+    expect(embed.timestamp).toBe("2026-12-24T15:00:00.000Z");
+    const latest = embed.fields?.find((f) => f.name === "Latest update")?.value ?? "";
+    expect(latest).toContain("\\*parser\\* \\[link\\]\\(https://example.com\\)");
+    expect(latest).toStartWith(`[Dec 24](${profile.recent[0]?.link})`);
+    const graph = activityGraph(profile).split("\n");
+    expect(graph[1]).toBe("▂·█▁" + " ".repeat(18));
+    expect(graph[2]).toStartWith("Dec 21");
+    expect(graph[2]).toEndWith("Jan 11");
+    expect(renderEmbedsSchema.parse([embed])).toHaveLength(1);
+  });
+
+  test("queues one embed per tool call, in order, within Discord's limits", async () => {
+    const redis = fakeRedis();
+    expect(await deliveryEmbeds(redis, "d1")).toBeUndefined();
+    expect(await queueEmbed(redis, "d1", "call-0", { title: "first" })).toBe(true);
+    expect(await queueEmbed(redis, "d1", "call-0", { title: "retried" })).toBe(true);
+    expect((await deliveryEmbeds(redis, "d1"))?.map((e) => e.title)).toEqual(["retried"]);
+    for (let i = 1; i < 10; i++) {
+      expect(await queueEmbed(redis, "d1", `call-${i}`, { title: `card ${i}` })).toBe(true);
+    }
+    expect(await queueEmbed(redis, "d1", "call-10", { title: "eleventh" })).toBe(false);
+    expect(await deliveryEmbeds(redis, "d1")).toHaveLength(10);
+
+    const full = fakeRedis();
+    for (let i = 0; i < 10; i++) await queueEmbed(full, "d2", `call-${i}`, projectEmbed(profile));
+    const delivered = (await deliveryEmbeds(full, "d2")) ?? [];
+    expect(delivered.length).toBeLessThan(10);
+    expect(renderEmbedsSchema.safeParse(delivered).success).toBe(true);
   });
 });
