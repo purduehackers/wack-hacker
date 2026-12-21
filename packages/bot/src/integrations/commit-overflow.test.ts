@@ -22,9 +22,9 @@ const bridge = { secret: "a".repeat(32), optedOut: async () => false };
 
 test("the welcome links the builder's portfolio and shows the 6 am reset in local time", () => {
   const text = welcomeMessage("ray");
-  expect(text.startsWith("Welcome to Commit Overflow! 🌲")).toBe(true);
-  expect(text).toContain("Days reset at <t:1797850800:t> in your timezone!");
-  expect(text).toContain("[your portfolio](https://commit.purduehackers.com/@ray)!");
+  expect(text.startsWith("Welcome to Commit Overflow! 🌲\n")).toBe(true);
+  expect(text).toContain("The day resets at <t:1797850800:t> in your timezone!");
+  expect(text).toContain("[portfolio](https://commit.purduehackers.com/@ray)");
   expect(new Date(1_797_850_800_000).toISOString()).toBe("2026-12-21T11:00:00.000Z");
 });
 

@@ -53,15 +53,17 @@ const WELCOME = "Welcome to Commit Overflow!";
 const DAY_RESET = Date.parse("2026-12-21T06:00:00-05:00") / 1000;
 export const welcomeMessage = (handle: string) =>
   [
-    `${WELCOME} 🌲 You can post updates in this thread and use it however you wish! :)`,
+    `${WELCOME} 🌲`,
+    "",
+    "Commit Overflow is Purdue Hackers' annual winter challenge! We want to see YOU make at least 10 commits to a project you work on during winter break. You can post updates on your project in this thread and use it however you wish! :)",
     "",
     "Quick tips:",
-    "- Use 📌 to pin a message.",
-    "- React to your own update with 🟩 to publish it on the public feed.",
+    "- React with 📌 to pin it in this channel",
+    "- React with 🟩 to save a commit for the day",
     "",
-    `Work on 10 different days to earn your badge. Days reset at <t:${DAY_RESET}:t> in your timezone!`,
+    `Commit over the course of ten different days to earn your Commit Overflow badge! The day resets at <t:${DAY_RESET}:t> in your timezone!`,
     "",
-    `✨ NEW ✨ Sign in with Purdue Hackers ID and customize [your portfolio](${SITE}/@${handle})!`,
+    `✨ NEW ✨ You have a special [portfolio](${SITE}/@${handle}) for Commit Overflow now that you can share with friends! Sign in with ID and link your Discord account to customize your page!`,
     "",
     "GLHF :D",
   ].join("\n");
