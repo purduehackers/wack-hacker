@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./bearer": "./src/bearer.ts",
+    "./commit-overflow": "./src/commit-overflow.ts",
     "./errors": "./src/errors.ts",
     "./formats": "./src/formats.ts",
     "./json": "./src/json.ts",

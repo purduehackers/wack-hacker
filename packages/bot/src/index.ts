@@ -18,6 +18,7 @@
  * gateway that cannot yet send anything.
  */
 
+import { readSaveGrant } from "@repo/shared/commit-overflow";
 import { createConversationStore, type ConversationStore } from "@repo/shared/conversations";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { messageOf } from "@repo/shared/errors";
@@ -46,7 +47,11 @@ import { installSignalHandlers, onShutdown, shutdown } from "./framework/lifecyc
 import { consoleReporter } from "./framework/observability.ts";
 import { startScheduler } from "./framework/schedules.ts";
 import { startServer } from "./framework/server.ts";
-import { bridgeFor, attachPreviewRecovery } from "./integrations/commit-overflow.ts";
+import {
+  bridgeFor,
+  attachPreviewRecovery,
+  attachDelegatedMarks,
+} from "./integrations/commit-overflow.ts";
 import { buildSchedules } from "./schedules/index.ts";
 import { createConversationFlow } from "./utils/conversation/index.ts";
 
@@ -192,8 +197,11 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const commitBridge = bridgeFor(env.COMMIT_OVERFLOW_SECRET, env.COMMIT_OVERFLOW_PREVIEW, (id) =>
-    isOptedOut(redis, id),
+  const commitBridge = bridgeFor(
+    env.COMMIT_OVERFLOW_SECRET,
+    env.COMMIT_OVERFLOW_PREVIEW,
+    (id) => isOptedOut(redis, id),
+    (message) => readSaveGrant(redis, message),
   );
   const handlers = buildEventHandlers({
     commitBridge,
@@ -214,6 +222,7 @@ async function main(): Promise<void> {
   });
 
   if (commitBridge?.preview) attachPreviewRecovery(ready, commitBridge);
+  if (commitBridge) attachDelegatedMarks(ready, commitBridge);
   const scheduler = startScheduler({
     schedules: configuredSchedules(redis),
     client: ready,

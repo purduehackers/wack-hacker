@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 
+import type { SaveGrant } from "@repo/shared/commit-overflow";
 import { DISCORD_IDS, DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { messageOf, Transient } from "@repo/shared/errors";
 import { jsonCodec } from "@repo/shared/json";
@@ -31,14 +32,20 @@ export type Bridge = {
   secret: string;
   optedOut: (owner: string) => Promise<boolean>;
   preview?: PreviewConfig;
+  /** Wack Hacker's own marker counts only for a post someone asked it to save. */
+  grant?: SaveGrantReader;
 };
+export type SaveGrantReader = (message: string) => Promise<SaveGrant | undefined>;
 export function bridgeFor(
   secret: string | undefined,
   preview: PreviewConfig | undefined,
   optedOut: Bridge["optedOut"],
+  grant?: SaveGrantReader,
 ): Bridge | undefined {
-  if (secret) return { secret, optedOut };
-  if (preview && Date.now() < PREVIEW_END) return { secret: preview.secret, preview, optedOut };
+  const delegated = grant ? { grant } : {};
+  if (secret) return { secret, optedOut, ...delegated };
+  if (preview && Date.now() < PREVIEW_END)
+    return { secret: preview.secret, preview, optedOut, ...delegated };
   return undefined;
 }
 function inScope(thread: ThreadChannel, bridge: Bridge) {
@@ -121,14 +128,25 @@ async function moderator(message: Message, actor: string, owner: string) {
   });
   return member !== undefined && allowedReactor(actor, owner, [...member.roles.cache.keys()]);
 }
-async function marked(message: Message, owner: string) {
+async function marked(message: Message, owner: string, grant?: SaveGrantReader) {
   for (const reaction of message.reactions.cache.values()) {
     if (!isMarker(reaction.emoji.name ?? undefined, reaction.emoji.id ?? undefined)) continue;
-    if (await authorizedMark(message, owner, reaction)) return true;
+    if (await authorizedMark(message, owner, reaction, grant)) return true;
   }
   return false;
 }
-async function authorizedMark(message: Message, owner: string, reaction: MessageReaction) {
+// The requester must still be the owner or a moderator when the thread syncs.
+async function delegatedMark(message: Message, owner: string, grant: SaveGrantReader) {
+  const saved = await grant(message.id);
+  if (!saved || saved.owner !== owner || saved.thread !== message.channelId) return false;
+  return saved.by === owner || (await moderator(message, saved.by, owner));
+}
+async function authorizedMark(
+  message: Message,
+  owner: string,
+  reaction: MessageReaction,
+  grant?: SaveGrantReader,
+) {
   let cursor: string | undefined;
   for (;;) {
     const users = await reaction.users.fetch({
@@ -137,7 +155,15 @@ async function authorizedMark(message: Message, owner: string, reaction: Message
     });
     if (users.has(owner)) return true;
     for (const actor of users.values()) {
-      if (actor.bot) continue;
+      if (actor.bot) {
+        if (
+          grant &&
+          actor.id === message.client.user.id &&
+          (await delegatedMark(message, owner, grant))
+        )
+          return true;
+        continue;
+      }
       if (await moderator(message, actor.id, owner)) return true;
     }
     if (users.size < 100) break;
@@ -187,6 +213,7 @@ export async function collectThread(
   thread: ThreadChannel,
   optedOut: Bridge["optedOut"],
   deleted = false,
+  grant?: SaveGrantReader,
 ) {
   if (!seasonThread(thread) || !thread.ownerId) return;
   const observed = Date.now();
@@ -216,7 +243,7 @@ export async function collectThread(
   const unmarked: Message[] = [];
   for (const message of historyRows) {
     if (message.author.id !== owner || message.id === thread.id || message.author.bot) continue;
-    if (await marked(message, owner)) approved.push(message);
+    if (await marked(message, owner, grant)) approved.push(message);
     else if (message.reactions.cache.get("✅")?.me) unmarked.push(message);
   }
   return {
@@ -238,7 +265,7 @@ export async function reconcile(
   publish = deliver,
 ) {
   if (!inScope(thread, bridge)) return;
-  const collected = await collectThread(thread, bridge.optedOut, deleted);
+  const collected = await collectThread(thread, bridge.optedOut, deleted, bridge.grant);
   if (!collected) return;
   const { snapshot, approved, unmarked, historyRows } = collected;
   const result = await publish(bridge.secret, snapshot, bridge.preview);
@@ -338,6 +365,22 @@ export function attachPreviewRecovery(client: Client<true>, bridge: Bridge) {
   client.on(Events.ShardResume, catchUp);
   client.on(Events.ShardReady, catchUp);
   catchUp();
+}
+// The event router ignores bots, so the bot's own marker needs a direct listener.
+export function attachDelegatedMarks(client: Client<true>, bridge: Bridge) {
+  if (!bridge.grant) return;
+  const onMark = (
+    reaction: { emoji: { name: string | null; id: string | null }; message: { channelId: string } },
+    user: { id: string },
+  ) => {
+    if (user.id !== client.user.id) return;
+    if (!isMarker(reaction.emoji.name ?? undefined, reaction.emoji.id ?? undefined)) return;
+    void refresh(client, reaction.message.channelId, bridge).then((result) => {
+      if (Result.isError(result)) console.warn("Commit Overflow delegated save sync failed");
+    });
+  };
+  client.on(Events.MessageReactionAdd, onMark);
+  client.on(Events.MessageReactionRemove, onMark);
 }
 export function commitEvents(bridge: Bridge | undefined): AnyEventHandler[] {
   if (!bridge) return [];

@@ -27,21 +27,23 @@ scripts/              check-capabilities, check-serialization-boundaries, sandbo
 
 ## Subagents
 
-Thirteen native provider domains plus the auxiliary `code` capability — **720 tools across 116 skills**.
+Fourteen native provider domains plus the auxiliary `code` capability — **726 tools across 118 skills**.
 
-| Domain  | Tools | Skills |     | Domain     | Tools | Skills |
-| ------- | ----: | -----: | --- | ---------- | ----: | -----: |
-| vercel  |   166 |     11 |     | outreach   |    23 |      5 |
-| github  |   119 |     16 |     | figma      |    33 |      7 |
-| discord |    68 |     14 |     | cloudflare |    29 |      5 |
-| sentry  |    68 |     15 |     | notion     |    24 |      4 |
-| linear  |    64 |     16 |     | finance    |    16 |      6 |
-| cms     |    54 |      6 |     | shopping   |     6 |      1 |
-| buffer  |    50 |     10 |     |            |       |        |
+| Domain  | Tools | Skills |     | Domain          | Tools | Skills |
+| ------- | ----: | -----: | --- | --------------- | ----: | -----: |
+| vercel  |   166 |     11 |     | outreach        |    23 |      5 |
+| github  |   119 |     16 |     | figma           |    33 |      7 |
+| discord |    68 |     14 |     | cloudflare      |    29 |      5 |
+| sentry  |    68 |     15 |     | notion          |    24 |      4 |
+| linear  |    64 |     16 |     | finance         |    16 |      6 |
+| cms     |    54 |      6 |     | shopping        |     6 |      1 |
+| buffer  |    50 |     10 |     | commit-overflow |     6 |      2 |
 
 Buffer includes all 49 public API operations and one local history query. The root `render_chart` tool produces PNG/SVG/CSV from any authorized dataset or supplied table; `publish_artifact` provides stable public media URLs when requested. See [setup and rollout](../../docs/operations/buffer-and-charts.md).
 
 Members can ask “Overflowify my PFP” or “Make a Commit Overflow avatar for @username with a Santa hat.” They can follow up with “add a Santa hat”, “nudge it right”, “turn it 15 degrees clockwise and make it 20% smaller” or “reset the hat position”. Edits build on the previous settings. “Reset the hat” restores all three. The sticker rotates and scales around its center, with size limited to 25–300% of the original and constrained by the PNG edges. Redis keeps these two layers for 24 hours after the last hat render, scoped to the requester, channel and pictured member. A fresh hat request replaces the edit. Older or expired pictures need a new render from a hat-free avatar. The root tool `commit_overflow_pfp` checks server membership and publishing preferences, then attaches a 512×512 PNG to the Discord reply. It uses the [generator’s](https://commit.purduehackers.com/pfp-generator) four-color Atkinson dither. The editor link lets members move, resize or rotate the hat. Delivery uses `DISCORD_BOT_TOKEN`, `ARTIFACT_READ_WRITE_TOKEN` and `CHART_ATTACHMENTS_ENABLED=true`, independently of project sync.
+
+The `commit-overflow` specialist answers “how's my Commit Overflow going?”, “show @username's card” and “save my last update”. It reads projects and community progress from commit.purduehackers.com through the bot's signed endpoint, renders a progress card PNG, and saves or unsaves posts by reacting 🟩 as Wack Hacker. The bot accepts that reaction only while a Redis save grant from the post's owner or an organizer exists, and its ✅ still marks a post as live. It needs `COMMIT_OVERFLOW_SECRET` and `DISCORD_BOT_TOKEN`; cards also need `ARTIFACT_READ_WRITE_TOKEN` and `CHART_ATTACHMENTS_ENABLED=true`. Removing other members' 🟩 needs Manage Messages in the forum.
 
 Each domain's own `README.md` carries its skill tree and full tool table,
 generated from its registry; `AGENTS.md` beside it holds what the next person
