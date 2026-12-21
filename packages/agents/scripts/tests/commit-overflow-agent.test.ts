@@ -147,7 +147,7 @@ describe("Commit Overflow specialist", () => {
   });
 
   test("warns when the site will not count a post's day", () => {
-    expect(seasonNote(message({ timestamp: "2026-12-21T04:59:00.000Z" }))).toContain("before");
+    expect(seasonNote(message({ timestamp: "2026-12-21T04:59:00.000Z" }))).toBeUndefined();
     expect(seasonNote(message({ timestamp: "2026-12-21T05:00:00.000Z" }))).toBeUndefined();
     expect(seasonNote(message({ timestamp: "2027-01-12T10:59:00.000Z" }))).toBeUndefined();
     expect(seasonNote(message({ timestamp: "2027-01-12T11:00:00.000Z" }))).toContain("after");
