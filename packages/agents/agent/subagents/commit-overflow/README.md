@@ -23,7 +23,7 @@ profile picture generator. The bot owns the first two, and the root agent's
 | Skill                                | Role   | Tools | Description                                                                           |
 | ------------------------------------ | ------ | ----: | ------------------------------------------------------------------------------------- |
 | [`saving`](lib/skill_defs/saving.md) | public |     2 | Publish or withdraw a member's Commit Overflow update by reacting 🟩 on their behalf. |
-| [`cards`](lib/skill_defs/cards.md)   | public |     1 | Show a member's Commit Overflow project card as a Discord embed under the reply.      |
+| [`cards`](lib/skill_defs/cards.md)   | public |     1 | Show a member's Commit Overflow profile card as a Discord embed under the reply.      |
 
 ## Always available
 
@@ -46,8 +46,8 @@ Publish or withdraw a member's Commit Overflow update by reacting 🟩 on their 
 
 ## `cards`
 
-Show a member's Commit Overflow project card as a Discord embed under the reply.
+Show a member's Commit Overflow profile card as a Discord embed under the reply.
 
 | Tool                | Risk | Role   | What it does                                                                                                           |
 | ------------------- | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `show_project_card` | read | public | Show a member's Commit Overflow card as a Discord embed under the reply: project title and description, badge progres… |
+| `show_project_card` | read | public | Show a member's Commit Overflow profile card as a Discord embed under the reply: total commits, commit days, and curr… |

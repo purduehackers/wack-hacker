@@ -5,7 +5,7 @@ import { messageOf, Transient } from "@repo/shared/errors";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
 import { Result } from "@repo/shared/result";
-import { MessageFlags, SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder } from "discord.js";
 import type { User } from "discord.js";
 import { z } from "zod";
 
@@ -98,7 +98,11 @@ async function card(target: CardOwner, self: boolean, deps: ViewDeps) {
   }
   const found = await lookup(target.id, deps.secret, deps.fetch ?? fetch);
   if (found.kind === "text") return { content: found.text };
-  if (found.kind === "card") return { embeds: [projectEmbed(found.profile, target.avatar)] };
+  if (found.kind === "card") {
+    return {
+      embeds: [projectEmbed(found.profile, { name: target.username, iconUrl: target.avatar })],
+    };
+  }
   return {
     content: self
       ? `No public project yet. Start a thread in <#${DISCORD_IDS.channels.COMMIT_OVERFLOW}>.`
@@ -138,7 +142,7 @@ export function commitCommand(
   return {
     builder,
     execute: async (interaction) => {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.deferReply();
       return Result.tryPromise({
         try: async () => {
           const viewer = { id: interaction.user.id, role: roleOf(interaction) };

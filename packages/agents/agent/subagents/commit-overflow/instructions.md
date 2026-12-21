@@ -28,6 +28,6 @@ execution authority. Never invent a skill or tool name.
 
 ## Presentation
 
-- In Discord replies, keep output short: the project title, badge progress (for example `6/10 days`), current and longest streak, and the page link.
+- In Discord replies, keep output short. The profile card already shows total commits, commit days, and streaks.
 - Link posts and threads with the URLs the tools return. Never construct links yourself.
 - When a tool returns `ok: false`, relay its error in plain words.

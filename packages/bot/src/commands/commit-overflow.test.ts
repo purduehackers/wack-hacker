@@ -66,11 +66,19 @@ describe("/commit-overflow view", () => {
     const reply = await viewReply(me, owner(ME), deps(fetcher));
     expect(actions).toEqual(["profile"]);
     expect("embeds" in reply && reply.embeds[0]).toMatchObject({
-      title: "Terminal emulator",
-      url: profile.page,
-      thumbnail: { url: owner(ME).avatar },
-      footer: { text: "@builder · Day 4 of 22" },
+      title: "Commit Overflow Profile",
+      author: { name: "builder", icon_url: owner(ME).avatar },
+      fields: [
+        { name: "Total Commits", value: "12", inline: true },
+        { name: "Commit Days", value: "3", inline: true },
+        { name: "\u200b", value: "\u200b", inline: true },
+        { name: "Current Streak", value: "1 day", inline: true },
+        { name: "Longest Streak", value: "2 days", inline: true },
+        { name: "\u200b", value: "\u200b", inline: true },
+      ],
+      footer: { text: "🟩 Commit Overflow 2026" },
     });
+    expect("embeds" in reply && reply.embeds[0]?.footer?.text).not.toContain("America/");
   });
 
   test("only admins can look up someone else", async () => {
