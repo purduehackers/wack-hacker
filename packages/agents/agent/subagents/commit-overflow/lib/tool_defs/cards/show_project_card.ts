@@ -15,7 +15,7 @@ import { readProfile } from "../../site.ts";
 
 export const show_project_card = defineTool({
   description:
-    "Show a member's Commit Overflow card as a Discord embed under the reply: project title and description, badge progress, streaks, update count, a one-line activity graph for the season and their latest update, linked to their page.",
+    "Show a member's Commit Overflow profile card as a Discord embed under the reply: total commits, commit days, and current and longest streaks.",
   access: { risk: "read", minRole: "public" },
   requires: ["COMMIT_OVERFLOW_SECRET", "DISCORD_BOT_TOKEN"],
   input: z.strictObject({ member: pfpInputSchema.shape.member }),
@@ -41,7 +41,7 @@ export const show_project_card = defineTool({
       c.redis,
       dispatchId,
       ctx.callId,
-      projectEmbed(profile, avatarUrl(user)),
+      projectEmbed(profile, { name: user.username, iconUrl: avatarUrl(user) }),
     );
     if (!queued) {
       return {

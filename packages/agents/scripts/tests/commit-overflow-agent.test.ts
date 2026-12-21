@@ -1,7 +1,7 @@
 /* oxlint-disable unicorn/no-null -- Discord sends a null id for standard emoji. */
 import { describe, expect, test } from "bun:test";
 
-import { activityGraph, avatarUrl, projectEmbed } from "@repo/shared/commit-overflow/card";
+import { avatarUrl, projectEmbed } from "@repo/shared/commit-overflow/card";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { renderEmbedsSchema } from "@repo/shared/wire";
 import { MessageType } from "discord-api-types/v10";
@@ -152,22 +152,28 @@ describe("Commit Overflow specialist", () => {
     expect(seasonNote(message({ timestamp: "2027-01-12T10:59:00.000Z" }))).toBeUndefined();
     expect(seasonNote(message({ timestamp: "2027-01-12T11:00:00.000Z" }))).toContain("after");
   });
+});
 
-  test("the card is a Discord embed that escapes member text and graphs the season", () => {
-    const embed = projectEmbed(profile, avatarUrl({ id: OWNER, avatar: null }));
-    expect(embed.url).toBe(profile.page);
-    expect(embed.title).toStartWith("A <very> long project title");
-    expect(embed.thumbnail?.url).toStartWith("https://cdn.discordapp.com/embed/avatars/");
-    expect(embed.fields?.[0]).toEqual({ name: "Badge", value: "3/10 days", inline: true });
-    expect(embed.footer?.text).toBe("Builder 🎄 · @builder · Day 4 of 22");
-    expect(embed.timestamp).toBe("2026-12-24T15:00:00.000Z");
-    const latest = embed.fields?.find((f) => f.name === "Latest update")?.value ?? "";
-    expect(latest).toContain("\\*parser\\* \\[link\\]\\(https://example.com\\)");
-    expect(latest).toStartWith(`[Dec 24](${profile.recent[0]?.link})`);
-    const graph = activityGraph(profile).split("\n");
-    expect(graph[1]).toBe("▂·█▁" + " ".repeat(18));
-    expect(graph[2]).toStartWith("Dec 21");
-    expect(graph[2]).toEndWith("Jan 11");
+describe("Commit Overflow cards", () => {
+  test("the card is last year's public profile embed without a timezone", () => {
+    const embed = projectEmbed(profile, {
+      name: "builder",
+      iconUrl: avatarUrl({ id: OWNER, avatar: null }),
+    });
+    expect(embed.title).toBe("Commit Overflow Profile");
+    expect(embed.author?.name).toBe("builder");
+    expect(embed.author?.icon_url).toStartWith("https://cdn.discordapp.com/embed/avatars/");
+    expect(embed.fields).toEqual([
+      { name: "Total Commits", value: "12", inline: true },
+      { name: "Commit Days", value: "3", inline: true },
+      { name: "\u200b", value: "\u200b", inline: true },
+      { name: "Current Streak", value: "1 day", inline: true },
+      { name: "Longest Streak", value: "2 days", inline: true },
+      { name: "\u200b", value: "\u200b", inline: true },
+    ]);
+    expect(embed.footer?.text).toBe("🟩 Commit Overflow 2026");
+    expect(embed.footer?.text).not.toContain("America/");
+    expect(embed.timestamp).toBeDefined();
     expect(renderEmbedsSchema.parse([embed])).toHaveLength(1);
   });
 
@@ -183,9 +189,14 @@ describe("Commit Overflow specialist", () => {
     expect(await queueEmbed(redis, "d1", "call-10", { title: "eleventh" })).toBe(false);
     expect(await deliveryEmbeds(redis, "d1")).toHaveLength(10);
 
+    const cards = fakeRedis();
+    for (let i = 0; i < 10; i++) await queueEmbed(cards, "d2", `call-${i}`, projectEmbed(profile));
+    expect(await deliveryEmbeds(cards, "d2")).toHaveLength(10);
+
     const full = fakeRedis();
-    for (let i = 0; i < 10; i++) await queueEmbed(full, "d2", `call-${i}`, projectEmbed(profile));
-    const delivered = (await deliveryEmbeds(full, "d2")) ?? [];
+    const bulky = { title: "card", description: "x".repeat(700) };
+    for (let i = 0; i < 10; i++) await queueEmbed(full, "d3", `call-${i}`, bulky);
+    const delivered = (await deliveryEmbeds(full, "d3")) ?? [];
     expect(delivered.length).toBeLessThan(10);
     expect(renderEmbedsSchema.safeParse(delivered).success).toBe(true);
   });
