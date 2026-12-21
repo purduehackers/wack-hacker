@@ -15,9 +15,18 @@ import {
   isMarker,
   reconcile,
   signedRequest,
+  welcomeMessage,
 } from "./commit-overflow.ts";
 
 const bridge = { secret: "a".repeat(32), optedOut: async () => false };
+
+test("the welcome links the builder's portfolio and shows the 6 am reset in local time", () => {
+  const text = welcomeMessage("ray");
+  expect(text.startsWith("Welcome to Commit Overflow! 🌲")).toBe(true);
+  expect(text).toContain("Days reset at <t:1797850800:t> in your timezone!");
+  expect(text).toContain("[your portfolio](https://commit.purduehackers.com/@ray)!");
+  expect(new Date(1_797_850_800_000).toISOString()).toBe("2026-12-21T11:00:00.000Z");
+});
 
 test("the winter forum has an explicit opt-in and known green markers", () => {
   expect(commitEvents(undefined)).toHaveLength(0);

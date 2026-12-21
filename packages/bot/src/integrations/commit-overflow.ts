@@ -5,7 +5,7 @@ import { messageOf, Transient } from "@repo/shared/errors";
 import { jsonCodec } from "@repo/shared/json";
 import { Result } from "@repo/shared/result";
 import type { MessageReaction } from "discord.js";
-import { ChannelType, Events } from "discord.js";
+import { ChannelType, Events, MessageFlags } from "discord.js";
 import type { Client, Message, ThreadChannel } from "discord.js";
 import { z } from "zod";
 
@@ -49,6 +49,22 @@ function inScope(thread: ThreadChannel, bridge: Bridge) {
   );
 }
 const WELCOME = "Welcome to Commit Overflow!";
+// 6 am in Indianapolis on opening day. Discord shows it in each reader's timezone.
+const DAY_RESET = Date.parse("2026-12-21T06:00:00-05:00") / 1000;
+export const welcomeMessage = (handle: string) =>
+  [
+    `${WELCOME} 🌲 You can post updates in this thread and use it however you wish! :)`,
+    "",
+    "Quick tips:",
+    "- Use 📌 to pin a message.",
+    "- React to your own update with 🟩 to publish it on the public feed.",
+    "",
+    `Work on 10 different days to earn your badge. Days reset at <t:${DAY_RESET}:t> in your timezone!`,
+    "",
+    `✨ NEW ✨ Sign in with Purdue Hackers ID and customize [your portfolio](${SITE}/@${handle})!`,
+    "",
+    "GLHF :D",
+  ].join("\n");
 const GREEN = "1054579874616066068";
 export const isMarker = (name: string | undefined, id: string | undefined) =>
   id === GREEN || name === "🟩";
@@ -244,7 +260,8 @@ async function enroll(
       (m) => m.author.id === thread.client.user.id && m.content.startsWith(WELCOME),
     ) ??
     (await thread.send({
-      content: `${WELCOME} Post updates in this thread. Use 📌 to pin a message. React to your own update with 🟩 to publish it on the public feed. Work on 10 different days to earn your badge. Days reset at 6 am in Indianapolis. Your page is ${SITE}/@${handle}. Sign in with Purdue Hackers ID at ${SITE}/me to customize it.`,
+      content: welcomeMessage(handle),
+      flags: MessageFlags.SuppressEmbeds,
       allowedMentions: { parse: [] },
       nonce: thread.id,
       enforceNonce: true,
