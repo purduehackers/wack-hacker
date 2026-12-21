@@ -1,13 +1,17 @@
-import { DISCORD_IDS } from "@repo/shared/discord";
+import { profileSchema, projectEmbed } from "@repo/shared/commit-overflow/card";
+import type { Profile } from "@repo/shared/commit-overflow/card";
+import { DISCORD_IDS, UserRole, roleAtLeast } from "@repo/shared/discord";
 import { messageOf, Transient } from "@repo/shared/errors";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
 import { Result } from "@repo/shared/result";
 import { MessageFlags, SlashCommandBuilder } from "discord.js";
+import type { User } from "discord.js";
 import { z } from "zod";
 
 import type { SlashCommand } from "../framework/commands.ts";
 import { signedRequest, SITE } from "../integrations/commit-overflow.ts";
+import { roleOf } from "../utils/roles.ts";
 
 export const builder = new SlashCommandBuilder();
 builder
@@ -16,11 +20,12 @@ builder
   .addSubcommand((sub) =>
     sub
       .setName("view")
-      .setDescription("See your project and progress toward the badge")
+      .setDescription("See your project card and progress toward the badge")
       .addUserOption((opt) =>
-        opt.setName("user").setDescription("Look up a builder’s public project"),
+        opt.setName("user").setDescription("Admins only: look up another builder’s card"),
       ),
   );
+
 const stats = z
   .object({
     handle: z.string().regex(/^[a-z0-9_.-]+$/u),
@@ -29,40 +34,117 @@ const stats = z
     goal: z.int(),
   })
   .nullable();
-async function progress(owner: string, secret: string) {
-  const response = await fetch(SITE + "/api/discord", {
-    ...signedRequest(JSON.stringify({ action: "view", owner }), secret),
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** What a lookup needs. Tests pass their own `fetch` and Redis. */
+export interface ViewDeps {
+  readonly redis: Pick<RedisClient, "sismember">;
+  readonly secret: string | undefined;
+  readonly fetch?: typeof fetch;
+}
+
+/** The person whose card is shown. `avatar` is their Discord avatar URL. */
+export interface CardOwner {
+  readonly id: string;
+  readonly username: string;
+  readonly avatar: string;
+}
+
+type Found =
+  | { readonly kind: "card"; readonly profile: Profile }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "none" };
+
+async function read(payload: unknown, secret: string, request: typeof fetch) {
+  return await request(SITE + "/api/discord", {
+    ...signedRequest(JSON.stringify(payload), secret),
     redirect: "error",
     signal: AbortSignal.timeout(7000),
   });
+}
+
+/** The text summary, for a site deploy that can't answer `profile` yet. */
+async function summary(owner: string, secret: string, request: typeof fetch): Promise<Found> {
+  const response = await read({ action: "view", owner }, secret, request);
   if (!response.ok) throw new Error(`Commit Overflow returned ${response.status}`);
   const data = stats.parse(await response.json());
-  if (!data)
-    return `No public project yet. Start a thread in <#${DISCORD_IDS.channels.COMMIT_OVERFLOW}>.`;
-  const badge =
-    data.days >= data.goal
-      ? "Badge earned!"
-      : `${data.goal - data.days} more day${data.goal - data.days === 1 ? "" : "s"} to earn the badge.`;
-  return `${SITE}/@${data.handle}\n${data.updates} update${data.updates === 1 ? "" : "s"} across ${data.days} day${data.days === 1 ? "" : "s"}. ${badge}`;
+  if (!data) return { kind: "none" };
+  const left = data.goal - data.days;
+  const badge = left <= 0 ? "Badge earned!" : `${plural(left, "more day")} to earn the badge.`;
+  return {
+    kind: "text",
+    text: `${SITE}/@${data.handle}\n${plural(data.updates, "update")} across ${plural(data.days, "day")}. ${badge}`,
+  };
 }
-export function commitCommand(redis: RedisClient, secret: string | undefined): SlashCommand {
+
+async function lookup(owner: string, secret: string, request: typeof fetch): Promise<Found> {
+  const response = await read({ action: "profile", owner }, secret, request);
+  // A site without the profile action rejects it as a malformed snapshot.
+  if (response.status === 400) return await summary(owner, secret, request);
+  if (!response.ok) throw new Error(`Commit Overflow returned ${response.status}`);
+  const profile = profileSchema.nullable().parse(await response.json());
+  return profile ? { kind: "card", profile } : { kind: "none" };
+}
+
+async function card(target: CardOwner, self: boolean, deps: ViewDeps) {
+  if (!deps.secret) return { content: "Commit Overflow sync is currently off." };
+  if (await isOptedOut(deps.redis, target.id)) {
+    return {
+      content: self
+        ? "Wack Hacker publishing is off. Check /privacy view."
+        : "No public project available.",
+    };
+  }
+  const found = await lookup(target.id, deps.secret, deps.fetch ?? fetch);
+  if (found.kind === "text") return { content: found.text };
+  if (found.kind === "card") return { embeds: [projectEmbed(found.profile, target.avatar)] };
+  return {
+    content: self
+      ? `No public project yet. Start a thread in <#${DISCORD_IDS.channels.COMMIT_OVERFLOW}>.`
+      : `${target.username} has no public project this season.`,
+  };
+}
+
+/**
+ * The reply to `/commit-overflow view`. Anyone can see their own card. Looking
+ * up someone else's is for admins.
+ */
+export async function viewReply(
+  viewer: { readonly id: string; readonly role: UserRole },
+  target: CardOwner,
+  deps: ViewDeps,
+) {
+  const self = target.id === viewer.id;
+  if (!self && !roleAtLeast(viewer.role, UserRole.Admin)) {
+    return {
+      content:
+        "Only admins can look up another builder’s card. Run `/commit-overflow view` without a user to see yours.",
+    };
+  }
+  return await card(target, self, deps);
+}
+
+const owner = (user: User): CardOwner => ({
+  id: user.id,
+  username: user.username,
+  avatar: user.displayAvatarURL({ extension: "png", size: 256 }),
+});
+
+export function commitCommand(
+  redis: Pick<RedisClient, "sismember">,
+  secret: string | undefined,
+): SlashCommand {
   return {
     builder,
     execute: async (interaction) => {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       return Result.tryPromise({
         try: async () => {
-          const owner = interaction.options.getUser("user")?.id ?? interaction.user.id;
-          let body = "Commit Overflow sync is currently off.";
-          if (secret) {
-            if (await isOptedOut(redis, owner))
-              body =
-                owner === interaction.user.id
-                  ? "Wack Hacker publishing is off. Check /privacy view."
-                  : "No public project available.";
-            else body = await progress(owner, secret);
-          }
-          await interaction.editReply({ content: body, allowedMentions: { parse: [] } });
+          const viewer = { id: interaction.user.id, role: roleOf(interaction) };
+          const target = owner(interaction.options.getUser("user") ?? interaction.user);
+          const reply = await viewReply(viewer, target, { redis, secret });
+          await interaction.editReply({ ...reply, allowedMentions: { parse: [] } });
         },
         catch: (cause) =>
           new Transient({ operation: "read Commit Overflow progress", detail: messageOf(cause) }),

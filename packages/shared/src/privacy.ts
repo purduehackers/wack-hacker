@@ -21,7 +21,10 @@ import type { RedisClient } from "./redis/client.ts";
 const OPTED_OUT_KEY = "wack:privacy:opted-out:v1";
 
 /** True when this user has asked not to be published. */
-export async function isOptedOut(redis: RedisClient, userId: string): Promise<boolean> {
+export async function isOptedOut(
+  redis: Pick<RedisClient, "sismember">,
+  userId: string,
+): Promise<boolean> {
   return (await redis.sismember(OPTED_OUT_KEY, userId)) === 1;
 }
 

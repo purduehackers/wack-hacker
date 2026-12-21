@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 
+import { profileSchema } from "@repo/shared/commit-overflow/card";
 import { z } from "zod";
 
 import { env } from "../../../env.ts";
@@ -27,42 +28,6 @@ function signed(body: string, secret: string, time = Date.now()) {
 }
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
-const stats = z.object({ total: z.int(), longest: z.int(), current: z.int() });
-
-export const profileSchema = z.object({
-  season: z.string(),
-  handle: z.string(),
-  displayName: z.string().nullable(),
-  title: z.string(),
-  description: z.string(),
-  url: z.string().nullable(),
-  thread: z.string(),
-  page: z.url(),
-  threadUrl: z.url(),
-  avatar: z.url(),
-  cover: z.string().nullable(),
-  coverDithered: z.boolean(),
-  created: z.number(),
-  start: day,
-  end: day,
-  today: day,
-  activity: z.array(z.object({ day, updates: z.int().min(0) })),
-  stats,
-  updates: z.int().min(0),
-  goal: z.int().positive(),
-  recent: z.array(
-    z.object({
-      message: z.string(),
-      day,
-      posted: z.number(),
-      content: z.string(),
-      link: z.url(),
-      attachments: z.int().min(0),
-      image: z.string().nullable(),
-    }),
-  ),
-});
-export type Profile = z.output<typeof profileSchema>;
 
 export const communitySchema = z.object({
   season: z.string(),

@@ -1,12 +1,55 @@
-import type { RenderEmbed } from "@repo/shared/wire";
-
-import type { Profile } from "./site.ts";
-
 /**
- * A builder's Commit Overflow card as a Discord embed: project, badge
- * progress, streaks, a one-line activity graph and their latest update. The
- * green is the site's, so the card reads as part of commit.purduehackers.com.
+ * A builder's Commit Overflow card, shared by the `/commit-overflow view`
+ * command and the agent's Commit Overflow specialist so both show the same
+ * thing.
+ *
+ * `profileSchema` is the site's `profile` read from `/api/discord`.
+ * `projectEmbed` turns it into a Discord embed: project, badge progress,
+ * streaks, a one-line activity graph and the latest update. The green is the
+ * site's, so the card reads as part of commit.purduehackers.com.
  */
+
+import { z } from "zod";
+
+import type { RenderEmbed } from "./wire.ts";
+
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
+const stats = z.object({ total: z.int(), longest: z.int(), current: z.int() });
+
+export const profileSchema = z.object({
+  season: z.string(),
+  handle: z.string(),
+  displayName: z.string().nullable(),
+  title: z.string(),
+  description: z.string(),
+  url: z.string().nullable(),
+  thread: z.string(),
+  page: z.url(),
+  threadUrl: z.url(),
+  avatar: z.url(),
+  cover: z.string().nullable(),
+  coverDithered: z.boolean(),
+  created: z.number(),
+  start: day,
+  end: day,
+  today: day,
+  activity: z.array(z.object({ day, updates: z.int().min(0) })),
+  stats,
+  updates: z.int().min(0),
+  goal: z.int().positive(),
+  recent: z.array(
+    z.object({
+      message: z.string(),
+      day,
+      posted: z.number(),
+      content: z.string(),
+      link: z.url(),
+      attachments: z.int().min(0),
+      image: z.string().nullable(),
+    }),
+  ),
+});
+export type Profile = z.output<typeof profileSchema>;
 
 const GREEN = 0x56e878;
 /** One character per season day. Eight heights for one to eight-plus updates. */
@@ -71,7 +114,7 @@ export function activityGraph(input: Pick<EmbedInput, "today" | "start" | "end" 
   return "```\n" + bars + "\n" + from + " ".repeat(gap) + to + "\n```";
 }
 
-export function projectEmbed(input: EmbedInput, avatarUrl?: string): RenderEmbed {
+export function projectEmbed(input: EmbedInput, avatarUrl?: string) {
   const earned = input.stats.total >= input.goal;
   const name = input.displayName?.trim();
   const byline = name && name.toLowerCase() !== input.handle.toLowerCase() ? `${name} · ` : "";
@@ -108,7 +151,7 @@ export function projectEmbed(input: EmbedInput, avatarUrl?: string): RenderEmbed
     ],
     footer: { text: `${byline}@${input.handle} · ${seasonDay(input)}` },
     ...(latest === undefined ? {} : { timestamp: new Date(latest.posted).toISOString() }),
-  };
+  } satisfies RenderEmbed;
 }
 
 /** Discord's CDN avatar, or the default one Discord picks for an account without one. */

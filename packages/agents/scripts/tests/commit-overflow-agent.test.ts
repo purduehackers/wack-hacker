@@ -1,6 +1,7 @@
 /* oxlint-disable unicorn/no-null -- Discord sends a null id for standard emoji. */
 import { describe, expect, test } from "bun:test";
 
+import { activityGraph, avatarUrl, projectEmbed } from "@repo/shared/commit-overflow/card";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { renderEmbedsSchema } from "@repo/shared/wire";
 import { MessageType } from "discord-api-types/v10";
@@ -17,11 +18,6 @@ import {
   type Message,
   type Thread,
 } from "../../agent/subagents/commit-overflow/lib/discord.ts";
-import {
-  activityGraph,
-  avatarUrl,
-  projectEmbed,
-} from "../../agent/subagents/commit-overflow/lib/embed.ts";
 import { seasonNote } from "../../agent/subagents/commit-overflow/lib/saving.ts";
 
 const THREAD = "1300000000000000001";

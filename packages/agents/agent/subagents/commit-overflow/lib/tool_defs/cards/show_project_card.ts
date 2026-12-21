@@ -1,3 +1,4 @@
+import { avatarUrl, projectEmbed, seasonDay } from "@repo/shared/commit-overflow/card";
 import { z } from "zod";
 
 import { pfpInputSchema } from "../../../../../lib/commit-overflow/avatar.ts";
@@ -10,7 +11,6 @@ import {
   resolveMember,
   toolContext,
 } from "../../context.ts";
-import { avatarUrl, projectEmbed, seasonDay } from "../../embed.ts";
 import { readProfile } from "../../site.ts";
 
 export const show_project_card = defineTool({
