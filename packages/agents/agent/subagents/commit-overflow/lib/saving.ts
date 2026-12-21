@@ -20,9 +20,9 @@ import {
  * agent's own marker inherits that rule through the save grant.
  */
 
-// Matches `dayOf` on commit.purduehackers.com: the season opens at midnight
-// Eastern on Dec 21 and its last day ends at 6 am Eastern on Jan 12.
-export const SEASON_OPENS = Date.parse("2026-12-21T00:00:00-05:00");
+// Matches `dayOf` on commit.purduehackers.com: opening day includes every
+// update posted before 6 am Eastern on Dec 22, and the last day ends at
+// 6 am Eastern on Jan 12.
 export const SEASON_CLOSES = Date.parse("2027-01-12T06:00:00-05:00");
 
 export type PostTarget = { readonly thread: Thread; readonly message: Message };
@@ -93,9 +93,6 @@ export async function authorize(
 
 export function seasonNote(message: Message) {
   const posted = Date.parse(message.timestamp);
-  if (posted < SEASON_OPENS) {
-    return "Posted before the season opens at midnight ET on Dec 21. The site only counts updates from season days, so it will not get a ✅.";
-  }
   if (posted >= SEASON_CLOSES) {
     return "Posted after the season ended at 6 am ET on Jan 12, so the site will not count it.";
   }
