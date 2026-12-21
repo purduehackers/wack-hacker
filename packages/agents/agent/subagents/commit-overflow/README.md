@@ -20,34 +20,34 @@ profile picture generator. The bot owns the first two, and the root agent's
 
 ## Skills
 
-| Skill | Role | Tools | Description |
-| --- | --- | ---: | --- |
-| [`saving`](lib/skill_defs/saving.md) | public | 2 | Publish or withdraw a member's Commit Overflow update by reacting 🟩 on their behalf. |
-| [`cards`](lib/skill_defs/cards.md) | public | 1 | Show a member's Commit Overflow profile card as a Discord embed under the reply. |
+| Skill                                | Role   | Tools | Description                                                                           |
+| ------------------------------------ | ------ | ----: | ------------------------------------------------------------------------------------- |
+| [`saving`](lib/skill_defs/saving.md) | public |     2 | Publish or withdraw a member's Commit Overflow update by reacting 🟩 on their behalf. |
+| [`cards`](lib/skill_defs/cards.md)   | public |     1 | Show a member's Commit Overflow profile card as a Discord embed under the reply.      |
 
 ## Always available
 
 Reachable without loading a skill.
 
-| Tool | Risk | Role | What it does |
-| --- | --- | --- | --- |
+| Tool                     | Risk | Role   | What it does                                                                                                           |
+| ------------------------ | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | `get_community_progress` | read | public | Community-wide Commit Overflow progress: projects, builder-days toward the shared goal, total updates, badges earned … |
-| `get_project` | read | public | Look up a member's Commit Overflow project: title, description, links, badge progress, streaks, the season days they … |
-| `list_updates` | read | public | List a member's latest posts in their Commit Overflow project thread, newest first, with links and whether each is ma… |
+| `get_project`            | read | public | Look up a member's Commit Overflow project: title, description, links, badge progress, streaks, the season days they … |
+| `list_updates`           | read | public | List a member's latest posts in their Commit Overflow project thread, newest first, with links and whether each is ma… |
 
 ## `saving`
 
 Publish or withdraw a member's Commit Overflow update by reacting 🟩 on their behalf.
 
-| Tool | Risk | Role | What it does |
-| --- | --- | --- | --- |
-| `save_post` | write | public | Publish a Commit Overflow update to the site by reacting 🟩 as Wack Hacker on the owner's behalf, then wait briefly f… |
+| Tool          | Risk  | Role   | What it does                                                                                                           |
+| ------------- | ----- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `save_post`   | write | public | Publish a Commit Overflow update to the site by reacting 🟩 as Wack Hacker on the owner's behalf, then wait briefly f… |
 | `unsave_post` | write | public | Take a Commit Overflow update off the site by removing every 🟩 on it: Wack Hacker's own and, where Discord allows, o… |
 
 ## `cards`
 
 Show a member's Commit Overflow profile card as a Discord embed under the reply.
 
-| Tool | Risk | Role | What it does |
-| --- | --- | --- | --- |
+| Tool                | Risk | Role   | What it does                                                                                                           |
+| ------------------- | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | `show_project_card` | read | public | Show a member's Commit Overflow profile card as a Discord embed under the reply: total commits, commit days, and curr… |
