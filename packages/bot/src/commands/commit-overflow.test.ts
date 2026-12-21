@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { UserRole } from "@repo/shared/discord";
 import { z } from "zod";
 
-import { viewReply } from "./commit-overflow.ts";
+import { notificationsReply, viewReply } from "./commit-overflow.ts";
 
 const ME = "1300000000000000001";
 const THEM = "1300000000000000002";
@@ -112,5 +112,20 @@ describe("/commit-overflow view", () => {
     const reply = await viewReply(me, owner(ME), deps(fetcher));
     expect(actions).toEqual(["profile", "view"]);
     expect("content" in reply && reply.content).toContain("7 more days to earn the badge.");
+  });
+});
+
+describe("/commit-overflow notifications", () => {
+  test("defaults on and can be disabled with enable:false", async () => {
+    const off = new Set<string>();
+    const redis = {
+      sismember: async (_key: string, id: string) => Number(off.has(id)),
+      sadd: async (_key: string, id: string) => Number(off.add(id) && 1),
+      srem: async (_key: string, id: string) => Number(off.delete(id)),
+    };
+    expect(await notificationsReply(ME, undefined, redis)).toContain("reminders are **on**");
+    expect(await notificationsReply(ME, false, redis)).toContain("reminders are **off**");
+    expect(await notificationsReply(ME, undefined, redis)).toContain("enable:true");
+    expect(await notificationsReply(ME, true, redis)).toContain("reminders are **on**");
   });
 });

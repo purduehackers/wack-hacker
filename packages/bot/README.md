@@ -32,7 +32,7 @@ src/
   commands/         /commit-overflow /ping /privacy /hack-night /image-drop /phack
   events/           agent chat, auto-thread, praise, ship + dashboard mirrors,
                     voice transcription, GitHub code previews, image drops, chat indexer
-  schedules/        social announcements, website event sync, hack-night countdown, photography thread, cleanup
+  schedules/        social announcements, website event sync, Commit Overflow reminders, hack-night countdown, photography thread, cleanup
   integrations/     ships, dashboard, CMS, GitHub public code, image drops
 scripts/
   register-commands.ts   explicit guild registration; never runs at startup
@@ -118,11 +118,11 @@ Before rollout, configure `PHACK_TOKEN` on the agent deployment and standalone b
 
 ## Commit Overflow
 
-Set `COMMIT_OVERFLOW_SECRET` to the same random signing key as the [website](https://github.com/purduehackers/commit-overflow-website). Leave it unset to disable forum sync, roles and pins. The supervisor forwards it to the bot at startup. The bot needs no ID or Turso credentials. At launch, enable the GitHub repository variable `REGISTER_COMMIT_OVERFLOW=true` for the regular guild registration job to include `/commit-overflow view [user]`. It shows a member their Commit Overflow profile as a public embed in the channel, the same card the agent shows. Only admins can pass `user` to look up someone else. Against a site deploy without the `profile` read, it falls back to a link, update count and days toward the badge.
+Set `COMMIT_OVERFLOW_SECRET` to the same random signing key as the [website](https://github.com/purduehackers/commit-overflow-website). Leave it unset to disable forum sync, roles and pins. The supervisor forwards it to the bot at startup. The bot needs no ID or Turso credentials. At launch, enable the GitHub repository variable `REGISTER_COMMIT_OVERFLOW=true` for the regular guild registration job to include `/commit-overflow view [user]` and `/commit-overflow notifications [enable]`. View shows a member their Commit Overflow profile as a public embed in the channel, the same card the agent shows. Only admins can pass `user` to look up someone else. Against a site deploy without the `profile` read, it falls back to a link, update count and days toward the badge. Notifications default on. `/commit-overflow notifications enable:false` stops the daily ping; `enable:true` turns it back on.
 
 Only the winter forum in `packages/shared/src/discord/constants.ts` participates. A new project thread enrolls its owner and gets a pinned guide. The owner, an organizer or a Hack Bishop can mark the owner's updates with 🟩 or the server green square. The starter and other people's replies stay out of the feed. ✅ means the site accepted that message. 📌 pins a message in Discord. Wack Hacker respects the existing global publishing opt-out.
 
-The bot signs each complete snapshot for `https://commit.purduehackers.com/api/discord`. Edits, removals, unmarks and deletions resync the thread. Every three hours the bot scans active and archived threads for missed updates and expiring attachment URLs. It avoids sending messages or changing roles in archived threads. The website owns season dates, active-day counts, claims and covers.
+The bot signs each complete snapshot for `https://commit.purduehackers.com/api/discord`. Edits, removals, unmarks and deletions resync the thread. Every three hours the bot scans active and archived threads for missed updates and expiring attachment URLs. It avoids sending messages or changing roles in archived threads. At 6 pm Indianapolis time, 12 hours before the 6 am day reset, the bot pings each builder in their project thread if they have not marked an update that day. The ping names however much time is left. If the bot starts after that window, or on opening day, it catches up once for anyone still uncommitted. After two completed days without a commit, the ping also mentions `/commit-overflow notifications enable:false` as a Discord command mention. The website owns season dates, active-day counts, claims and covers.
 
 For rollout, migrate and configure the website first. Verify the bot can read thread history, send in threads, react, pin and grant the season role. Set the secret on the agent deployment last. Disable the bridge by removing that variable and restarting the supervised bot. The integration tests use local Discord doubles and a fake publisher.
 

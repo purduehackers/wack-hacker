@@ -28,6 +28,7 @@ import type { RedisClient } from "@repo/shared/redis";
 import { Result } from "@repo/shared/result";
 import * as Sentry from "@sentry/bun";
 import { Events } from "discord.js";
+import type { Client } from "discord.js";
 
 import { createAgentClient } from "./agent/client.ts";
 import { createHitlInteractionHandler } from "./agent/hitl/interaction.ts";
@@ -47,6 +48,7 @@ import { installSignalHandlers, onShutdown, shutdown } from "./framework/lifecyc
 import { consoleReporter } from "./framework/observability.ts";
 import { startScheduler } from "./framework/schedules.ts";
 import { startServer } from "./framework/server.ts";
+import { catchUpReminders } from "./integrations/commit-overflow-reminders.ts";
 import {
   bridgeFor,
   attachPreviewRecovery,
@@ -99,6 +101,19 @@ function createConversationSeam(
   });
   attachInteractionDispatcher(client, commands, hitl, redis);
   return flow;
+}
+
+function startCommitOverflow(
+  ready: Client<true>,
+  redis: RedisClient,
+  commitBridge: ReturnType<typeof bridgeFor>,
+) {
+  if (commitBridge?.preview) attachPreviewRecovery(ready, commitBridge);
+  if (commitBridge) attachDelegatedMarks(ready, commitBridge);
+  if (commitBridge)
+    catchUpReminders(ready, commitBridge, redis, (cause) =>
+      consoleReporter.captureDefect(cause, { op: "commit-overflow.remind" }),
+    );
 }
 
 function logStartupSummary(input: {
@@ -221,8 +236,7 @@ async function main(): Promise<void> {
     dedup: createDeduplicator(redis),
   });
 
-  if (commitBridge?.preview) attachPreviewRecovery(ready, commitBridge);
-  if (commitBridge) attachDelegatedMarks(ready, commitBridge);
+  startCommitOverflow(ready, redis, commitBridge);
   const scheduler = startScheduler({
     schedules: configuredSchedules(redis),
     client: ready,

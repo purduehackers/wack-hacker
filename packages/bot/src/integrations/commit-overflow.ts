@@ -460,6 +460,26 @@ export function commitEvents(bridge: Bridge | undefined): AnyEventHandler[] {
   ];
 }
 
+export async function listForumThreads(client: Client<true>) {
+  const forum = await client.channels.fetch(FORUM);
+  if (forum?.type !== ChannelType.GuildForum || forum.guildId !== DISCORD_GUILD_ID)
+    throw new Error("Unexpected Commit Overflow forum");
+  const seasonThreads = [...(await forum.threads.fetchActive()).threads.values()];
+  let before: Date | undefined;
+  for (;;) {
+    const page = await forum.threads.fetchArchived({
+      limit: 100,
+      ...(before ? { before } : {}),
+    });
+    seasonThreads.push(...page.threads.values());
+    if (!page.hasMore) break;
+    const cursor = page.threads.last()?.archivedAt;
+    if (!cursor) throw new Error("Missing thread cursor");
+    before = cursor;
+  }
+  return seasonThreads;
+}
+
 // Refresh expiring attachment URLs and repair gateway gaps without publishing partial snapshots.
 export function commitSchedule(bridge: Bridge): Schedule {
   return {
@@ -467,22 +487,7 @@ export function commitSchedule(bridge: Bridge): Schedule {
     cron: "17 */3 * * *",
     run: ({ client }) =>
       guarded(async () => {
-        const forum = await client.channels.fetch(FORUM);
-        if (forum?.type !== ChannelType.GuildForum || forum.guildId !== DISCORD_GUILD_ID)
-          throw new Error("Unexpected Commit Overflow forum");
-        const seasonThreads = [...(await forum.threads.fetchActive()).threads.values()];
-        let before: Date | undefined;
-        for (;;) {
-          const page = await forum.threads.fetchArchived({
-            limit: 100,
-            ...(before ? { before } : {}),
-          });
-          seasonThreads.push(...page.threads.values());
-          if (!page.hasMore) break;
-          const cursor = page.threads.last()?.archivedAt;
-          if (!cursor) throw new Error("Missing thread cursor");
-          before = cursor;
-        }
+        const seasonThreads = await listForumThreads(client);
         let failures = 0;
         for (const thread of seasonThreads) {
           try {
