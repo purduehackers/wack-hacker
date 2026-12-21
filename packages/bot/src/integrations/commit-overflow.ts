@@ -188,22 +188,50 @@ async function history(thread: ThreadChannel) {
     if (!before) throw new Error("Missing message cursor");
   }
 }
+// Discord keeps a forward's original text and files on the snapshot, not the wrapper.
+function forwardedParts(message: Message) {
+  return [message, ...message.messageSnapshots.values()];
+}
+function publishedContent(message: Message) {
+  return forwardedParts(message)
+    .map((part) => part.cleanContent ?? part.content)
+    .filter((value) => value !== "")
+    .join("\n")
+    .slice(0, 5000);
+}
+function publishedAttachments(message: Message) {
+  const seen = new Set<string>();
+  const attachments: {
+    type: "image" | "video" | "file";
+    alt: string;
+    url: string;
+  }[] = [];
+  for (const part of forwardedParts(message)) {
+    for (const file of part.attachments.values()) {
+      const key = file.url.split("?")[0] ?? file.url;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      attachments.push({
+        type: file.contentType?.startsWith("image/")
+          ? "image"
+          : file.contentType?.startsWith("video/")
+            ? "video"
+            : "file",
+        alt: file.description ?? file.name,
+        url: file.url,
+      });
+      if (attachments.length === 10) return attachments;
+    }
+  }
+  return attachments;
+}
 function publication(message: Message, historyRows: readonly Message[]) {
-  const attachments = [...message.attachments.values()].map((a) => ({
-    type: a.contentType?.startsWith("image/")
-      ? "image"
-      : a.contentType?.startsWith("video/")
-        ? "video"
-        : "file",
-    alt: a.description ?? a.name,
-    url: a.url,
-  }));
   return {
     message: message.id,
     author: message.author.id,
-    content: message.cleanContent ?? message.content,
+    content: publishedContent(message),
     posted: message.createdTimestamp,
-    attachments,
+    attachments: publishedAttachments(message),
     replies: historyRows.filter((m) => !m.author.bot && m.reference?.messageId === message.id)
       .length,
   };

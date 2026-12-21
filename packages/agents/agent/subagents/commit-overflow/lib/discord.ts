@@ -40,6 +40,13 @@ const reactionSchema = z.object({
   me: z.boolean(),
   emoji: z.object({ id: z.string().nullable(), name: z.string().nullable() }),
 });
+const attachmentSchema = z.object({ id: z.string() });
+const snapshotSchema = z.object({
+  message: z.object({
+    content: z.string().default(""),
+    attachments: z.array(attachmentSchema).default([]),
+  }),
+});
 const messageSchema = z.object({
   id: discordSnowflake,
   channel_id: discordSnowflake,
@@ -47,8 +54,10 @@ const messageSchema = z.object({
   content: z.string(),
   timestamp: z.string(),
   author: z.object({ id: discordSnowflake, bot: z.boolean().optional() }),
-  attachments: z.array(z.object({ id: z.string() })).default([]),
+  attachments: z.array(attachmentSchema).default([]),
   reactions: z.array(reactionSchema).optional(),
+  // Forwards keep the original body here; the wrapper is often empty.
+  message_snapshots: z.array(snapshotSchema).default([]),
 });
 export type Message = z.output<typeof messageSchema>;
 
@@ -209,14 +218,27 @@ export async function ownerPosts(
     .slice(0, options.limit);
 }
 
+export function resolvedPost(message: Message) {
+  const forwarded = message.message_snapshots;
+  return {
+    content: [message.content, ...forwarded.map((entry) => entry.message.content)]
+      .filter((value) => value !== "")
+      .join("\n"),
+    attachments:
+      message.attachments.length +
+      forwarded.reduce((count, entry) => count + entry.message.attachments.length, 0),
+  };
+}
+
 export function postSummary(thread: Thread, message: Message) {
-  const text = message.content.replace(/\s+/gu, " ").trim();
+  const resolved = resolvedPost(message);
+  const text = resolved.content.replace(/\s+/gu, " ").trim();
   return {
     message: message.id,
     link: messageLink(thread.id, message.id),
     posted: message.timestamp,
     excerpt: text.length > 160 ? text.slice(0, 159).trimEnd() + "…" : text,
-    attachments: message.attachments.length,
+    attachments: resolved.attachments,
     ...reactionState(message),
   };
 }

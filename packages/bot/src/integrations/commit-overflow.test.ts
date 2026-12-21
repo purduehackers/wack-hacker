@@ -123,6 +123,8 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
       createdTimestamp: 1,
       attachments: new Map(),
       cleanContent: "body " + id,
+      content: "body " + id,
+      messageSnapshots: new Map(),
       reference: { messageId: id === "reply" ? "published" : undefined },
       reactions: { cache },
       react: () => {
@@ -171,8 +173,98 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
   };
   // The gateway supplies a Discord.js channel. Narrow the fixture at the same boundary.
   if (!isPublicThread(thread)) throw new Error("Invalid forum fixture");
-  return { thread, actions, unmark: () => published.reactions.cache.clear() };
+  return { thread, actions, messages, post, unmark: () => published.reactions.cache.clear() };
 }
+test("a forwarded update publishes the snapshot text and files", async () => {
+  const { thread, messages, post } = forumThread();
+  const forwarded = post("forwarded", "maker", "maker");
+  forwarded.cleanContent = "";
+  forwarded.content = "";
+  forwarded.messageSnapshots = new Map([
+    [
+      "original",
+      {
+        cleanContent: "first commit from the original channel",
+        content: "first commit from the original channel",
+        attachments: new Map([
+          [
+            "shot",
+            {
+              contentType: "image/png",
+              description: undefined,
+              name: "editor.png",
+              url: "https://cdn.discordapp.com/attachments/1/2/editor.png",
+            },
+          ],
+        ]),
+      },
+    ],
+  ]);
+  messages.set(forwarded.id, forwarded);
+  const collected = await collectThread(thread, bridge.optedOut);
+  expect(collected?.snapshot.posts).toContainEqual(
+    expect.objectContaining({
+      message: "forwarded",
+      content: "first commit from the original channel",
+      attachments: [
+        {
+          type: "image",
+          alt: "editor.png",
+          url: "https://cdn.discordapp.com/attachments/1/2/editor.png",
+        },
+      ],
+    }),
+  );
+});
+test("a forwarded update keeps a comment and ignores a repeated file", async () => {
+  const { thread, messages, post } = forumThread();
+  const forwarded = post("forwarded", "maker", "maker");
+  forwarded.cleanContent = "reposting this";
+  forwarded.content = "reposting this";
+  forwarded.attachments = new Map([
+    [
+      "shot",
+      {
+        contentType: "image/png",
+        description: "editor",
+        name: "editor.png",
+        url: "https://cdn.discordapp.com/attachments/1/2/editor.png?ex=fresh",
+      },
+    ],
+  ]);
+  forwarded.messageSnapshots = new Map([
+    [
+      "original",
+      {
+        cleanContent: "original progress",
+        content: "original progress",
+        attachments: new Map([
+          [
+            "shot",
+            {
+              contentType: "image/png",
+              description: undefined,
+              name: "editor.png",
+              url: "https://cdn.discordapp.com/attachments/1/2/editor.png",
+            },
+          ],
+        ]),
+      },
+    ],
+  ]);
+  messages.set(forwarded.id, forwarded);
+  const collected = await collectThread(thread, bridge.optedOut);
+  expect(collected?.snapshot.posts.find((p) => p.message === "forwarded")).toMatchObject({
+    content: "reposting this\noriginal progress",
+    attachments: [
+      {
+        type: "image",
+        alt: "editor",
+        url: "https://cdn.discordapp.com/attachments/1/2/editor.png?ex=fresh",
+      },
+    ],
+  });
+});
 test("only publishes owner updates with an approved marker, then acknowledges accepted messages and enrolls once", async () => {
   const { thread, actions } = forumThread();
   const snapshots: unknown[] = [];
