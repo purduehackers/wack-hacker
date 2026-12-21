@@ -52,3 +52,24 @@ export async function readSaveGrant(
 export async function revokeSave(redis: GrantStore, message: string) {
   await redis.del(keyFor(message));
 }
+
+/**
+ * Daily Commit Overflow reminders default on. The set stores only the people
+ * who turned them off, matching the publishing opt-out.
+ */
+const REMINDERS_OFF_KEY = "wack:commit-overflow:reminders-off:v1";
+
+export interface ReminderStore {
+  sismember(key: string, member: string): Promise<number>;
+  sadd(key: string, ...members: string[]): Promise<unknown>;
+  srem(key: string, ...members: string[]): Promise<unknown>;
+}
+
+export async function remindersEnabled(redis: Pick<ReminderStore, "sismember">, userId: string) {
+  return (await redis.sismember(REMINDERS_OFF_KEY, userId)) !== 1;
+}
+
+export async function setReminders(redis: ReminderStore, userId: string, enabled: boolean) {
+  if (enabled) await redis.srem(REMINDERS_OFF_KEY, userId);
+  else await redis.sadd(REMINDERS_OFF_KEY, userId);
+}

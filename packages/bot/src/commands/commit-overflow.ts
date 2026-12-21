@@ -1,3 +1,4 @@
+import { remindersEnabled, setReminders } from "@repo/shared/commit-overflow";
 import { profileSchema, projectEmbed } from "@repo/shared/commit-overflow/card";
 import type { Profile } from "@repo/shared/commit-overflow/card";
 import { DISCORD_IDS, UserRole, roleAtLeast } from "@repo/shared/discord";
@@ -5,7 +6,7 @@ import { messageOf, Transient } from "@repo/shared/errors";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
 import { Result } from "@repo/shared/result";
-import { SlashCommandBuilder } from "discord.js";
+import { MessageFlags, SlashCommandBuilder } from "discord.js";
 import type { User } from "discord.js";
 import { z } from "zod";
 
@@ -23,6 +24,14 @@ builder
       .setDescription("See your project card and progress toward the badge")
       .addUserOption((opt) =>
         opt.setName("user").setDescription("Admins only: look up another builder’s card"),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("notifications")
+      .setDescription("Turn daily Commit Overflow commit reminders on or off")
+      .addBooleanOption((opt) =>
+        opt.setName("enable").setDescription("Receive a ping 12 hours before the day ends"),
       ),
   );
 
@@ -135,23 +144,51 @@ const owner = (user: User): CardOwner => ({
   avatar: user.displayAvatarURL({ extension: "png", size: 256 }),
 });
 
+const ON =
+  "Commit Overflow reminders are **on**. Wack Hacker will ping you in your project thread 12 hours before the day ends if you have not committed yet.";
+const OFF =
+  "Commit Overflow reminders are **off**. Turn them back on with `/commit-overflow notifications enable:true`.";
+
+export async function notificationsReply(
+  userId: string,
+  enable: boolean | undefined,
+  redis: Pick<RedisClient, "sismember" | "sadd" | "srem">,
+) {
+  if (enable !== undefined) await setReminders(redis, userId, enable);
+  return (await remindersEnabled(redis, userId)) ? ON : OFF;
+}
+
 export function commitCommand(
-  redis: Pick<RedisClient, "sismember">,
+  redis: Pick<RedisClient, "sismember" | "sadd" | "srem">,
   secret: string | undefined,
 ): SlashCommand {
   return {
     builder,
     execute: async (interaction) => {
-      await interaction.deferReply();
+      const notifications = interaction.options.getSubcommand() === "notifications";
+      await interaction.deferReply(notifications ? { flags: MessageFlags.Ephemeral } : {});
       return Result.tryPromise({
         try: async () => {
+          if (notifications) {
+            const enable = interaction.options.getBoolean("enable") ?? undefined;
+            await interaction.editReply({
+              content: await notificationsReply(interaction.user.id, enable, redis),
+              allowedMentions: { parse: [] },
+            });
+            return;
+          }
           const viewer = { id: interaction.user.id, role: roleOf(interaction) };
           const target = owner(interaction.options.getUser("user") ?? interaction.user);
           const reply = await viewReply(viewer, target, { redis, secret });
           await interaction.editReply({ ...reply, allowedMentions: { parse: [] } });
         },
         catch: (cause) =>
-          new Transient({ operation: "read Commit Overflow progress", detail: messageOf(cause) }),
+          new Transient({
+            operation: notifications
+              ? "update Commit Overflow reminders"
+              : "read Commit Overflow progress",
+            detail: messageOf(cause),
+          }),
       });
     },
   };

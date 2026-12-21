@@ -6,11 +6,13 @@
  * reaching for a module-level singleton would be untraceable at startup.
  */
 
+import { readSaveGrant } from "@repo/shared/commit-overflow";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
 
 import type { Schedule } from "../framework/schedules.ts";
 import { createCmsClient } from "../integrations/cms.ts";
+import { reminderSchedule } from "../integrations/commit-overflow-reminders.ts";
 import { commitSchedule } from "../integrations/commit-overflow.ts";
 import { createImageDropStore } from "../integrations/image-drop.ts";
 import type { InstagramConfig } from "../integrations/socials/credentials.ts";
@@ -38,6 +40,14 @@ export function buildSchedules(deps: ScheduleDeps): readonly Schedule[] {
             secret: deps.commitSecret,
             optedOut: (id: string) => isOptedOut(deps.redis, id),
           }),
+          reminderSchedule(
+            {
+              secret: deps.commitSecret,
+              optedOut: (id: string) => isOptedOut(deps.redis, id),
+              grant: (message: string) => readSaveGrant(deps.redis, message),
+            },
+            deps.redis,
+          ),
         ]
       : []),
     websiteEventSync({ cms }),

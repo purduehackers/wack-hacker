@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import { rejects } from "node:assert/strict";
 
-import { grantSave, readSaveGrant, revokeSave, type GrantStore } from "./commit-overflow.ts";
+import {
+  grantSave,
+  readSaveGrant,
+  remindersEnabled,
+  revokeSave,
+  setReminders,
+  type GrantStore,
+  type ReminderStore,
+} from "./commit-overflow.ts";
 
 function memory() {
   const entries = new Map<string, unknown>();
@@ -40,6 +48,33 @@ test("a save grant round-trips, outlives the season and can be revoked", async (
   );
   await revokeSave(store, "900000000000000005");
   expect(await readSaveGrant(store, "900000000000000005")).toBeUndefined();
+});
+
+function reminderMemory(): ReminderStore {
+  const off = new Set<string>();
+  return {
+    async sismember(_key, member) {
+      return Number(off.has(member));
+    },
+    async sadd(_key, ...members) {
+      for (const member of members) off.add(member);
+      return members.length;
+    },
+    async srem(_key, ...members) {
+      let removed = 0;
+      for (const member of members) if (off.delete(member)) removed++;
+      return removed;
+    },
+  };
+}
+
+test("Commit Overflow reminders default on and can be turned off", async () => {
+  const store = reminderMemory();
+  expect(await remindersEnabled(store, "800000000000000001")).toBe(true);
+  await setReminders(store, "800000000000000001", false);
+  expect(await remindersEnabled(store, "800000000000000001")).toBe(false);
+  await setReminders(store, "800000000000000001", true);
+  expect(await remindersEnabled(store, "800000000000000001")).toBe(true);
 });
 
 test("malformed grants never authorize a marker", async () => {
