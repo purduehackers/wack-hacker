@@ -17,6 +17,9 @@ export const renderProjectionSchema = z.object({
   artifactHash: contentHash.optional(),
   artifactMessageId: discordSnowflake.optional(),
   attachmentIds: z.array(discordSnowflake).max(10).optional(),
+  /** Which embeds, and on which message, the final reply already shows. */
+  embedHash: contentHash.optional(),
+  embedMessageId: discordSnowflake.optional(),
   anchorMessageId: discordSnowflake.optional(),
   anchorContentHash: contentHash.optional(),
   /**

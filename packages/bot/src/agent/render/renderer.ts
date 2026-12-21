@@ -6,7 +6,7 @@ import type { RenderProjection, StoredRenderProjection } from "@repo/shared/conv
 import { Transient, UpstreamError } from "@repo/shared/errors";
 import { Result } from "@repo/shared/result";
 import { sliceText, splitText } from "@repo/shared/text";
-import type { RenderArtifact } from "@repo/shared/wire";
+import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
 import type { RESTPostAPIChannelMessageJSONBody } from "discord.js";
 
 import type { ArtifactLoader } from "./attachments.ts";
@@ -50,6 +50,7 @@ export function toRendererProjection({
 
 interface RenderInput {
   readonly artifacts?: readonly RenderArtifact[];
+  readonly embeds?: readonly RenderEmbed[];
   readonly text: string;
   readonly activity: string;
   readonly footer?: string;
@@ -478,6 +479,30 @@ async function writeArtifacts(
   return checkpoint(rendering);
 }
 
+/** Embeds ride on the anchor, like attachments, and are rewritten only when they change. */
+async function writeEmbeds(
+  rendering: RenderContext,
+  embeds: readonly RenderEmbed[],
+): Promise<Result<undefined, RenderWriteError>> {
+  const { deps, state } = rendering;
+  if (embeds.length === 0 && state.embedHash === undefined) return Result.ok(undefined);
+  const embedHash = hash(JSON.stringify(embeds));
+  const messageId = state.anchorMessageId;
+  if (state.embedHash === embedHash && state.embedMessageId === messageId)
+    return Result.ok(undefined);
+  if (!messageId)
+    return Result.err(
+      new Transient({ operation: "render embeds", detail: "Reply message missing" }),
+    );
+  const owned = await verifyLease(rendering);
+  if (Result.isError(owned)) return owned;
+  const result = await deps.rest.setEmbeds(deps.channelId, messageId, embeds);
+  if (Result.isError(result)) return result;
+  state.embedHash = embedHash;
+  state.embedMessageId = messageId;
+  return checkpoint(rendering);
+}
+
 export function createRenderer(deps: RendererDeps, state: RendererProjection) {
   const rendering: RenderContext = { deps, state };
   return {
@@ -519,6 +544,8 @@ export function createRenderer(deps: RendererDeps, state: RendererProjection) {
       if (Result.isError(anchor)) return anchor;
       const attached = await writeArtifacts(rendering, input.artifacts ?? []);
       if (Result.isError(attached)) return attached;
+      const embedded = await writeEmbeds(rendering, input.embeds ?? []);
+      if (Result.isError(embedded)) return embedded;
       // A finished turn has nothing left to answer.
       const hitl = await writeHitl(rendering, undefined, [], [], undefined);
       if (Result.isError(hitl)) return hitl;

@@ -1,6 +1,7 @@
 import { expect, test, setSystemTime } from "bun:test";
 import { createHmac } from "node:crypto";
 
+import type { SaveGrant } from "@repo/shared/commit-overflow";
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
 import { ChannelType, type ThreadChannel } from "discord.js";
 
@@ -16,6 +17,7 @@ import {
   reconcile,
   signedRequest,
   welcomeMessage,
+  type SaveGrantReader,
 } from "./commit-overflow.ts";
 
 const bridge = { secret: "a".repeat(32), optedOut: async () => false };
@@ -66,11 +68,9 @@ function isPublicThread(value: { type: ChannelType }): value is ThreadChannel {
     "send" in value
   );
 }
-function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id = "topic") {
-  const actions: string[] = [];
-  const log = (s: string) => actions.push(s);
+function fakeGuild(log: (s: string) => void) {
   const roles = new Set<string>();
-  const guild = {
+  return {
     members: {
       fetch: async () => ({
         roles: {
@@ -83,12 +83,20 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
       }),
     },
   };
+}
+function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id = "topic") {
+  const threadId = id;
+  const actions: string[] = [];
+  const log = (s: string) => actions.push(s);
+  const guild = fakeGuild(log);
   const post = (id: string, author: string, reactor?: string) => {
     const cache = new Map<string, unknown>();
     if (reactor)
       cache.set("🟩", {
         emoji: { name: "🟩" },
-        users: { fetch: async () => new Map([[reactor, { id: reactor, bot: false }]]) },
+        users: {
+          fetch: async () => new Map([[reactor, { id: reactor, bot: reactor === "bot" }]]),
+        },
       });
     if (id === "removed")
       cache.set("✅", {
@@ -110,6 +118,8 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
         bot: false,
       },
       guild,
+      client: { user: { id: "bot" } },
+      channelId: threadId,
       createdTimestamp: 1,
       attachments: new Map(),
       cleanContent: "body " + id,
@@ -131,6 +141,7 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
     post("unmarked", "maker"),
     post("removed", "maker"),
     post("stranger", "maker", "another"),
+    post("saved", "maker", "bot"),
   ])
     messages.set(entry.id, entry);
   const thread = {
@@ -192,6 +203,38 @@ test("only publishes owner updates with an approved marker, then acknowledges ac
   expect(snapshots.at(-1)).toMatchObject({ deleted: true, posts: [] });
   await reconcile(forumThread("other").thread, bridge, false, publish);
   expect(snapshots.length).toBe(3);
+});
+test("the bot's marker publishes only a post its owner or a moderator asked it to save", async () => {
+  const { thread } = forumThread();
+  const saved: SaveGrant = { by: "maker", owner: "maker", thread: "topic", at: 1 };
+  // "unmarked" has a grant but no bot reaction, so the grant alone publishes nothing.
+  const granted: SaveGrantReader = async (m) =>
+    m === "saved" || m === "unmarked" ? saved : undefined;
+  const only =
+    (grant: SaveGrant): SaveGrantReader =>
+    async (m) =>
+      m === "saved" ? grant : undefined;
+  const posts = async (grant?: SaveGrantReader) =>
+    (await collectThread(thread, bridge.optedOut, false, grant))?.snapshot.posts.map(
+      (p) => p.message,
+    );
+  expect(await posts()).toEqual(["published", "tooEarly"]);
+  expect(await posts(granted)).toEqual(["published", "tooEarly", "saved"]);
+  // A member without a moderator role cannot save someone else's post.
+  expect(await posts(only({ ...saved, by: "another" }))).toEqual(["published", "tooEarly"]);
+  // A grant for another thread or owner does not transfer.
+  expect(await posts(only({ ...saved, thread: "elsewhere" }))).toEqual(["published", "tooEarly"]);
+  expect(await posts(only({ ...saved, owner: "another" }))).toEqual(["published", "tooEarly"]);
+  const delegated = bridgeFor("a".repeat(32), undefined, bridge.optedOut, granted);
+  if (!delegated) throw new Error("A configured secret always yields a bridge");
+  const snapshots: unknown[] = [];
+  await reconcile(thread, delegated, false, async (_s, data) => {
+    snapshots.push(data);
+    return { state: "duplicate" as const };
+  });
+  expect(snapshots[0]).toMatchObject({
+    posts: [{ message: "published" }, { message: "tooEarly" }, { message: "saved" }],
+  });
 });
 test("a duplicate thread has no Discord side effects", async () => {
   const { thread, actions } = forumThread();

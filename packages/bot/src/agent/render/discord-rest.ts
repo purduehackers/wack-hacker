@@ -8,7 +8,7 @@ import {
   UpstreamError,
 } from "@repo/shared/errors";
 import { Result } from "@repo/shared/result";
-import type { RenderArtifact } from "@repo/shared/wire";
+import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
 import type {
   APIMessage,
   Client,
@@ -67,9 +67,47 @@ function attachmentSync(rest: RestClient) {
     });
 }
 
+/** Replace a message's embeds and leave its text and controls as they are. */
+function embedSync(rest: RestClient) {
+  return async (
+    channelId: string,
+    messageId: string,
+    embeds: readonly RenderEmbed[],
+  ): Promise<Result<undefined, DiscordError>> =>
+    Result.tryPromise({
+      try: async () => {
+        await rest.patch(`/channels/${channelId}/messages/${messageId}`, {
+          body: { embeds },
+          signal: AbortSignal.timeout(30_000),
+        });
+        return undefined;
+      },
+      catch: toDiscordError("set discord message embeds"),
+    });
+}
+
+/** Delete a message, treating one that is already gone as deleted. */
+function messageDelete(rest: RestClient) {
+  return async (channelId: string, messageId: string): Promise<Result<undefined, DiscordError>> =>
+    Result.tryPromise({
+      try: async () => {
+        try {
+          await rest.delete(`/channels/${channelId}/messages/${messageId}`, {
+            signal: AbortSignal.timeout(30_000),
+          });
+        } catch (cause) {
+          if (httpStatusOf(cause) !== 404) throw cause;
+        }
+        return undefined;
+      },
+      catch: toDiscordError("delete discord message"),
+    });
+}
+
 export function createDiscordRest(rest: RestClient) {
   return {
     syncAttachments: attachmentSync(rest),
+    setEmbeds: embedSync(rest),
     postMessage: async (
       channelId: string,
       body: RESTPostAPIChannelMessageJSONBody,
@@ -124,23 +162,7 @@ export function createDiscordRest(rest: RestClient) {
         catch: toDiscordError("clear discord message components"),
       }),
 
-    deleteMessage: async (
-      channelId: string,
-      messageId: string,
-    ): Promise<Result<undefined, DiscordError>> =>
-      Result.tryPromise({
-        try: async () => {
-          try {
-            await rest.delete(`/channels/${channelId}/messages/${messageId}`, {
-              signal: AbortSignal.timeout(30_000),
-            });
-          } catch (cause) {
-            if (httpStatusOf(cause) !== 404) throw cause;
-          }
-          return undefined;
-        },
-        catch: toDiscordError("delete discord message"),
-      }),
+    deleteMessage: messageDelete(rest),
 
     reply: async (
       channelId: string,

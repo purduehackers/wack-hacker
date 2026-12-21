@@ -21,6 +21,7 @@ async function authoredTypeScriptFiles(directory: string): Promise<string[]> {
 const INTEGRATION_DOMAINS = new Set([
   "cloudflare",
   "cms",
+  "commit-overflow",
   "discord",
   "figma",
   "finance",

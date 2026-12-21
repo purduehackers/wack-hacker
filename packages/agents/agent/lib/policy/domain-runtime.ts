@@ -42,6 +42,12 @@ export interface DomainRuntimeAdapter<R extends DomainToolRegistry> {
   readonly service: string;
   readonly tools: R;
   /**
+   * Lowest role that may discover this specialist. Organizer unless a domain
+   * is built for every member, like Commit Overflow; each tool still carries
+   * its own `minRole`.
+   */
+  readonly subagentMinRole?: UserRoleValue;
+  /**
    * Values for the env keys this domain's tools declare in `requires`.
    *
    * Passed explicitly rather than read from `env` by key, so the lookup stays
@@ -407,7 +413,7 @@ export function createDomainRuntime<const R extends DomainToolRegistry>(
   const subagentDescriptor = {
     kind: CapabilityKind.Subagent,
     name: adapter.domain,
-    minRole: UserRole.Organizer,
+    minRole: adapter.subagentMinRole ?? UserRole.Organizer,
     risk: RiskLevel.Read,
     confirmation: Confirmation.None,
   } as const satisfies CapabilityDescriptor;

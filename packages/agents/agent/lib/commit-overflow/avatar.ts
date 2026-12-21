@@ -86,7 +86,13 @@ interface PfpContext {
   readonly download: (url: string, init: RequestInit) => Promise<Response>;
 }
 
-async function findUser(member: string | undefined, { rest, requesterId, signal }: PfpContext) {
+type LookupContext = Pick<PfpContext, "rest" | "requesterId" | "signal">;
+
+/** The requester when `member` is omitted, else one exact, active guild member. */
+export async function findUser(
+  member: string | undefined,
+  { rest, requesterId, signal }: LookupContext,
+) {
   const viewer = await memberById(rest, requesterId, signal);
   if (!viewer || !member) return viewer;
   const id = mention.exec(member)?.[1] ?? discordSnowflake.safeParse(member).data;
