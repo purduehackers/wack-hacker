@@ -6,7 +6,7 @@ import { messageOf, Transient } from "@repo/shared/errors";
 import { jsonCodec } from "@repo/shared/json";
 import { Result } from "@repo/shared/result";
 import type { MessageReaction } from "discord.js";
-import { ChannelType, Events, MessageFlags } from "discord.js";
+import { ChannelType, Events, MessageFlags, PermissionFlagsBits } from "discord.js";
 import type { Client, Message, ThreadChannel } from "discord.js";
 import { z } from "zod";
 
@@ -107,7 +107,9 @@ const accepted = z.union([
   z.object({ state: z.literal("ok"), handle: z.string(), accepted: z.array(z.string()) }),
   z.object({ state: z.enum(["duplicate", "stale"]) }),
 ]);
-async function deliver(secret: string, snapshot: unknown, preview?: PreviewConfig) {
+type Snapshot = NonNullable<Awaited<ReturnType<typeof collectThread>>>["snapshot"];
+
+async function deliver(secret: string, snapshot: Snapshot, preview?: PreviewConfig) {
   const signed = signedRequest(JSON.stringify(snapshot), secret);
   const response = await fetch((preview?.origin ?? SITE) + "/api/discord", {
     ...signed,
@@ -194,7 +196,7 @@ function forwardedParts(message: Message) {
 }
 function publishedContent(message: Message) {
   return forwardedParts(message)
-    .map((part) => part.cleanContent ?? part.content)
+    .map((part) => part.content)
     .filter((value) => value !== "")
     .join("\n")
     .slice(0, 5000);
@@ -225,6 +227,47 @@ function publishedAttachments(message: Message) {
   }
   return attachments;
 }
+interface Mentions {
+  users: Record<string, string>;
+  channels: Record<string, string>;
+  roles: Record<string, { name: string; color?: string }>;
+}
+
+function resolveMention(
+  mentions: Mentions,
+  guild: ThreadChannel["guild"],
+  message: Message,
+  kind: string,
+  id: string,
+) {
+  if (kind === "#") {
+    const channel = guild.channels.cache.get(id);
+    if (
+      channel &&
+      channel.guildId === guild.id &&
+      !channel.isThread() &&
+      channel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)
+    ) {
+      mentions.channels[id] = channel.name;
+    }
+  } else if (kind === "@&") {
+    const role = guild.roles.cache.get(id);
+    if (role)
+      mentions.roles[id] = role.color
+        ? { name: role.name, color: role.hexColor }
+        : { name: role.name };
+  } else {
+    const member = guild.members.cache.get(id);
+    if (member) {
+      mentions.users[id] = member.displayName;
+      return;
+    }
+    const user = message.mentions.users.get(id) ?? message.client.users.cache.get(id);
+    const name = user?.globalName ?? user?.username;
+    if (name) mentions.users[id] = name;
+  }
+}
+
 function publication(message: Message, historyRows: readonly Message[]) {
   return {
     message: message.id,
@@ -274,11 +317,29 @@ export async function collectThread(
     if (await marked(message, owner, grant)) approved.push(message);
     else if (message.reactions.cache.get("✅")?.me) unmarked.push(message);
   }
+  const mentions: Mentions = { users: {}, channels: {}, roles: {} };
+  const seen = new Set<string>();
+  const posts = approved.map((message) => {
+    const entry = publication(message, historyRows);
+    for (const [, kind, id] of entry.content.matchAll(/<(@&|@!?|#)([0-9]{1,20})>/g)) {
+      if (!kind || !id) continue;
+      const key = (kind === "@!" ? "@" : kind) + id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        resolveMention(mentions, thread.guild, message, kind, id);
+      } catch {
+        // A failed cache lookup should only omit this mention.
+      }
+    }
+    return entry;
+  });
   return {
     snapshot: {
       ...common,
       avatarHash: starter.author.avatar,
-      posts: approved.map((m) => publication(m, historyRows)),
+      posts,
+      mentions,
     },
     historyRows,
     approved,

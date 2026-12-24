@@ -175,6 +175,80 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
   if (!isPublicThread(thread)) throw new Error("Invalid forum fixture");
   return { thread, actions, messages, post, unmark: () => published.reactions.cache.clear() };
 }
+test("snapshots resolve only published mentions and rebuild after edits", async () => {
+  const { thread, messages, post } = forumThread();
+  let lookups = 0;
+  const channel = (visible: boolean, guildId: string = DISCORD_GUILD_ID, isThread = false) => ({
+    name: "general",
+    guildId,
+    isThread: () => isThread,
+    permissionsFor: () => ({ has: () => visible }),
+  });
+  Object.assign(thread.guild.members, { cache: new Map([["1", { displayName: "Nick" }]]) });
+  Object.assign(thread.guild, {
+    id: DISCORD_GUILD_ID,
+
+    roles: {
+      everyone: {},
+      cache: new Map([
+        ["4", { name: "Gold", color: 255, hexColor: "#0000ff" }],
+        ["5", { name: "Plain", color: 0, hexColor: "#000000" }],
+      ]),
+    },
+    channels: {
+      cache: new Map([
+        ["6", channel(true)],
+        ["7", channel(false)],
+        ["8", channel(true, "other")],
+        ["9", channel(true, DISCORD_GUILD_ID, true)],
+        [
+          "10",
+          {
+            ...channel(true),
+            permissionsFor: () => {
+              throw new Error("unavailable");
+            },
+          },
+        ],
+      ]),
+    },
+  });
+  const users = {
+    get: (id: string) => {
+      lookups++;
+      if (id === "99") return;
+      return { username: "Account", globalName: id === "3" ? undefined : "Global" };
+    },
+  };
+  const update = Object.assign(post("published", "maker", "maker"), {
+    content: "<@1> <@!2> <@3> <#10> <#6> <#7> <#8> <#9> <@&4> <@&5> <@&99> <#99> <@99>",
+    mentions: { users },
+    client: { users: { cache: new Map() } },
+  });
+  const second = Object.assign(post("tooEarly", "maker", "maker"), {
+    content: "<@!1> <@2> <#6> <@&4>",
+    mentions: { users },
+  });
+  messages.set(update.id, update);
+  messages.set(second.id, second);
+  const read = async () => {
+    const result = await collectThread(thread, bridge.optedOut);
+    if (!result || !("mentions" in result.snapshot)) throw new Error("Missing snapshot");
+    return result.snapshot;
+  };
+  const snapshot = await read();
+  expect(snapshot.posts.find((entry) => entry.message === update.id)?.content).toBe(update.content);
+  expect(snapshot.mentions).toEqual({
+    users: { "1": "Nick", "2": "Global", "3": "Account" },
+    channels: { "6": "general" },
+    roles: { "4": { name: "Gold", color: "#0000ff" }, "5": { name: "Plain" } },
+  });
+  expect(lookups).toBe(3);
+  update.content = "edited";
+  second.content = "no mentions";
+  expect((await read()).mentions).toEqual({ users: {}, channels: {}, roles: {} });
+});
+
 test("a forwarded update publishes the snapshot text and files", async () => {
   const { thread, messages, post } = forumThread();
   const forwarded = post("forwarded", "maker", "maker");
