@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { sliceText } from "@repo/shared/text";
 import type {
   RenderAuthorization,
@@ -10,6 +12,8 @@ import type {
   APIButtonComponent,
   APIButtonComponentWithCustomId,
   APIComponentInMessageActionRow,
+  APIContainerComponent,
+  RESTPostAPIChannelMessageJSONBody,
 } from "discord.js";
 import { ButtonStyle, ComponentType } from "discord.js";
 import { z } from "zod";
@@ -42,7 +46,7 @@ interface HitlView {
    * overwritten one.
    */
   readonly key?: string;
-  readonly components: APIActionRowComponent<APIComponentInMessageActionRow>[];
+  readonly components: NonNullable<RESTPostAPIChannelMessageJSONBody["components"]>;
   /**
    * Users the notice mentions and who should actually be notified.
    *
@@ -145,39 +149,67 @@ function inputRows(
   return rows;
 }
 
-/**
- * Ask the person, then say what for.
- *
- * The request used to open with a bold banner and put the actual question
- * underneath, so the first line was the label rather than the ask. The mention
- * leads now — it is a direct address, and it is the line that pings — and the
- * question follows as a quote so it reads as the thing being asked rather than
- * more assistant prose. What is being approved is detail, and sits last.
- */
-function publicInputNotice(request: RenderInputRequest): string {
-  const approving = request.kind === "tool-approval";
-  const promptLength = approving ? 300 : 800;
-  const verb = approving ? "needs your approval" : "needs your input";
-  const lead =
-    request.approvalMode === "second-party"
-      ? `A different ${request.approverMinRole ?? "organizer"} ${verb.replace("your ", "")}`
-      : `<@${request.recipientUserId}> — ${verb}`;
+export function approvalKey(id: string): string {
+  return "approval:" + createHash("sha256").update(id).digest("base64url");
+}
 
-  const sections = [
-    lead,
-    sliceText(request.prompt, promptLength)
-      .split("\n")
-      .map((line) => `> ${line}`)
-      .join("\n"),
-  ];
-  if (request.toolName !== undefined) {
-    const tool = sliceText(request.toolName.replaceAll("`", ""), 100);
-    sections.push(`-# about to run \`${tool}\``);
+function approvalCard(intent: RenderIntent, request: RenderInputRequest): APIContainerComponent {
+  const options = request.options ?? [];
+  const buttons: APIButtonComponentWithCustomId[] = [];
+  for (const id of ["deny", "approve"]) {
+    const index = options.findIndex((entry) => entry.id === id);
+    if (index === -1) throw new Error("Approval is missing its decision options");
+    buttons.push({
+      type: ComponentType.Button,
+      custom_id: inputCustomId(intent.dispatchId, intent.revision, 0, `o${index}`),
+      style: id === "deny" ? ButtonStyle.Secondary : ButtonStyle.Success,
+      label: id === "deny" ? "Cancel" : "Approve",
+    });
   }
-  if (request.inputPreview !== undefined) {
-    sections.push(`\`\`\`json\n${sliceText(request.inputPreview, 350)}\n\`\`\``);
-  }
-  return sections.join("\n");
+  const lines = request.prompt.split("\n").filter(Boolean);
+  if (request.approvalMode === "second-party")
+    lines.push(`-# Requires a different ${request.approverMinRole ?? "organizer"}.`);
+  return {
+    type: ComponentType.Container,
+    components: [
+      ...lines.map((content) => ({ type: ComponentType.TextDisplay as const, content })),
+      { type: ComponentType.ActionRow, components: buttons },
+    ],
+  };
+}
+
+export function approvalReceipt(receipt?: {
+  readonly prompt: string;
+  readonly approved: boolean;
+  readonly userId: string;
+}): APIContainerComponent {
+  if (receipt === undefined)
+    return {
+      type: ComponentType.Container,
+      components: [{ type: ComponentType.TextDisplay, content: "Approval closed" }],
+    };
+  const action = (receipt.prompt.split("\n")[0] ?? "")
+    .replace(/^Allow Wack Hacker to /u, "")
+    .replace(/\?$/u, "")
+    .replace(/^[a-z]/u, (first) => first.toUpperCase());
+  return {
+    type: ComponentType.Container,
+    accent_color: receipt.approved ? 0x248046 : 0xda373c,
+    components: [
+      {
+        type: ComponentType.TextDisplay,
+        content: `${action} · ${receipt.approved ? "Approved" : "Cancelled"} by <@${receipt.userId}>`,
+      },
+    ],
+  };
+}
+
+function publicInputNotice(request: RenderInputRequest): string {
+  const question = sliceText(request.prompt, 800)
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+  return `<@${request.recipientUserId}> — needs your input\n${question}`;
 }
 
 function authorizationName(authorization: RenderAuthorization): string {
@@ -191,10 +223,8 @@ export function renderHitl(intent: RenderIntent): HitlView {
   const rows: APIActionRowComponent<APIComponentInMessageActionRow>[] = [];
   const mentionUserIds: string[] = [];
 
-  if (request !== undefined) {
-    // Second-party approval names a role, not a person, so there is nobody to
-    // ping — `publicInputNotice` renders no mention in that case either.
-    if (request.approvalMode !== "second-party") mentionUserIds.push(request.recipientUserId);
+  if (request !== undefined && request.kind !== "tool-approval") {
+    mentionUserIds.push(request.recipientUserId);
     notices.push(publicInputNotice(request));
     rows.push(...inputRows(intent, request, 0));
   }
@@ -223,6 +253,18 @@ export function renderHitl(intent: RenderIntent): HitlView {
     } else {
       rows.push({ type: ComponentType.ActionRow, components: [button] });
     }
+  }
+
+  if (request?.kind === "tool-approval") {
+    return {
+      key: approvalKey(request.requestId),
+      components: [
+        approvalCard(intent, request),
+        ...notices.map((content) => ({ type: ComponentType.TextDisplay as const, content })),
+        ...rows,
+      ],
+      mentionUserIds: [],
+    };
   }
 
   // Authorizations have no request id of their own, so they are keyed by what

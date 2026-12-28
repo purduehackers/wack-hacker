@@ -252,25 +252,18 @@ approver; `decidedBy` preserves who approved it. The current Discord approval
 projection limitation below prevents some authored approval paths from reaching
 that execution stage.
 
-### Known Discord approval projection limitation
+### Discord approval scope
 
-`applyInputRequests()` currently requires an `ApprovalPolicyStore` record for
-every Eve `tool-approval`. The only writer, `putSecondParty()`, writes records
-only for second-party domain approvals. Consequently self-confirmed root schedule
-mutations, ordinary destructive provider tools, and code mutations have no
-record and fail render projection with `tool approval policy is unavailable`.
+Gated tools ask the proposing model for an action and optional context alongside
+their arguments. The runtime strips those fields before provider validation and
+execution. Self approvals use the authenticated requester. Second-party policy
+records are scoped to the authenticated delivery and Eve call ID so a specialist
+and its parent channel can find the same record. Execution also checks the
+requester, the distinct approver and both parties' current roles.
 
-There is also a child-session identity mismatch for second-party domain calls:
-the record is keyed by the child tool context's session ID, while the custom
-channel receives the proxied input request under the root session and passes that
-root ID to `applyInputRequests()`. The proxied authored event does not expose the
-child session ID. In current Discord sessions this can make the existing record
-unfindable. Question-style input does not take this branch.
-
-This is a current correctness limitation, not an authorization fallback: the
-adapter fails closed and leaves controls unchanged. A real root-to-subagent
-approval integration test and a revised identity/record contract are needed
-before these paths can be described as working end to end.
+Role changes can take an explicit list of up to 500 member IDs for one role and
+operation. The prompt uses the deduplicated count. New selections require new
+proposals. Independent actions remain separate decisions.
 
 ## Domain runtime
 

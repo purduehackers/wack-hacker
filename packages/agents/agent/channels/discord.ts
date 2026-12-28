@@ -57,9 +57,8 @@ import {
 } from "../lib/discord/execution-bridge.ts";
 import { applyInputRequests } from "../lib/discord/input-requests.ts";
 import { discordMessageContent } from "../lib/discord/message-input.ts";
-import { createRenderPublisher, renderFooter } from "../lib/discord/render-intent.ts";
+import { createRenderPublisher } from "../lib/discord/render-intent.ts";
 import {
-  appendStreamingMessage,
   beginDiscordTurn,
   completeStreamingMessage,
   initialDiscordState,
@@ -68,8 +67,8 @@ import {
 } from "../lib/discord/state.ts";
 import type { DiscordChannelState } from "../lib/discord/state.ts";
 import { ApprovalPolicyStore } from "../lib/policy/approval-record.ts";
-import { discordSnowflake, storedInt } from "../lib/schema.ts";
-import { currentTraceparent, traceHeaders, turnTokenKey } from "../lib/telemetry.ts";
+import { discordSnowflake } from "../lib/schema.ts";
+import { currentTraceparent, traceHeaders } from "../lib/telemetry.ts";
 
 const redis = getRedis({
   url: env.REDIS_URL,
@@ -193,7 +192,6 @@ interface DiscordChannelContext {
 }
 
 const RENDER_PUBLISH_INTERVAL_MS = 1_500;
-const LIVE_TEXT_CHARS = 4_000;
 const FINAL_TEXT_CHARS = 12_000;
 
 function currentUserId(ctx: Pick<SessionContext, "session">): string | undefined {
@@ -244,7 +242,6 @@ async function publishDesiredRender(
     readonly sessionId: string;
     readonly eveTurnId: string;
     readonly phase: RenderIntent["phase"];
-    readonly footer?: string;
     readonly force?: boolean;
   },
 ): Promise<boolean> {
@@ -262,19 +259,10 @@ async function publishDesiredRender(
     return false;
   }
 
-  const liveText =
-    input.phase === "streaming" ? sliceText(state.text, LIVE_TEXT_CHARS) : state.text;
+  // Rendering pulses also renew the delivery lease. Keep that heartbeat,
+  // but leave drafts and activity metadata out of the public message.
   const inputRequests = state.renderInputRequests.slice(0, 1);
   const authorizations = state.renderAuthorizations.slice(0, 5);
-  const preview = JSON.stringify([
-    state.activity,
-    sliceText(liveText, 1_900),
-    inputRequests,
-    authorizations,
-  ]);
-  if (input.phase === "streaming" && !input.force && preview === state.lastRenderPreview)
-    return true;
-
   const now = Date.now();
   if (!input.force && now - state.lastRenderPublishedAt < RENDER_PUBLISH_INTERVAL_MS) {
     return true;
@@ -290,9 +278,8 @@ async function publishDesiredRender(
     eveTurnId: input.eveTurnId,
     revision,
     phase: input.phase,
-    text: liveText,
-    activity: state.activity,
-    ...(input.footer === undefined ? {} : { footer: input.footer }),
+    text: "",
+    activity: "",
     ...(traceparent === undefined ? {} : { traceparent }),
     authoredAt: new Date().toISOString(),
     ...(inputRequests.length === 0 ? {} : { inputRequests }),
@@ -305,7 +292,6 @@ async function publishDesiredRender(
     if (publication.accepted) {
       state.renderRevision = attempt.revision;
       state.lastRenderPublishedAt = now;
-      if (input.phase === "streaming") state.lastRenderPreview = preview;
       return true;
     }
     // Redis already holds this revision or a later one, so this counter is
@@ -507,6 +493,7 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
               channelId: payload.authChannelId,
               ...(payload.authThreadId === undefined ? {} : { threadId: payload.authThreadId }),
               inputRequestId: payload.requestId,
+              approvalDispatchId: payload.dispatchId,
               ...(payload.approvalRequester === undefined
                 ? {}
                 : { approvalRequester: payload.approvalRequester }),
@@ -629,14 +616,13 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
 
   events: {
     "turn.started"(data, channel, ctx) {
-      beginDiscordTurn(channel.state, ctx.session.auth.current?.attributes ?? {}, Date.now());
+      beginDiscordTurn(channel.state, ctx.session.auth.current?.attributes ?? {});
       channel.state.activeEveTurnId = data.turnId;
     },
 
     async "message.appended"(data, channel, ctx) {
       const state = channel.state;
-      if (state.alexandria) return;
-      appendStreamingMessage(state, data);
+      if (isWaitingForHuman(state)) return;
       await publishDesiredRender(state, {
         sessionId: ctx.session.id,
         eveTurnId: data.turnId,
@@ -653,7 +639,7 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
         state: channel.state,
         requests: data.requests,
         userId: currentUserId(ctx),
-        sessionId: ctx.session.id,
+        policyScope: channel.state.activeDispatchId ?? ctx.session.id,
         approvalPolicies: approvalPolicyStore,
       });
     },
@@ -739,39 +725,15 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
 
     async "actions.requested"(data, channel, ctx) {
       const state = channel.state;
-      state.toolCalls += data.actions.length;
       if (
         !state.alexandria &&
         data.actions.some((a) => a.kind === "tool-call" && a.toolName === "alexandria")
       ) {
         state.alexandria = "requested";
         state.text = "";
-        state.completedText = "";
-        state.streamingText = "";
       }
 
-      // Each action kind names itself differently and reads differently to a
-      // person watching — a tool call is the agent working, a subagent call is
-      // it handing off. The switch is written against eve's union rather than a
-      // structural guess, so a kind added upstream fails to compile here instead
-      // of silently blanking the status line.
-      const phrases = data.actions.map((action) => {
-        switch (action.kind) {
-          case "tool-call":
-            return `calling ${action.toolName}`;
-          case "subagent-call":
-            return `delegating to ${action.subagentName}`;
-          case "remote-agent-call":
-            return `asking ${action.remoteAgentName}`;
-          case "load-skill": {
-            const name = z.string().safeParse(action.input["name"]).data;
-            return name === undefined ? "loading a skill" : `loading ${name}`;
-          }
-        }
-      });
-
-      if (phrases.length > 0) {
-        state.activity = `${phrases.join(", ")}…`;
+      if (data.actions.length > 0) {
         await publishDesiredRender(state, {
           sessionId: ctx.session.id,
           eveTurnId: data.turnId,
@@ -792,8 +754,6 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
       ) {
         channel.state.alexandria = "read";
       }
-      // Work finished; drop the status line rather than leaving a stale one.
-      channel.state.activity = "";
       await publishDesiredRender(channel.state, {
         sessionId: ctx.session.id,
         eveTurnId: data.turnId,
@@ -804,7 +764,6 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
     async "turn.completed"(data, channel, ctx) {
       const state = channel.state;
       if (isWaitingForHuman(state)) {
-        state.activity = "waiting for input…";
         await publishDesiredRender(state, {
           sessionId: ctx.session.id,
           eveTurnId: data.turnId,
@@ -814,21 +773,10 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
         return;
       }
 
-      state.activity = "";
       state.finalRenderPhase = "completed";
       if (state.alexandria === "requested") {
         state.text = "I couldn't complete the Alexandria lookup. No archive result was returned.";
       }
-      const tokens = await readTurnTokens(ctx.session.id, data.turnId);
-      state.finalRenderFooter = renderFooter({
-        referenceId: ctx.session.id.slice(-8),
-        ...(state.turnStartedAt === undefined
-          ? {}
-          : { durationMs: Date.now() - state.turnStartedAt }),
-        ...(tokens === undefined ? {} : { tokens }),
-        alexandria: state.alexandria === "read",
-        toolCalls: state.toolCalls,
-      });
     },
 
     async "turn.cancelled"(data, channel, ctx) {
@@ -843,21 +791,14 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
       // The earlier note here said the replacement turn would paint over this.
       // It cannot. The replacement turn is the thing being blocked.
       const state = channel.state;
-      state.activity = "";
       state.finalRenderPhase ??= "completed";
-      state.finalRenderFooter ??= renderFooter({
-        referenceId: ctx.session.id.slice(-8),
-        ...(state.turnStartedAt === undefined
-          ? {}
-          : { durationMs: Date.now() - state.turnStartedAt }),
-        toolCalls: state.toolCalls,
-      });
+      state.text = "";
       await settleAndNotifyParked(state, ctx.session.id, data.turnId);
     },
 
     async "turn.failed"(data, channel) {
       const state = channel.state;
-      state.activity = "";
+      state.text = "";
       state.finalRenderPhase = "failed";
       state.finalRenderFooter = publicFailureFooter("something went wrong", data.turnId);
     },
@@ -866,7 +807,6 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
       const state = channel.state;
       const eveTurnId = state.activeEveTurnId;
       if (eveTurnId === undefined) return;
-      state.activity = "";
       state.finalRenderPhase ??= "completed";
       await settleAndNotifyParked(state, ctx.session.id, eveTurnId);
     },
@@ -876,9 +816,9 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
       // waiting boundary. Final desired paint and queue release share one CAS.
       const state = channel.state;
       const eveTurnId = state.activeEveTurnId ?? `session:${data.sessionId}`;
-      state.activity = "";
       state.pendingInputRequestIds = [];
       state.pendingAuthorizationNames = [];
+      state.text = "";
       state.finalRenderPhase = "failed";
       state.finalRenderFooter = publicFailureFooter("session ended unexpectedly", data.sessionId);
       await settleAndNotifyParked(state, data.sessionId, eveTurnId);
@@ -896,17 +836,6 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
     },
   },
 });
-
-const turnTokensSchema = storedInt.pipe(z.int().positive());
-
-async function readTurnTokens(sessionId: string, turnId: string): Promise<number | undefined> {
-  const key = turnTokenKey(sessionId, turnId);
-  try {
-    return turnTokensSchema.safeParse(await redis.get(key)).data;
-  } catch {
-    return undefined;
-  }
-}
 
 function publicFailureFooter(prefix: string, fallbackReference: string): string {
   const span = Sentry.getActiveSpan();
@@ -950,7 +879,7 @@ async function settleAndNotifyParked(
     revision,
     phase,
     text: sliceText(state.text, FINAL_TEXT_CHARS),
-    activity: state.activity,
+    activity: "",
     ...(state.finalRenderFooter === undefined ? {} : { footer: state.finalRenderFooter }),
     ...(traceparent === undefined ? {} : { traceparent }),
     authoredAt: new Date().toISOString(),

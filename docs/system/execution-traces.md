@@ -136,16 +136,9 @@ Discord InteractionCreate
          └─ store.hitl.complete()
 ```
 
-Question inputs can follow this path today. If forwarding exhausts its retries
-after the claim, later clicks remain rejected and reset is the practical
-recovery. The component identifier chooses a record; it never supplies
-authority. Tool approvals are intended to require the
-requester for self mode, or a different current approver plus a still-authorized
-requester for second-party mode. The current projection requires a policy record
-for every tool approval even though only second-party domain approval writes
-one, and proxied child requests use a root/child session key mismatch. Those
-tool-approval paths fail closed before controls are published; see
-[Eve, policy, and integrations](eve-policy-and-integrations.md#known-discord-approval-projection-limitation).
+The component identifies a request. The authenticated requester handles
+self approvals. A different, currently authorized person handles second-party
+approvals. See [Discord approval scope](eve-policy-and-integrations.md#discord-approval-scope).
 
 ## 6. Private provider authorization
 

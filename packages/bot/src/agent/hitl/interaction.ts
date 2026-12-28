@@ -25,7 +25,7 @@ import type { GuildMember, Interaction } from "discord.js";
 
 import { activeTraceparent } from "../../framework/observability.ts";
 import type { ConversationFlow } from "../../utils/conversation/index.ts";
-import { modalCustomId, parseLocator } from "./components.ts";
+import { approvalReceipt, modalCustomId, parseLocator } from "./components.ts";
 import type { HitlLocator } from "./components.ts";
 
 const ANSWER_FIELD_ID = "answer";
@@ -349,6 +349,15 @@ async function handleInput(
       requestId: request.requestId,
       recipientUserId: request.recipientUserId,
       interactionId: interaction.id,
+      ...(request.kind === "tool-approval"
+        ? {
+            receipt: {
+              prompt: request.prompt,
+              approved: optionId === "approve",
+              userId: interaction.user.id,
+            },
+          }
+        : {}),
     },
     payload: {
       continuationKey: loaded.continuationKey,
@@ -414,6 +423,20 @@ async function settleRequestMessage(
       : undefined;
   if (source === undefined) {
     await ephemeral(interaction, "Your answer was sent.");
+    return;
+  }
+  if (request.kind === "tool-approval" && source.flags.has(MessageFlags.IsComponentsV2)) {
+    await source.edit({
+      components: [
+        approvalReceipt({
+          prompt: request.prompt,
+          approved: optionId === "approve",
+          userId: interaction.user.id,
+        }),
+      ],
+      allowedMentions: { parse: [] },
+    });
+    await interaction.deleteReply();
     return;
   }
   const chosen = (request.options ?? []).find((option) => option.id === optionId);

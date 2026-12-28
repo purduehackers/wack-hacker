@@ -2,6 +2,7 @@ import { UserRole, type UserRole as UserRoleValue } from "@repo/shared/discord";
 import { Transient } from "@repo/shared/errors";
 import type { RedisClient } from "@repo/shared/redis";
 import { Result } from "@repo/shared/result";
+import type { SessionAuthContext } from "eve/context";
 import { z } from "zod";
 
 import { storedJson } from "../schema.ts";
@@ -32,8 +33,21 @@ const secondPartyApprovalSchema = storedJson(
   }),
 );
 
-function approvalPolicyKey(sessionId: string, callId: string): string {
-  return `policy:approval:${sessionId}:${callId}`;
+// Eve proxies a specialist's call to the parent channel under a different
+// session ID. The authenticated dispatch stays the same across both sessions
+// and the subsequent interaction, including when the actor changes.
+export function approvalScope(
+  sessionId: string,
+  attributes: SessionAuthContext["attributes"] | undefined,
+): string {
+  return (
+    z.uuid().safeParse(attributes?.discordDispatchId ?? attributes?.approvalDispatchId).data ??
+    sessionId
+  );
+}
+
+function approvalPolicyKey(scope: string, callId: string): string {
+  return `policy:approval:${scope}:${callId}`;
 }
 
 export class ApprovalPolicyStore {
@@ -44,13 +58,13 @@ export class ApprovalPolicyStore {
   }
 
   async putSecondParty(
-    sessionId: string,
+    scope: string,
     callId: string,
     record: SecondPartyApprovalRecord,
   ): Promise<Result<void, Transient>> {
     return Result.tryPromise({
       try: async () => {
-        await this.redis.set(approvalPolicyKey(sessionId, callId), record, {
+        await this.redis.set(approvalPolicyKey(scope, callId), record, {
           ex: APPROVAL_TTL_SECONDS,
         });
       },
@@ -60,12 +74,12 @@ export class ApprovalPolicyStore {
   }
 
   async read(
-    sessionId: string,
+    scope: string,
     callId: string,
   ): Promise<Result<SecondPartyApprovalRecord | undefined, Transient>> {
     return Result.tryPromise({
       try: async () => {
-        const value: unknown = await this.redis.get(approvalPolicyKey(sessionId, callId));
+        const value: unknown = await this.redis.get(approvalPolicyKey(scope, callId));
         if (value === null || value === undefined) return undefined;
         const parsed = secondPartyApprovalSchema.safeParse(value);
         if (!parsed.success) {

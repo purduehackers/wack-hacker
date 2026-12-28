@@ -90,10 +90,12 @@ export function renderTargetFor(delivery: DeliveryPayload): RenderTarget {
     authChannelId: delivery.channel.id,
     ...(delivery.thread === undefined ? {} : { authThreadId: delivery.thread.id }),
     requesterUserId: delivery.principal.userId,
-    // Without an anchor there is nothing to edit, so the first paint replies to
-    // the message that started the turn.
-    ...(delivery.anchorMessageId === undefined
-      ? { replyToMessageId: delivery.messageId }
-      : { anchorMessageId: delivery.anchorMessageId }),
+    // The first mention lives in the parent channel. Discord cannot reply
+    // across that boundary. In an existing thread, reply to the follow-up.
+    ...(delivery.anchorMessageId !== undefined
+      ? { anchorMessageId: delivery.anchorMessageId }
+      : delivery.kind === "mention" && delivery.thread !== undefined
+        ? {}
+        : { replyToMessageId: delivery.messageId }),
   };
 }

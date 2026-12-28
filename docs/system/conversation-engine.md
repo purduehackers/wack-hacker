@@ -185,22 +185,14 @@ behavioral evaluation.
 
 ## Desired rendering
 
-Eve channel state tracks current text, activity, pending input/authorization
-projections, dispatch identity, render revision, final phase/footer, token/tool
-counts, and whether terminal state settled. Channel lifecycle events mutate that
-state:
+Discord shows typing while a turn makes progress. The Eve channel keeps
+publishing heartbeats to renew the delivery lease. It only sends public prose
+after the final model step. Requests for input and authorization get a separate
+message when the agent pauses. Completed replies omit token counts, elapsed
+time, references and tool status. Errors still include recovery instructions.
 
-- `turn.started` adopts current delivery targeting;
-- `message.appended` coalesces streaming text and periodically publishes;
-- `message.completed` closes the streaming message;
-- `actions.requested` / `action.result` maintain activity text;
-- `input.requested` creates a safe HITL projection;
-- `authorization.required/completed` manage private challenge state;
-- `turn.completed/failed` prepare terminal footer and phase;
-- `session.waiting/completed/failed` publish the terminal boundary.
-
-Streaming publication is throttled to roughly 1.5 seconds. Live text is capped
-at 4,000 characters; final text at 12,000. `RenderWriter.publish()` accepts
+Streaming publication is throttled to roughly 1.5 seconds. Final text is
+capped at 12,000 characters. `RenderWriter.publish()` accepts
 a higher revision or an identical replay. Reusing the same revision with
 different content fails with:
 
@@ -273,11 +265,9 @@ The seven-day dispatch/revision claim then rejects later clicks as already
 claimed; an agent-side `forwarding` receipt is likewise not reclaimed normally.
 Reset is the practical remediation for this stranded state.
 
-That stack works for question inputs. Tool approval projection currently fails
-closed earlier: it demands a policy record even for self approval, whose callback
-does not write one, and proxied child approval is looked up with the root session
-ID rather than the child session ID used by the writer. No fallback control is
-published. See the [policy limitation](eve-policy-and-integrations.md#known-discord-approval-projection-limitation).
+Approval cards use Discord Components V2. A click replaces the controls on
+the same message with the accepted decision and actual actor. The subsequent
+reply reports execution results. See [approval scope](eve-policy-and-integrations.md#discord-approval-scope).
 
 In the intended post-projection path, the persisted second-party policy, not the
 button, binds requester, tool, risk, minimum approver role, session and call ID.

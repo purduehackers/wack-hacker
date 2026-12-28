@@ -4,9 +4,7 @@ import { DISCORD_IDS } from "@repo/shared/discord";
 import { z } from "zod";
 
 import { authFor } from "../../agent/lib/discord/auth.ts";
-import { renderFooter } from "../../agent/lib/discord/render-intent.ts";
 import {
-  appendStreamingMessage,
   beginDiscordTurn,
   completeStreamingMessage,
   initialDiscordState,
@@ -79,26 +77,22 @@ test("only the requesting organizer can use Alexandria in both channels and thre
 test("an explicit request cannot stream a claim on the strength of a skill load", () => {
   const state = initialDiscordState();
   const current = auth([organizer], thread, "use Alexandria to find the acrylic messages");
-  beginDiscordTurn(state, current.attributes, 1);
+  beginDiscordTurn(state, current.attributes);
   expect(state.alexandria).toBe("requested");
   expect(isCoreToolVisible("web_search", current)).toBe(false);
-  appendStreamingMessage(state, { messageSoFar: "I checked Alexandria" });
   completeStreamingMessage(state, { message: "I checked Alexandria" });
   expect(state.text).toBe("");
   state.alexandria = "read";
-  appendStreamingMessage(state, { messageSoFar: "I'll open the sources" });
   completeStreamingMessage(state, { message: "I'll open the sources", finishReason: "tool-calls" });
   expect(state.text).toBe("");
   completeStreamingMessage(state, { message: "The original says...", finishReason: "stop" });
   expect(state.text).toBe("The original says...");
-  expect(renderFooter({ alexandria: true, tokens: 2_725_441 })).toBe(
-    "Alexandria · 2,725,441 tokens",
-  );
-  beginDiscordTurn(state, auth([], parent, "Hello").attributes, 2);
+  beginDiscordTurn(state, auth([], parent, "Hello").attributes);
   expect(state.alexandria).toBeUndefined();
-  appendStreamingMessage(state, { messageSoFar: "Hello!" });
+  completeStreamingMessage(state, { message: "Checking now...", finishReason: "tool-calls" });
+  expect(state.text).toBe("");
+  completeStreamingMessage(state, { message: "Hello!", finishReason: "stop" });
   expect(state.text).toBe("Hello!");
-  expect(renderFooter({})).not.toContain("Alexandria");
 });
 
 test("the archive accepts one lookup at a time", () => {

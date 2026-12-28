@@ -258,11 +258,8 @@ The project policy runtime governs project-authored catalogs, not Eve's whole
 default harness. Root and ordinary non-code agents currently retain default
 sandbox shell/file tools and web tools with default allow-all sandbox egress.
 Those defaults bypass the project role/budget/confirmation/action-audit spine and
-use Eve's own policies. Also, the custom Discord input projector requires a policy record for every tool
-approval even though only second-party domain approval writes one, and proxied
-child approvals look up the root rather than child session ID. Self and child
-second-party controls therefore currently fail closed before execution. See the
-[detailed policy limitations](system/eve-policy-and-integrations.md#known-discord-approval-projection-limitation).
+use Eve's own policies. See [Discord approval scope](system/eve-policy-and-integrations.md#discord-approval-scope)
+for the confirmation flow of project tools.
 
 Eve tool catalogs still call `defineTool` directly inside their `defineDynamic`
 resolver and provide an inline `execute` closure. This source shape is required

@@ -182,11 +182,11 @@ Create, edit, delete roles, and assign/remove roles from members.
 
 | Tool          | Risk        | Role      | What it does                                                                                         |
 | ------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------------- |
-| `assign_role` | destructive | organizer | Assign a role to a server member.                                                                    |
+| `assign_role` | destructive | organizer | Assign one role to one or more members.                                                              |
 | `create_role` | write       | organizer | Create a new role in the server.                                                                     |
 | `delete_role` | destructive | organizer | Delete a role from the server.                                                                       |
 | `edit_role`   | destructive | organizer | Edit an existing role's settings including name, color, hoist, mentionable, icon, and unicode emoji. |
-| `remove_role` | destructive | organizer | Remove a role from a server member.                                                                  |
+| `remove_role` | destructive | organizer | Remove one role from one or more members.                                                            |
 
 ## `threads`
 
