@@ -1,15 +1,4 @@
-/**
- * Every tool and skill this domain declares.
- *
- * One registry rather than a tool map here and a skill catalog there: the two
- * are the same fact seen twice, and splitting them is what let the grouped
- * modules accumulate tools no single skill described. `tool_defs/` mirrors the
- * skill list exactly, and `check:capabilities` fails if it stops doing so.
- *
- * Skill prose lives in `lib/skill_defs/<name>.md` and is imported as text, so the
- * markdown is a real document while policy stays here next to the tools.
- */
-
+/** The capability check compares the registered tools with each skill's tool list. */
 import type { DomainToolSpec } from "../../../lib/policy/domain-tools.ts";
 import type { IntegrationSkillDefinition } from "../../../lib/policy/skill-catalog.ts";
 import crmWritesDoc from "./skill_defs/crm-writes.md" with { type: "text" };

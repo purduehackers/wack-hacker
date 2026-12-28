@@ -1,5 +1,5 @@
 ---
-description: Inspect and mutate Vercel projects — lifecycle, env vars (value-stripped on list), project domains, members.
+description: Inspect and manage Vercel projects, environment variable metadata, domains and members.
 ---
 
 ## When to use
@@ -13,7 +13,7 @@ Use when the user asks about a Vercel project's configuration, env vars, attache
 ## Instructions
 
 <env-vars>
-- `list_project_env_vars` ALWAYS strips `value`. Never surface raw env var values unless the user explicitly asks, and even then use `get_project_env_var` which returns a single decrypted value.
+- Use `list_project_env_vars` or `get_project_env_var` for metadata. Never disclose environment variable values.
 - Env var writes (create/edit/remove) require a restart of the affected deployment to take effect.
 - Scope is `production`, `preview`, or `development`. Most variables use all three.
 </env-vars>

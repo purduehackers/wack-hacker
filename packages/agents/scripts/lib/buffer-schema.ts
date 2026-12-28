@@ -1,18 +1,39 @@
-import { isEnumType, isInputObjectType, isListType, isNonNullType } from "graphql";
-import type { GraphQLInputObjectType, GraphQLInputType, GraphQLSchema } from "graphql";
+import { InvalidInput } from "@repo/shared/errors";
+import { Result } from "better-result";
+import {
+  isEnumType,
+  isInputObjectType,
+  isListType,
+  isNonNullType,
+  isRequiredArgument,
+  isRequiredInputField,
+} from "graphql";
+import type {
+  GraphQLArgument,
+  GraphQLInputField,
+  GraphQLInputObjectType,
+  GraphQLInputType,
+  GraphQLSchema,
+} from "graphql";
 
-/** Deterministic input generator; the reviewed schema is the only provider contract. */
+const scalarCode = new Map([
+  ["Boolean", "z.boolean()"],
+  ["Int", "z.int().min(-2_147_483_648).max(2_147_483_647)"],
+  ["Float", "z.number()"],
+]);
+
+/** Preserve the full provider input contract and reject cycles that need a lazy schema. */
 export function renderBufferInputs(schema: GraphQLSchema) {
   const lines = [
-    "// Generated from the reviewed Buffer schema. Do not narrow provider inputs.",
+    "/** @fileoverview Run buffer:schema --refresh to regenerate the complete Buffer input contract. */",
     'import { z } from "zod";',
   ];
   const emitted = new Set<string>();
   const active = new Set<string>();
+  const cycles = new Set<string>();
   const objectCode = (type: GraphQLInputObjectType) => {
-    if (active.has(type.name))
-      throw new Error(`Recursive input ${type.name} requires a reviewed lazy schema`);
-    if (!emitted.has(type.name)) {
+    if (active.has(type.name)) cycles.add(type.name);
+    else if (!emitted.has(type.name)) {
       active.add(type.name);
       const members = Object.values(type.getFields()).map(
         (field) => `${JSON.stringify(field.name)}: ${fieldCode(field)}`,
@@ -29,20 +50,12 @@ export function renderBufferInputs(schema: GraphQLSchema) {
     if (isEnumType(type))
       return `z.enum(${JSON.stringify(type.getValues().map((value) => value.name))}).nullable()`;
     if (isInputObjectType(type)) return `${objectCode(type)}.nullable()`;
-    const scalars: Record<string, string> = {
-      Boolean: "z.boolean()",
-      Int: "z.int().min(-2147483648).max(2147483647)",
-      Float: "z.number()",
-    };
-    return `${scalars[type.name] ?? "z.string().max(100_000)"}.nullable()`;
+    return `${scalarCode.get(type.name) ?? "z.string().max(100_000)"}.nullable()`;
   };
-  const fieldCode = (field: {
-    type: GraphQLInputType;
-    description?: string | null | undefined;
-    defaultValue?: unknown;
-  }) => {
-    const optional = !isNonNullType(field.type) || field.defaultValue !== undefined;
-    return `${typeCode(field.type)}${optional ? ".optional()" : ""}${field.description ? `.describe(${JSON.stringify(field.description)})` : ""}`;
+  const fieldCode = (field: GraphQLArgument | GraphQLInputField) => {
+    const required =
+      "parentType" in field ? isRequiredInputField(field) : isRequiredArgument(field);
+    return `${typeCode(field.type)}${required ? "" : ".optional()"}${field.description ? `.describe(${JSON.stringify(field.description)})` : ""}`;
   };
   for (const root of [schema.getQueryType(), schema.getMutationType()]) {
     for (const field of Object.values(root?.getFields() ?? {})) {
@@ -52,9 +65,19 @@ export function renderBufferInputs(schema: GraphQLSchema) {
       );
     }
   }
-  return `${lines.join("\n")}\n`;
+  if (cycles.size > 0)
+    return Result.err(
+      new InvalidInput({
+        subject: "Buffer schema",
+        issues: [...cycles].map(
+          (name) => `Recursive input ${name} requires a reviewed lazy schema`,
+        ),
+      }),
+    );
+  return Result.ok(`${lines.join("\n")}\n`);
 }
 
+/** Derive a policy for each root operation so the offline check can detect registry drift. */
 export function bufferManifest(schema: GraphQLSchema) {
   return [schema.getQueryType(), schema.getMutationType()].flatMap((root, index) =>
     Object.values(root?.getFields() ?? {}).map((field) => ({

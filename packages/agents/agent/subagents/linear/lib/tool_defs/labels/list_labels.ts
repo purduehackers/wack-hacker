@@ -1,8 +1,8 @@
+import { wireNull } from "@repo/shared/json";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { linear } from "../../client.ts";
-import { NO_TEAM } from "../../constants.ts";
 
 export const list_labels = defineTool({
   description:
@@ -24,7 +24,7 @@ export const list_labels = defineTool({
           name: l.name,
           color: l.color,
           description: l.description,
-          team: team ? { id: team.id, name: team.name } : NO_TEAM,
+          team: team ? { id: team.id, name: team.name } : wireNull,
         };
       }),
     );

@@ -1,55 +1,35 @@
 #!/usr/bin/env bun
 
-/**
- * Does the render writer actually move a paint through Redis?
- *
- * The scripts are strings: a Lua typo, a wrong KEYS index, or a fence reading a
- * field the record does not carry all typecheck perfectly.
- *
- * Two properties matter more than the rest, and neither is visible to any other
- * gate. A paint landing behind the current intent must report `newer` rather than
- * settling — settling records an outcome, and the outcome releases the
- * conversation, so getting it wrong strands everything queued behind a
- * half-painted turn. And a lease lost mid-paint must refuse the completion, since
- * a second painter is by then writing the same messages.
- */
+/** @fileoverview Check render revisions and paint leases against the Redis Lua scripts. */
+
+import { isPanic, panic, Result } from "better-result";
 
 import { LeaseDuration } from "../src/conversations/lease.ts";
 import { DeliveryReader } from "../src/conversations/readers/delivery.ts";
 import { RenderReader } from "../src/conversations/readers/render.ts";
 import { DeliveryWriter } from "../src/conversations/writers/delivery.ts";
 import { RenderWriter } from "../src/conversations/writers/render.ts";
-import { redisEnv } from "../src/env/scripts.ts";
-import { closeRedis, getRedis } from "../src/redis/client.ts";
-import { Result } from "../src/result/index.ts";
 import type { ParkedPayload, RenderIntent } from "../src/wire.ts";
-import { createProbe, probeMessage, scrubProbe, throws } from "./probe.ts";
-
-const redis = getRedis(redisEnv());
-const deliveries = new DeliveryWriter(redis);
-const deliveryRecord = new DeliveryReader(redis);
-const writer = new RenderWriter(redis);
-const reader = new RenderReader(redis);
-const { check, report } = createProbe();
+import { createProbe, probeMessage } from "./probe.ts";
 
 const KEY = "99999999999999601";
 const MESSAGE_ID = "99999999999999600";
 const SESSION = "wrun_render_probe";
 const TURN = "wturn_render_probe";
 
+await using probe = createProbe(KEY);
+const { check, report, redis, minted, scrub } = probe;
+const deliveries = new DeliveryWriter(redis);
+const deliveryRecord = new DeliveryReader(redis);
+const writer = new RenderWriter(redis);
+const reader = new RenderReader(redis);
+
 const message = probeMessage(
   { continuationKey: KEY, messageId: MESSAGE_ID, userId: "99999999999999599" },
   "render probe",
 );
 
-const minted = new Set<string>();
-const scrub = (): Promise<void> => scrubProbe(redis, KEY, minted);
-
-/**
- * Scoped to this probe's dispatch rather than the whole set: `agent:render-ready`
- * is global, so asserting on its contents would fail on a busy environment and,
- * worse, pass on an empty one for the wrong reason.
- */
+/** The global ready set can include unrelated dispatches. */
 async function advertised(dispatchId: string): Promise<boolean> {
   return (await reader.pending()).includes(dispatchId);
 }
@@ -73,7 +53,7 @@ function intentFor(
   };
 }
 
-/** A frame that is waiting on a person, which is what the longer lease is for. */
+/** A question keeps the longer lease until the person answers. */
 function asking(dispatchId: string, revision: number): RenderIntent {
   return {
     ...intentFor(dispatchId, revision, "streaming", "waiting for input…"),
@@ -103,9 +83,8 @@ function parkedFor(dispatchId: string): ParkedPayload {
 async function liveDispatch(): Promise<string> {
   await deliveries.enqueue(message);
   const claimed = await deliveries.claim(KEY);
-  if (Result.isError(claimed) || claimed.value === undefined) {
-    throw new Error("claim returned nothing");
-  }
+  if (Result.isError(claimed)) panic(claimed.error.message, claimed.error);
+  if (claimed.value === undefined) panic("claim returned nothing");
   const { dispatchId } = claimed.value.payload;
   minted.add(dispatchId);
   await deliveries.markLive(KEY, dispatchId, MESSAGE_ID);
@@ -124,9 +103,7 @@ check("the intent is bounded", (await redis.pttl(`agent:render-intent:${dispatch
 
 const again = await writer.publish(intentFor(dispatchId, 1, "streaming"));
 check("republishing the same frame is accepted", again.accepted, true);
-// Still wakes: the previous nudge is a best-effort HTTP call that may have been
-// lost, and the frame is by definition still unpainted. Only a publish that finds
-// the dispatch already advertised suppresses it.
+// A lost HTTP notification must not leave the frame unpainted.
 check("and nudges again, because the last nudge may have been lost", again.shouldWake, true);
 const reused = await writer.publish(intentFor(dispatchId, 1, "streaming", "different"));
 check("a reused revision with new content is refused", reused.accepted, false);
@@ -135,9 +112,7 @@ const advanced = await writer.publish(intentFor(dispatchId, 2, "streaming", "sec
 check("a newer frame replaces it", advanced.accepted, true);
 const readIntent = await reader.intent(dispatchId);
 check("and reads back", Result.isOk(readIntent) && readIntent.value?.revision, 2);
-// Only meaningful once a *higher* revision is stored. Asserted before the bump,
-// this re-tested the identical-replay path and expected `accepted: true` — the
-// opposite of being dropped.
+// Revision 1 becomes stale only after Redis accepts revision 2.
 check(
   "a straggler behind the current frame is dropped",
   (await writer.publish(intentFor(dispatchId, 1, "streaming"))).accepted,
@@ -154,7 +129,7 @@ check("publishing pushes the turn lease out", (await redis.pttl(`agent:active:${
 // Painting: the bot's side.
 const token = await writer.claim(dispatchId);
 check("claim grants the paint lease", token !== undefined, true);
-if (token === undefined) process.exit(1);
+if (token === undefined) panic("could not claim the first paint");
 check("a second painter is refused", (await writer.claim(dispatchId)) === undefined, true);
 check("renew holds it", await writer.renew(dispatchId, token), true);
 check("a stranger cannot renew it", await writer.renew(dispatchId, "not-the-holder"), false);
@@ -191,7 +166,7 @@ check(
 check("so the dispatch stays advertised", await advertised(dispatchId), true);
 
 const second = await writer.claim(dispatchId);
-if (second === undefined) process.exit(1);
+if (second === undefined) panic("could not claim the newer paint");
 check(
   "catching up settles it",
   await writer.complete({
@@ -228,16 +203,17 @@ check("it parks the delivery", (await redis.exists(`agent:parked:${KEY}`)) === 1
 // fence against it again, so it is both unusable and uncollectable.
 check("with a bounded marker", (await redis.pttl(`agent:parked:${KEY}`)) > 0, true);
 check("and re-advertises the paint", await advertised(dispatchId), true);
+const [streaming] = await Promise.allSettled([
+  writer.settleAndPark(intentFor(dispatchId, 4, "streaming"), parkedFor(dispatchId)),
+]);
 check(
   "a streaming intent cannot settle",
-  await throws(() =>
-    writer.settleAndPark(intentFor(dispatchId, 4, "streaming"), parkedFor(dispatchId)),
-  ),
-  true,
+  streaming.status === "rejected" && isPanic(streaming.reason) && streaming.reason.message,
+  "cannot settle a streaming render intent",
 );
 
 const terminal = await writer.claim(dispatchId);
-if (terminal === undefined) process.exit(1);
+if (terminal === undefined) panic("could not claim the terminal paint");
 check(
   "the terminal paint settles",
   await writer.complete({
@@ -256,7 +232,7 @@ await scrub();
 const spare = await liveDispatch();
 await writer.publish(intentFor(spare, 1, "streaming"));
 const held = await writer.claim(spare);
-if (held === undefined) process.exit(1);
+if (held === undefined) panic("could not claim a paint to release");
 check("release gives the lease back", await writer.release(spare, held), true);
 check("releasing twice is refused", await writer.release(spare, held), false);
 check("so another painter can take it", (await writer.claim(spare)) !== undefined, true);
@@ -266,25 +242,40 @@ check("discard records the outcome", await reader.outcome(spare), "discarded");
 check("and withdraws the dispatch", await advertised(spare), false);
 check("the intent survives, bounded", (await redis.pttl(`agent:render-intent:${spare}`)) > 0, true);
 
-// The person lease, on its own dispatch so it cannot disturb the revisions above.
-// A turn showing buttons is suspended on a person and deliberately does not park,
-// so nothing refreshes its hold until they answer. On the ordinary turn lease the
-// sweep expired it after thirty minutes and printed "it went quiet for too long"
-// over a question that was still on screen.
+/** A fast Redis can process two publishes within one millisecond. Check each lease against its own call. */
+async function checkLease(label: string, intent: RenderIntent, durationMs: number): Promise<void> {
+  const start = Date.now();
+  const publication = await writer.publish(intent);
+  const end = Date.now();
+  const expiry = (await deliveryRecord.read(KEY))?.turn.expiresAtMs;
+  check(
+    label,
+    publication.accepted &&
+      expiry !== undefined &&
+      expiry >= start + durationMs &&
+      expiry <= end + durationMs,
+    true,
+  );
+}
+
+// Nothing refreshes the lease while the bot waits for a person to answer.
 await scrub();
 const asked = await liveDispatch();
-await writer.publish(intentFor(asked, 1, "streaming"));
-const beforeAsking = (await deliveryRecord.read(KEY))?.turn.expiresAtMs ?? 0;
-await writer.publish(asking(asked, 2));
-const whileAsking = (await deliveryRecord.read(KEY))?.turn.expiresAtMs ?? 0;
-check(
-  "a question holds the conversation on the person lease",
-  whileAsking - beforeAsking > LeaseDuration.Person - LeaseDuration.Turn,
-  true,
+await checkLease(
+  "a streaming frame uses the turn lease",
+  intentFor(asked, 1, "streaming"),
+  LeaseDuration.Turn,
 );
-await writer.publish(intentFor(asked, 3, "streaming", "answered"));
-const afterAsking = (await deliveryRecord.read(KEY))?.turn.expiresAtMs ?? 0;
-check("and gives it back once nothing is being asked", afterAsking < whileAsking, true);
+await checkLease(
+  "a question holds the conversation on the person lease",
+  asking(asked, 2),
+  LeaseDuration.Person,
+);
+await checkLease(
+  "an answer restores the turn lease",
+  intentFor(asked, 3, "streaming", "answered"),
+  LeaseDuration.Turn,
+);
 
 // The wedge this replaced: the publisher's revision counter only advances on a
 // publish that lands, so anything that knocked it back — a retried step, a
@@ -308,7 +299,4 @@ check(
   "resynced",
 );
 
-await scrub();
 report("the render writer moves a paint through every transition it owns");
-
-await closeRedis();

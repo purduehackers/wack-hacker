@@ -1,9 +1,10 @@
-import type { PutWebhookRequestBody, WebhookV2, WebhookV2Status } from "@figma/rest-api-spec";
+import type { PutWebhookRequestBody, WebhookV2Status } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
-import { summarizeWebhook, webhookEventSchema } from "../../constants.ts";
+import { webhookEventSchema } from "../../constants.ts";
+import { webhookDetails } from "../../responses.ts";
 
 const webhookStatusSchema = z.enum(["ACTIVE", "PAUSED"]) satisfies z.ZodType<WebhookV2Status>;
 
@@ -18,7 +19,7 @@ export const update_webhook = defineTool({
     description: z.string().optional().describe("New description"),
     status: webhookStatusSchema.optional().describe("Webhook status"),
   }),
-  execute: async ({ webhook_id, event_type, endpoint, passcode, description, status }) => {
+  execute: ({ webhook_id, event_type, endpoint, passcode, description, status }) => {
     const body: PutWebhookRequestBody = {
       event_type,
       endpoint,
@@ -26,7 +27,6 @@ export const update_webhook = defineTool({
     };
     if (description) body.description = description;
     if (status) body.status = status;
-    const result = await figma.put<WebhookV2>(`/v2/webhooks/${webhook_id}`, body);
-    return summarizeWebhook(result);
+    return figma.request("PUT", `/v2/webhooks/${webhook_id}`, webhookDetails, body);
   },
 });

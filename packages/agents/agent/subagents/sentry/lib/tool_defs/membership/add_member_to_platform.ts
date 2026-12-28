@@ -1,18 +1,9 @@
-import { addAMemberToAnOrganization, unwrapResult } from "@sentry/api";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
-
-/**
- * `role` is returned by Sentry but absent from the generated response type.
- * `.catch` keeps the "can never fail" property the previous `z.unknown()` had:
- * this projection is read through a throwing `.parse`, so a shape `z.json()`
- * rejects must degrade to "absent" rather than fail the invite.
- */
-const invitedMemberProjectionSchema = z.looseObject({
-  role: z.json().optional().catch(undefined),
-});
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const add_member_to_platform = defineTool({
   description:
@@ -28,32 +19,33 @@ export const add_member_to_platform = defineTool({
       .array(
         z.strictObject({
           team_slug: z.string(),
-          role: z.string().nullable().optional(),
+          role: z.enum(["admin", "contributor"]).nullish(),
         }),
       )
       .optional()
       .describe("Per-team role assignments for this member"),
   }),
   execute: async ({ email, role, team_roles }) => {
-    const result = await addAMemberToAnOrganization({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      body: {
-        email,
-        orgRole: role ?? "member",
-        teamRoles: (team_roles ?? []).map((t) => ({
-          teamSlug: t.team_slug,
-          // oxlint-disable-next-line unicorn/no-null -- Sentry uses null for no team role
-          role: t.role ?? null,
-        })),
-      },
-    });
-    const { data } = unwrapResult(result, "addMember");
-    const d = invitedMemberProjectionSchema.parse(data);
+    const result = await sentryCall(
+      "addMember",
+      sentry.addOrganizationMember({
+        path: { organization_id_or_slug: sentryOrg() },
+        body: {
+          email,
+          orgRole: role ?? "member",
+          teamRoles: (team_roles ?? []).map((t) => ({
+            teamSlug: t.team_slug,
+            role: t.role ?? wireNull,
+          })),
+        },
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const data = result.value;
     return JSON.stringify({
       id: data.id,
       email: data.email,
-      role: d.role,
+      role: data.orgRole,
       pending: data.pending,
     });
   },

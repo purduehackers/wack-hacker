@@ -1,18 +1,21 @@
 /**
- * Turning a stored render intent into Discord messages.
- *
- * One dispatch at a time, under a Redis claim: load the desired intent and its
- * immutable target, paint it, then record the applied revision. Every failure
- * path either leaves the claim for a retry or discards the dispatch, so a
- * dispatch never sits claimed forever.
+ * @fileoverview Render each dispatch under a Redis lease and record the revision Discord received.
  */
 
-import { messageOf, tagOf, Transient, UpstreamError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { InvariantViolated, messageOf, tagOf, Transient, UpstreamError } from "@repo/shared/errors";
+import type { KnownError } from "@repo/shared/errors";
 import type { ParkedPayload } from "@repo/shared/wire";
+import { Result } from "better-result";
 
 import { renderHitl } from "../../agent/hitl/components.ts";
+import { readTaskControl } from "../../agent/render/control-state.ts";
 import { createRenderer, toRendererProjection } from "../../agent/render/renderer.ts";
+import {
+  needsWorkCard,
+  publicFooter,
+  renderWorkCard,
+  workCardTitle,
+} from "../../agent/render/work-card.ts";
 import { continueTrace, traceOperation } from "../../framework/observability.ts";
 import { stopFollowing, subagentProgress } from "./subagent-follower.ts";
 import type { ConversationFlowDeps, RenderWork } from "./types.ts";
@@ -33,7 +36,7 @@ function emit(
   });
 }
 
-/** Something went wrong with this paint; the sweep will try it again. */
+/** Report a failed render for the recovery sweep to retry. */
 export function reportFailure(
   deps: ConversationFlowDeps,
   dispatchId: string,
@@ -44,34 +47,31 @@ export function reportFailure(
 }
 
 /**
- * Something is wrong with the *record*, so retrying cannot help.
- *
- * Captured as a defect rather than counted as an error: the intent, target or
- * projection was written by us and cannot be read back by us.
+ * Retrying cannot repair a corrupt intent, target or projection.
  */
 async function discardDefect(
   deps: ConversationFlowDeps,
   dispatchId: string,
   operation: string,
-  error: Error,
-): Promise<undefined> {
+  error: KnownError,
+): Promise<Result<never, KnownError>> {
   deps.reporter.captureDefect(error, { op: operation, attributes: { dispatchId } });
   emit(deps, dispatchId, operation, error, "defect");
   await deps.store.render.discard(dispatchId);
-  return undefined;
+  return Result.err(error);
 }
 
 async function loadWork(
   deps: ConversationFlowDeps,
   dispatchId: string,
-): Promise<RenderWork | undefined> {
+): Promise<Result<RenderWork | undefined, KnownError>> {
   const desired = await deps.store.renders.intent(dispatchId);
   if (Result.isError(desired)) {
     return discardDefect(deps, dispatchId, "agent.render.decode-intent", desired.error);
   }
   if (desired.value === undefined) {
     await deps.store.render.discard(dispatchId);
-    return undefined;
+    return Result.ok(undefined);
   }
 
   const targetResult = await deps.store.renders.target(dispatchId);
@@ -84,7 +84,10 @@ async function loadWork(
       deps,
       dispatchId,
       "agent.render.target",
-      new Error("render intent has no immutable bot target"),
+      new InvariantViolated({
+        invariant: "every render intent has an immutable bot target",
+        detail: "missing render target",
+      }),
     );
   }
 
@@ -98,7 +101,10 @@ async function loadWork(
       deps,
       dispatchId,
       "agent.render.target-mismatch",
-      new Error("render intent does not match its bot target"),
+      new InvariantViolated({
+        invariant: "each intent belongs to its bot target",
+        detail: "dispatch, continuation or message ID differs",
+      }),
     );
   }
 
@@ -106,12 +112,12 @@ async function loadWork(
   if (Result.isError(loaded)) {
     return discardDefect(deps, dispatchId, "agent.render.decode-projection", loaded.error);
   }
-  return {
+  return Result.ok({
     intent,
     target,
     projection: toRendererProjection(loaded.value),
     appliedRevision: loaded.value.appliedRevision,
-  };
+  });
 }
 
 async function indexTurn(
@@ -138,20 +144,72 @@ async function indexTurn(
   return true;
 }
 
+/** An unavailable cancellation route must not block the normal answer. */
+async function canStop(deps: ConversationFlowDeps, work: RenderWork) {
+  const supported = await Result.tryPromise(() => deps.eve.supportsCancel(work.intent));
+  if (Result.isError(supported)) {
+    reportFailure(
+      deps,
+      work.intent.dispatchId,
+      "agent.work-card.cancel-capability",
+      supported.error.cause,
+    );
+  }
+  return supported.unwrapOr(false);
+}
+
+/** Keep one request title across subsequent edits and process restarts. */
+async function prepareReply(deps: ConversationFlowDeps, work: RenderWork, progress?: string) {
+  const { intent, target, projection } = work;
+  const saved = await readTaskControl(deps.store.cancellations, deps.reporter, intent.dispatchId);
+  const control =
+    saved?.sessionId === intent.sessionId && saved.eveTurnId === intent.eveTurnId
+      ? saved
+      : undefined;
+  if (
+    !projection.workCard &&
+    !needsWorkCard(intent, progress) &&
+    !control?.request &&
+    !control?.outcome
+  )
+    return {
+      text: intent.text || (intent.phase === "streaming" ? "Working…" : ""),
+      footer: publicFooter(intent.footer),
+    };
+  if (!projection.workCard) {
+    const delivery = await deps.store.deliveries.read(target.continuationKey);
+    const source =
+      delivery?.dispatchId === intent.dispatchId && delivery.messageId === intent.messageId
+        ? delivery.deliveryRaw
+        : undefined;
+    projection.workCard = { title: workCardTitle(source) };
+  }
+  const canCancel =
+    intent.phase === "streaming" &&
+    control !== undefined &&
+    !control.request &&
+    !control.outcome &&
+    (await canStop(deps, work));
+  const card = renderWorkCard({
+    intent,
+    target,
+    title: projection.workCard.title,
+    progress,
+    control,
+    canCancel,
+  });
+  return { text: card.text, card };
+}
+
 async function paint(
   deps: ConversationFlowDeps,
   dispatchId: string,
   claimToken: string,
   work: RenderWork,
 ): Promise<boolean> {
-  // Never on a terminal frame: the follower is stopped just below, and a finished
-  // turn showing "code: reading files" is a line about work that is over.
+  // Hide progress on terminal frames.
   const progress = work.intent.phase === "streaming" ? subagentProgress(dispatchId) : undefined;
-  // The revision alone cannot decide this. A delegated turn publishes no renders
-  // for the whole span a subagent runs, so its narration changes what is on
-  // screen without changing the intent — and a guard on the revision by itself
-  // made every follower line a no-op, which is precisely the case the follower
-  // exists for.
+  // A delegated turn can change its narration without publishing another revision.
   const current = work.appliedRevision >= work.intent.revision;
   const narrated = (progress ?? "") === (work.projection.subagentActivity ?? "");
   if (current && narrated) return true;
@@ -159,12 +217,11 @@ async function paint(
   const renderer = createRenderer(
     {
       rest: deps.rest,
-      loadArtifact: (artifact) => deps.eve.fetchArtifact(artifact, dispatchId),
+      loadArtifact: (artifact) =>
+        deps.eve.fetchArtifact(artifact, dispatchId, work.target.continuationKey),
       channelId: work.target.channelId,
       sourceMessageId: work.target.messageId,
-      ...(work.target.replyToMessageId === undefined
-        ? {}
-        : { replyToMessageId: work.target.replyToMessageId }),
+      replyToMessageId: work.target.replyToMessageId,
       checkpoint: (state) =>
         deps.store.render.checkpoint(dispatchId, claimToken, state, work.appliedRevision),
       verifyLease: () => deps.store.render.renew(dispatchId, claimToken),
@@ -173,19 +230,17 @@ async function paint(
   );
   const hitl = work.intent.phase === "streaming" ? renderHitl(work.intent) : undefined;
   const painted = await renderer.write({
-    ...(work.intent.artifacts === undefined ? {} : { artifacts: work.intent.artifacts }),
-    ...(work.intent.embeds === undefined ? {} : { embeds: work.intent.embeds }),
-    text: work.intent.text,
-    activity: work.intent.activity,
-    ...(work.intent.footer === undefined ? {} : { footer: work.intent.footer }),
-    ...(hitl?.notice === undefined ? {} : { notice: hitl.notice }),
-    ...(hitl === undefined ? {} : { components: hitl.components }),
-    ...(hitl === undefined ? {} : { mentionUserIds: hitl.mentionUserIds }),
-    ...(hitl?.key === undefined ? {} : { hitlKey: hitl.key }),
-    ...(progress === undefined ? {} : { subagentActivity: progress }),
+    ...(await prepareReply(deps, work, progress)),
+    artifacts: work.intent.artifacts,
+    embeds: work.intent.embeds,
+    activity: "",
+    notice: hitl?.notice,
+    components: hitl?.components,
+    mentionUserIds: hitl?.mentionUserIds,
+    hitlKey: hitl?.key,
+    subagentActivity: progress,
     terminal: work.intent.phase !== "streaming",
   });
-  // A turn that has stopped streaming has nothing left to narrate.
   if (work.intent.phase !== "streaming") stopFollowing(dispatchId);
 
   if (Result.isError(painted)) {
@@ -203,6 +258,7 @@ async function paint(
   return work.intent.phase === "streaming" || indexTurn(deps, dispatchId, work);
 }
 
+/** Apply the latest intent and let the worker know if a newer revision arrived. */
 export async function applyLatest(
   deps: ConversationFlowDeps,
   dispatchId: string,
@@ -213,8 +269,9 @@ export async function applyLatest(
   const startedAt = Date.now();
   let releaseClaim = true;
   try {
-    const work = await loadWork(deps, dispatchId);
-    if (work === undefined) return "done";
+    const loaded = await loadWork(deps, dispatchId);
+    if (Result.isError(loaded) || loaded.value === undefined) return "done";
+    const work = loaded.value;
     const result = await continueTrace(work.intent.traceparent, () =>
       traceOperation(
         "agent.render.apply",
@@ -259,11 +316,18 @@ export async function applyLatest(
     );
     return result;
   } finally {
-    if (releaseClaim)
-      await deps.store.render.release(dispatchId, claimToken).catch(() => undefined);
+    if (releaseClaim) {
+      const released = await Result.tryPromise(() =>
+        deps.store.render.release(dispatchId, claimToken),
+      );
+      if (Result.isError(released)) {
+        reportFailure(deps, dispatchId, "agent.render.release", released.error.cause);
+      }
+    }
   }
 }
 
+/** Record why the parked delivery must wait before advancing the queue. */
 export function reportPendingRender(deps: ConversationFlowDeps, payload: ParkedPayload): void {
   deps.reporter.emit({
     op: "agent.router.parked",

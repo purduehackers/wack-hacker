@@ -10,6 +10,7 @@ import { RiskLevel, type RiskLevel as RiskLevelValue } from "./types.ts";
 const APPROVAL_TTL_SECONDS = 15 * 60;
 
 export interface SecondPartyApprovalRecord {
+  readonly domain: string;
   readonly requesterUserId: string;
   readonly mode: "second-party";
   readonly minApproverRole: Exclude<UserRoleValue, typeof UserRole.Public>;
@@ -17,13 +18,10 @@ export interface SecondPartyApprovalRecord {
   readonly risk: RiskLevelValue;
 }
 
-/**
- * Exactly what `putSecondParty` writes. Upstash may return it as the stored JSON
- * text rather than an object, so `storedJson` accepts both forms; the previous
- * hand-written decoder rejected the text form outright.
- */
+/** Redis can return either the decoded record or its JSON text. */
 const secondPartyApprovalSchema = storedJson(
   z.strictObject({
+    domain: z.string().min(1),
     requesterUserId: z.string(),
     mode: z.literal("second-party"),
     minApproverRole: z.enum(UserRole).exclude(["Public"]),
@@ -36,6 +34,7 @@ function approvalPolicyKey(sessionId: string, callId: string): string {
   return `policy:approval:${sessionId}:${callId}`;
 }
 
+/** Bind every second-party decision to the specific session and pending tool call. */
 export class ApprovalPolicyStore {
   private readonly redis: RedisClient;
 
@@ -63,18 +62,20 @@ export class ApprovalPolicyStore {
     sessionId: string,
     callId: string,
   ): Promise<Result<SecondPartyApprovalRecord | undefined, Transient>> {
-    return Result.tryPromise({
-      try: async () => {
-        const value: unknown = await this.redis.get(approvalPolicyKey(sessionId, callId));
-        if (value === null || value === undefined) return undefined;
-        const parsed = secondPartyApprovalSchema.safeParse(value);
-        if (!parsed.success) {
-          throw new Error(`approval policy is malformed: ${z.prettifyError(parsed.error)}`);
-        }
-        return parsed.data;
-      },
+    const value = await Result.tryPromise({
+      try: async () => await this.redis.get(approvalPolicyKey(sessionId, callId)),
       catch: (cause) =>
         new Transient({ operation: "read second-party approval policy", detail: String(cause) }),
     });
+    if (Result.isError(value)) return value;
+    if (value.value === null || value.value === undefined) return Result.ok(undefined);
+    const parsed = secondPartyApprovalSchema.safeParse(value.value);
+    if (parsed.success) return Result.ok(parsed.data);
+    return Result.err(
+      new Transient({
+        operation: "decode second-party approval policy",
+        detail: z.prettifyError(parsed.error),
+      }),
+    );
   }
 }

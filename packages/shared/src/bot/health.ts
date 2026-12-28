@@ -1,12 +1,6 @@
 import { z } from "zod";
 
-/**
- * Stable response returned by the bot liveness/readiness endpoint.
- *
- * Deliberately not a `strictObject`: a newer bot may report a field this reader
- * has never heard of, and a rolling deploy must not turn that into a failed
- * readiness probe.
- */
+/** Accept extra fields so a new bot can report more metrics during a rolling deploy. */
 export const healthReportSchema = z.object({
   ready: z.boolean(),
   /** -1 means the gateway has not measured a heartbeat yet. */

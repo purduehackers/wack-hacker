@@ -7,7 +7,7 @@ import {
   paginationInputShape,
   paginationQuery,
   projectInvoice,
-} from "../../constants.ts";
+} from "../../records.ts";
 
 export const list_invoices = defineTool({
   description:
@@ -15,11 +15,11 @@ export const list_invoices = defineTool({
   access: { risk: "read" },
   input: z.strictObject(paginationInputShape),
   execute: async (input) => {
-    const data = await hcbGet(
+    const result = await hcbGet(
       `/organizations/${hcbOrgSlug()}/invoices`,
       paginationQuery(input),
       z.array(hcbInvoiceSchema),
     );
-    return data.map(projectInvoice);
+    return result.map((data) => data.map(projectInvoice));
   },
 });

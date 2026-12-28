@@ -1,15 +1,6 @@
-/**
- * Load Markdown skills and the Commit Overflow SVG sticker as text.
- *
- * Skill prose lives in `subagents/<domain>/skill_defs/*.md` and is imported
- * with `with { type: "text" }`. Bun honors that attribute on its own, but the
- * production build goes through nitro's rolldown pass, which otherwise tries to
- * parse the markdown as JavaScript and fails with a PARSE_ERROR.
- *
- * Eve does not expose a bundler hook, so this reaches rolldown through nitro's
- * own c12 config discovery, which deep-merges with the config Eve supplies.
- * That is undocumented, but it fails loudly rather than silently: without this
- * file the build stops at the first `.md` import instead of shipping something
- * subtly wrong.
- */
-export default { rolldownConfig: { moduleTypes: { ".md": "text", ".svg": "text" } } };
+/** Nitro loads the skill Markdown and Commit Overflow sticker as text, matching Bun imports. */
+export default {
+  rolldownConfig: { moduleTypes: { ".md": "text", ".svg": "text" } },
+  // The workspace loads Python workers and WASM by package-relative URL at runtime.
+  traceDeps: ["just-bash*"],
+};

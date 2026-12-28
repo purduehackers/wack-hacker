@@ -1,8 +1,9 @@
-import { deprecatedDeleteAnIssueAlertRule, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { issueAlertPath } from "../../alerts.ts";
+import { sentryRequest } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
 export const delete_alert_rule = defineTool({
@@ -13,15 +14,7 @@ export const delete_alert_rule = defineTool({
     rule_id: sentryNumericId.describe("Alert rule ID"),
   }),
   execute: async ({ project_slug, rule_id }) => {
-    const result = await deprecatedDeleteAnIssueAlertRule({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        project_id_or_slug: project_slug,
-        rule_id: Number(rule_id),
-      },
-    });
-    unwrapResult(result, "deleteAlertRule");
-    return JSON.stringify({ deleted: true });
+    const result = await sentryRequest(issueAlertPath(project_slug, rule_id), { method: "DELETE" });
+    return Result.isError(result) ? result : JSON.stringify({ deleted: true });
   },
 });

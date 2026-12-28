@@ -1,4 +1,6 @@
-import { UpstreamError } from "@repo/shared/errors";
+/** @fileoverview Read and validate public HCB v3 records in Transparency Mode. */
+import { messageOf, RateLimited, Transient, UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { env } from "../../../env.ts";
@@ -6,74 +8,79 @@ import { env } from "../../../env.ts";
 const BASE_URL = "https://hcb.hackclub.com/api/v3";
 const REQUEST_TIMEOUT_MS = 15_000;
 
-/** A single value an HCB query parameter can carry before serialization. */
+type HcbFailure = RateLimited | Transient | UpstreamError;
 type HcbQueryScalar = string | number | boolean;
-/** Query bag accepted by the HCB helpers: scalars, repeated scalars, or absent. */
 type HcbQuery = Readonly<Record<string, HcbQueryScalar | HcbQueryScalar[] | null | undefined>>;
 
-/**
- * HCB takes no date parameters, so every scalar it accepts is one `String`
- * already renders correctly. This replaced a general `unknown` stringifier that
- * handled symbols, functions and objects for a caller that passes none of them —
- * and whose `JSON.stringify` fallback made a `Date` serialize as a *quoted* ISO
- * string, a footgun the narrowed type now makes unrepresentable.
- */
-function stringifyQueryValue(value: HcbQueryScalar): string {
-  return String(value);
-}
-
+/** The finance runtime checks the organization slug before it calls a tool. */
 export function hcbOrgSlug(): string {
   return env.HCB_ORG_SLUG ?? "";
 }
 
-/** Build a link to the HCB web UI for a transaction id. */
-export function hcbTxnUrl(id: string): string {
-  return `https://hcb.hackclub.com/hcb/${id}`;
+function upstream(status: number, detail: string) {
+  return new UpstreamError({ service: "HCB", status, detail });
 }
 
-/** GET against the HCB v3 public API. Read-only; no auth required (Transparency Mode). */
+async function httpFailure(response: Response, path: string) {
+  const { status } = response;
+  if (status === 404) {
+    return upstream(status, `${path} — check the org slug or resource id.`);
+  }
+  if (status === 429) {
+    const seconds = Number(response.headers.get("Retry-After"));
+    return new RateLimited({
+      service: "HCB",
+      retryAfterMs: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000,
+    });
+  }
+  const body = await Result.tryPromise({
+    try: () => response.text(),
+    catch: (cause) => upstream(status, messageOf(cause)),
+  });
+  return Result.isError(body) ? body.error : upstream(status, body.value.slice(0, 200));
+}
+
+/** Fetch a public resource and reject invalid responses before projection. */
 export async function hcbGet<S extends z.ZodType>(
   path: string,
   query: HcbQuery | undefined,
   schema: S,
-): Promise<z.output<S>> {
-  const url = new URL(path.startsWith("http") ? path : `${BASE_URL}${path}`);
+): Promise<Result<z.output<S>, HcbFailure>> {
+  const url = URL.parse(path.startsWith("http") ? path : `${BASE_URL}${path}`);
+  if (!url) return Result.err(upstream(400, "Invalid HCB URL."));
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value === undefined || value === null) continue;
       if (Array.isArray(value)) {
-        for (const v of value) url.searchParams.append(key, stringifyQueryValue(v));
+        for (const v of value) url.searchParams.append(key, String(v));
       } else {
-        url.searchParams.set(key, stringifyQueryValue(value));
+        url.searchParams.set(key, String(value));
       }
     }
   }
-  const response = await fetch(url, {
-    headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const response = await Result.tryPromise({
+    try: () =>
+      fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    catch: (cause) => new Transient({ operation: "Fetch HCB records", detail: messageOf(cause) }),
   });
-  if (!response.ok) {
-    if (response.status === 404) {
-      throw new Error(`HCB API 404: ${url.pathname} — check the org slug or resource id.`);
-    }
-    if (response.status === 429) {
-      throw new Error("HCB API rate limited. Try again in a moment.");
-    }
-    const body = await response.text().catch(() => "");
-    throw new Error(`HCB API ${response.status}: ${body.slice(0, 200)}`);
-  }
-  const parsed = schema.safeParse(await response.json());
+  if (Result.isError(response)) return Result.err(response.error);
+  if (!response.value.ok) return Result.err(await httpFailure(response.value, url.pathname));
+  const body = await Result.tryPromise({
+    try: () => response.value.json(),
+    catch: (cause) => upstream(502, `invalid JSON: ${messageOf(cause)}`),
+  });
+  if (Result.isError(body)) return Result.err(body.error);
+  const parsed = schema.safeParse(body.value);
   if (!parsed.success) {
-    throw new UpstreamError({
-      service: "HCB",
-      status: 502,
-      detail: `invalid response: ${z.prettifyError(parsed.error)}`,
-    });
+    return Result.err(upstream(502, `invalid response: ${z.prettifyError(parsed.error)}`));
   }
-  return parsed.data;
+  return Result.ok(parsed.data);
 }
 
-/** Paginate through a list endpoint until an empty page or the cap is reached. */
+/** Stop at a short page or the cap. Reject the whole scan if any page fails. */
 export async function hcbPaginate<S extends z.ZodType>(
   path: string,
   query: HcbQuery,
@@ -87,14 +94,14 @@ export async function hcbPaginate<S extends z.ZodType>(
     perPage?: number;
   },
   schema: S,
-): Promise<z.output<S>[]> {
+): Promise<Result<z.output<S>[], HcbFailure>> {
   const results: z.output<S>[] = [];
   for (let page = 1; page <= maxPages; page++) {
     const batch = await hcbGet(path, { ...query, page, per_page: perPage }, z.array(schema));
-    if (batch.length === 0) break;
-    results.push(...batch);
-    if (results.length >= maxItems) return results.slice(0, maxItems);
-    if (batch.length < perPage) break;
+    if (Result.isError(batch)) return Result.err(batch.error);
+    results.push(...batch.value);
+    if (results.length >= maxItems) return Result.ok(results.slice(0, maxItems));
+    if (batch.value.length < perPage) break;
   }
-  return results;
+  return Result.ok(results);
 }

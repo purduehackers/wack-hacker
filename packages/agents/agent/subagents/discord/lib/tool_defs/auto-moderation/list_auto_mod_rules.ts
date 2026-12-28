@@ -1,9 +1,11 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIAutoModerationRulesResult } from "discord-api-types/v10";
+import { Routes } from "discord-api-types/v10";
+import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordRest } from "../../client.ts";
-import { empty, summarizeAutoModRule } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { empty } from "../../constants.ts";
+import { autoModRule, summarizeAutoModRule } from "../../moderation.ts";
 
 export const list_auto_mod_rules = defineTool({
   access: { risk: "read" },
@@ -12,9 +14,10 @@ export const list_auto_mod_rules = defineTool({
   input: empty,
   execute: async () => {
     const rest = discordRest();
-    return discordArray<RESTGetAPIAutoModerationRulesResult>(
+    return discordResponse(
+      z.array(autoModRule),
       await rest.get(Routes.guildAutoModerationRules(DISCORD_GUILD_ID)),
       "list auto moderation rules",
-    ).map(summarizeAutoModRule);
+    ).map((rules) => rules.map(summarizeAutoModRule));
   },
 });

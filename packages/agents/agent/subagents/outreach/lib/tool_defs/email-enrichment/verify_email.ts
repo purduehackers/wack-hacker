@@ -1,8 +1,8 @@
+import { wireNull } from "@repo/shared/json";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { hunter } from "../../client.ts";
-import { ABSENT } from "../../constants.ts";
 
 const emailVerifierResponseSchema = z.object({
   data: z
@@ -16,7 +16,6 @@ const emailVerifierResponseSchema = z.object({
     })
     .optional(),
 });
-type EmailVerifierResponse = z.output<typeof emailVerifierResponseSchema>;
 
 export const verify_email = defineTool({
   description: `Verify an email address via Hunter /v2/email-verifier. Returns status ("deliverable", "undeliverable", "risky", "unknown") plus score. Treat "risky" and "undeliverable" as blockers unless the user overrides.`,
@@ -26,17 +25,13 @@ export const verify_email = defineTool({
     email: z.email(),
   }),
   execute: async ({ email }) => {
-    const result: EmailVerifierResponse = await hunter(
-      "email-verifier",
-      { email },
-      emailVerifierResponseSchema,
-    );
-    return {
+    const response = await hunter("email-verifier", { email }, emailVerifierResponseSchema);
+    return response.map(({ data }) => ({
       email,
-      status: result.data?.status ?? ABSENT,
-      result: result.data?.result ?? ABSENT,
-      score: result.data?.score ?? ABSENT,
-      disposable: result.data?.disposable ?? ABSENT,
-    };
+      status: data?.status ?? wireNull,
+      result: data?.result ?? wireNull,
+      score: data?.score ?? wireNull,
+      disposable: data?.disposable ?? wireNull,
+    }));
   },
 });

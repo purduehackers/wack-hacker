@@ -1,5 +1,8 @@
+/** @fileoverview Validate organizer archive requests and return redacted source material to the root agent. */
 import { UpstreamError } from "@repo/shared/errors";
 import { discordSnowflake as snowflake } from "@repo/shared/formats";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
@@ -67,51 +70,69 @@ export const archiveInput = z
 
 const response = z.strictObject({ result: z.string().max(24_000) });
 
-export default defineDynamic({
-  events: {
-    "turn.started": (_event, ctx) => {
-      if (!isCoreToolVisible("alexandria", ctx.session.auth.current)) return undefined;
-      return defineTool({
-        description:
-          "Search the organizer archive directly. Start with question alone. Check firsthand outcomes and later examples before answering. Load the alexandria skill for follow-up leads and citations. Actions search, lexical and discover take text, context and related take a message ID as question. For read-only SQL provide sql and optional semantic instead.",
-        inputSchema: archiveInput,
-        execute: async ({ question, lead: next, sql, semantic, action }, toolCtx) =>
-          guardToolExecution(async () => {
-            const authorization = await authorizeCoreTool("alexandria", toolCtx);
-            if (!authorization.allowed) return authorization.output;
-            const input = sql
-              ? { action: "sql", value: sql, semantic }
-              : { action: action ?? "investigate", value: question, lead: next };
-            try {
-              const res = await fetch("https://ph-organizer-sync.vercel.app/api/query", {
-                method: "POST",
-                redirect: "error",
-                headers: {
-                  Authorization: `Bearer ${env.ALEXANDRIA_WACK_TOKEN}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify(
-                  input.action === "investigate"
-                    ? { ...input, botId: env.DISCORD_BOT_CLIENT_ID }
-                    : input,
-                ),
-                signal: AbortSignal.any([toolCtx.abortSignal, AbortSignal.timeout(75_000)]),
-              });
-              if (!res.ok)
-                throw new UpstreamError({
-                  service: "Alexandria",
-                  status: res.status,
-                  detail: "Archive unavailable",
-                });
+const service = "Alexandria";
 
-              const result = redactProviderText(response.parse(await res.json()).result);
-              if (sql && !result.startsWith('["source"')) return { ok: false, error: result };
-              return { source: "Alexandria", result };
-            } catch (cause) {
-              return coreToolFailure("Alexandria", cause);
-            }
-          }),
+/** The archive accepts one investigation, follow-up, or read-only SQL query per request. */
+export async function queryArchive(
+  { question, lead: next, sql, semantic, action }: z.output<typeof archiveInput>,
+  signal: AbortSignal,
+) {
+  const token = env.ALEXANDRIA_WACK_TOKEN;
+  if (!token)
+    return Result.err(
+      new UpstreamError({ service, status: 503, detail: "integration is not configured" }),
+    );
+  const input = sql
+    ? { action: "sql", value: sql, semantic }
+    : { action: action ?? "investigate", value: question, lead: next };
+  const query = await Result.tryPromise({
+    try: async () => {
+      const res = await fetch("https://ph-organizer-sync.vercel.app/api/query", {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(
+          input.action === "investigate" ? { ...input, botId: env.DISCORD_BOT_CLIENT_ID } : input,
+        ),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(75_000)]),
       });
+      if (!res.ok)
+        return Result.err(
+          new UpstreamError({ service, status: res.status, detail: "Archive unavailable" }),
+        );
+      const parsed = response.safeParse(await res.json());
+      if (!parsed.success)
+        return Result.err(new UpstreamError({ service, status: 502, detail: "invalid response" }));
+      const result = redactProviderText(parsed.data.result);
+      return Result.ok(
+        sql && !result.startsWith('["source"')
+          ? ({ ok: false, error: result } as const)
+          : ({ source: service, result } as const),
+      );
     },
-  },
+    catch: () =>
+      new UpstreamError({ service, status: 502, detail: "could not read archive results" }),
+  });
+  return Result.flatten(query);
+}
+
+export default defineDynamic((ctx) => {
+  if (ctx.session.parent || !isCoreToolVisible("alexandria", ctx.session.auth.current))
+    return wireNull;
+  return defineTool({
+    availableInSubagents: false,
+    description:
+      "Search the organizer archive directly. Start with question alone. Check firsthand outcomes and later examples before answering. Load the alexandria skill for follow-up leads and citations. Actions search, lexical and discover take text, context and related take a message ID as question. For read-only SQL provide sql and optional semantic instead.",
+    inputSchema: archiveInput,
+    execute: async (input, toolCtx) =>
+      guardToolExecution(async () => {
+        const authorization = await authorizeCoreTool("alexandria", toolCtx);
+        if (!authorization.allowed) return authorization.output;
+        const answer = await queryArchive(input, toolCtx.abortSignal);
+        return Result.isError(answer) ? coreToolFailure(service, answer.error) : answer.value;
+      }),
+  });
 });

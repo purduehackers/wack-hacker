@@ -1,3 +1,5 @@
+/** @fileoverview Score text and images separately, then pick reactions from distinct categories. */
+
 import { experimental_decide as decide } from "ai";
 import type {
   Experimental_DecisionModel,
@@ -83,7 +85,7 @@ async function scoreCandidates(
   return scores;
 }
 
-/** Every candidate is scored; image and caption scores are combined in code. */
+/** Rank the full catalog, giving images three times the weight of a caption. */
 export async function selectPostEmojis(
   input: PostEmojiInput,
   model: Experimental_DecisionModel = DECISION_MODEL_ID,

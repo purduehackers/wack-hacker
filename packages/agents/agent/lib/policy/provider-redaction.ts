@@ -1,3 +1,7 @@
+/**
+ * @fileoverview Provider responses can contain credentials even inside nested objects.
+ * Filter both audit inputs and tool results before they leave the provider.
+ */
 import { z } from "zod";
 
 import { env } from "../../env.ts";
@@ -16,9 +20,8 @@ const VALUE_SECRET_TOOLS = new Set([
 ]);
 
 /**
- * Every value the walk can meet, spelled out. Redaction rewrites strings,
- * rebuilds arrays and objects, and hands every other kind straight back, so the
- * accumulator below carries exactly this union rather than an erased `unknown`.
+ * Audit input can contain non-JSON values. Redaction preserves primitive values
+ * and leaves serialization checks to the output boundary.
  */
 type ProviderValue =
   | null
@@ -35,22 +38,11 @@ type ProviderValue =
 /** The two arms the walk descends into, and the only values `seen` ever holds. */
 type ProviderContainer = ProviderValue[] | { [key: string]: ProviderValue };
 
-// Hoisted so the recursive walk reuses one schema instead of rebuilding it at
-// every node.
-const objectSchema = z.object({});
-
-/**
- * Arrays and non-null objects, the two kinds this walk descends into.
- *
- * `z.object({})` accepts exactly `typeof value === "object" && value !== null &&
- * !Array.isArray(value)`, so pairing it with `Array.isArray` reproduces the
- * whole `typeof value === "object" && value !== null` set — `null`, functions
- * and every other primitive stay outside it and are returned untouched.
- */
 function isContainer(value: unknown): value is ProviderContainer {
-  return Array.isArray(value) || objectSchema.safeParse(value).success;
+  return Array.isArray(value) || z.util.isObject(value);
 }
 
+/** Remove bearer tokens and configured credentials even from free-form error text. */
 export function redactProviderText(value: string): string {
   let redacted = value.replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, "Bearer [REDACTED]");
   for (const secret of [
@@ -68,6 +60,7 @@ export function redactProviderText(value: string): string {
   return redacted;
 }
 
+/** Mask sensitive fields and break cycles before sending input to the audit store. */
 export function redactProviderSecrets(
   value: ProviderValue,
   toolName?: string,
@@ -82,7 +75,7 @@ export function redactProviderSecrets(
   value: unknown,
   toolName?: string,
   seen = new WeakSet<ProviderContainer>(),
-): unknown {
+) {
   if (isString(value)) return redactProviderText(value);
   if (!isContainer(value)) return value;
   if (seen.has(value)) return "[Circular]";
@@ -104,6 +97,7 @@ export function redactProviderSecrets(
   return output;
 }
 
+/** Require lossless JSON before and after redaction so masking cannot conceal invalid output. */
 export function projectProviderOutput(output: unknown, toolName: string): JsonValue {
   return assertToolOutput(redactProviderSecrets(assertToolOutput(output), toolName));
 }

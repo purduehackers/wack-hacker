@@ -1,8 +1,8 @@
-import { createANewTeam, unwrapResult } from "@sentry/api";
+import type { CreateOrganizationTeamData } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const create_team = defineTool({
   description: "Create a new team in the Sentry organization.",
@@ -12,12 +12,15 @@ export const create_team = defineTool({
     slug: z.string().optional().describe("Team slug (auto-generated from name if omitted)"),
   }),
   execute: async ({ name, slug }) => {
-    const result = await createANewTeam({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      body: { name, ...(slug === undefined ? {} : { slug }) },
-    });
-    const { data } = unwrapResult(result, "createTeam");
-    return JSON.stringify(data);
+    const body: NonNullable<CreateOrganizationTeamData["body"]> = { name };
+    if (slug !== undefined) body.slug = slug;
+    const result = await sentryCall(
+      "createTeam",
+      sentry.createOrganizationTeam({
+        path: { organization_id_or_slug: sentryOrg() },
+        body,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

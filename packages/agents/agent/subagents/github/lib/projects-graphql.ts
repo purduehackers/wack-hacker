@@ -1,28 +1,20 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { z } from "zod";
-
-/**
- * The decoding layer for GitHub Projects v2.
- *
- * Projects v2 has no REST surface, so every project tool goes through Octokit's
- * `graphql()`, which returns an untyped payload. Each response is decoded
- * against a schema here rather than read field-by-field at the call site, so a
- * schema change upstream fails once, loudly, with the path that broke.
- */
 
 const pageInfoSchema = z.strictObject({
   hasNextPage: z.boolean(),
-  endCursor: z.string(),
+  endCursor: z.string().nullable(),
 });
 
-/** The fields every ProjectV2 selection asks for; the detail query adds to them. */
+/** Both the list and detail queries select these fields. */
 const projectSummaryShape = {
   id: z.string(),
   title: z.string(),
   number: z.int(),
   url: z.url(),
   closed: z.boolean(),
-  shortDescription: z.string(),
+  shortDescription: z.string().nullable(),
 };
 
 const projectFieldSchema = z.strictObject({
@@ -44,7 +36,7 @@ export const getProjectResponseSchema = z.strictObject({
   organization: z.strictObject({
     projectV2: z.strictObject({
       ...projectSummaryShape,
-      readme: z.string(),
+      readme: z.string().nullable(),
       fields: z.strictObject({ nodes: z.array(projectFieldSchema) }),
     }),
   }),
@@ -90,14 +82,19 @@ export const createProjectItemResponseSchema = z.strictObject({
 });
 
 /** Projects v2 is GraphQL-only, so every call decodes an untyped payload here. */
-export function decodeGraphql<S extends z.ZodType>(schema: S, payload: unknown): z.output<S> {
+export function decodeGraphql<S extends z.ZodType>(
+  schema: S,
+  payload: unknown,
+): Result<z.output<S>, UpstreamError> {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
-    throw new UpstreamError({
-      service: "GitHub",
-      status: 502,
-      detail: `invalid GraphQL response: ${z.prettifyError(parsed.error)}`,
-    });
+    return Result.err(
+      new UpstreamError({
+        service: "GitHub",
+        status: 502,
+        detail: `invalid GraphQL response: ${z.prettifyError(parsed.error)}`,
+      }),
+    );
   }
-  return parsed.data;
+  return Result.ok(parsed.data);
 }

@@ -12,7 +12,7 @@ export const get_global_config_item = defineTool({
     key: z.string(),
   }),
   execute: async ({ global_config_id, key }) => {
-    const result = await vercel().edgeConfig.getEdgeConfigItem({
+    const result = await vercel().globalConfig.getEdgeConfigItem({
       ...TEAM,
       edgeConfigId: global_config_id,
       edgeConfigItemKey: key,

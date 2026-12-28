@@ -1,13 +1,6 @@
 /**
- * The `event` option's autocomplete, shared by `/image-drop` and `/hack-night`.
- *
- * Both options mean the same thing — the slug of a CMS event — so they suggest
- * from the same directory rather than each growing their own copy.
- *
- * Gated like the commands themselves. Autocomplete is offered to anyone who can
- * see the command, and the CMS's event list is not public: an unpublished event
- * is a plan, and a plan should not leak through a picker to someone who could
- * not act on it anyway. A non-organizer gets an empty list, not an error.
+ * Both /image-drop and /hack-night suggest slugs from the same CMS event directory.
+ * Discord offers autocomplete to everyone who sees the command, including people who cannot run it.
  */
 
 import { UserRole, roleAtLeast } from "@repo/shared/discord";
@@ -22,6 +15,7 @@ import { roleOf } from "../utils/roles.ts";
 /** The option this fills. Both commands name it the same thing on purpose. */
 export const EVENT_OPTION = "event";
 
+/** Return no suggestions to non-organizers so the picker never discloses draft events. */
 export function eventAutocomplete(directory: EventDirectory) {
   return async (interaction: AutocompleteInteraction): Promise<Result<void, Transient>> =>
     Result.tryPromise({

@@ -1,14 +1,19 @@
 /** Once-a-minute durable dispatcher for application-managed schedules. */
 
-import { messageOf, Transient, UpstreamError } from "@repo/shared/errors";
+import type {
+  BotSupervisorCoordinationFailed,
+  InvalidBotActiveGeneration,
+} from "@repo/shared/bot/generation";
+import { messageOf, tagOf, Transient, UpstreamError } from "@repo/shared/errors";
 import { getRedis } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
 import { BOT_ROUTES } from "@repo/shared/wire";
 import type { ScheduledFirePayload } from "@repo/shared/wire";
+import { Result } from "better-result";
 import { defineSchedule } from "eve/schedules";
 
 import { env } from "../env.ts";
 import { resolveBotBaseUrl } from "../lib/bot/endpoint.ts";
+import { reportSchedule } from "../lib/schedule/report.ts";
 import { getScheduleStore, SCHEDULE_MAX_ATTEMPTS } from "../lib/schedule/store.ts";
 import type { ClaimedSchedule, ScheduleStore, ScheduleStoreError } from "../lib/schedule/store.ts";
 import {
@@ -21,12 +26,16 @@ import {
 const CLAIM_LIMIT = 25;
 const LEASE_FOR_MS = 2 * 60_000;
 const REQUEST_TIMEOUT_MS = 20_000;
+type DeliveryError =
+  | Transient
+  | UpstreamError
+  | BotSupervisorCoordinationFailed
+  | InvalidBotActiveGeneration;
 const redis = getRedis({
   url: env.REDIS_URL,
 });
 
 function desiredFire(job: ClaimedSchedule): ScheduledFirePayload {
-  const traceparent = currentTraceparent();
   return {
     scheduleId: job.id,
     occurrenceId: job.occurrenceId,
@@ -35,20 +44,21 @@ function desiredFire(job: ClaimedSchedule): ScheduledFirePayload {
     description: job.description,
     actionType: job.actionType,
     prompt: job.prompt,
-    ...(job.memberRoles === undefined ? {} : { memberRoles: job.memberRoles }),
+    memberRoles: job.memberRoles,
     attemptNumber: job.attemptCount + 1,
     finalAttempt: job.attemptCount + 1 >= SCHEDULE_MAX_ATTEMPTS,
-    ...(traceparent === undefined ? {} : { traceparent }),
+    traceparent: currentTraceparent(),
     scheduledFor: job.nextRunAt,
   };
 }
 
-async function postToBot(job: ClaimedSchedule): Promise<Result<void, Transient | UpstreamError>> {
-  return Result.tryPromise({
+async function postToBot(job: ClaimedSchedule): Promise<Result<void, DeliveryError>> {
+  const botUrl = await resolveBotBaseUrl(redis, env.BOT_URL);
+  if (Result.isError(botUrl)) return botUrl;
+  const payload = desiredFire(job);
+  const sent = await Result.tryPromise({
     try: async () => {
-      const botUrl = await resolveBotBaseUrl(redis, env.BOT_URL);
-      const payload = desiredFire(job);
-      const response = await fetch(new URL(BOT_ROUTES.scheduled, botUrl), {
+      const response = await fetch(new URL(BOT_ROUTES.scheduled, botUrl.value), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -59,22 +69,22 @@ async function postToBot(job: ClaimedSchedule): Promise<Result<void, Transient |
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       await response.body?.cancel();
-      if (!response.ok) {
-        throw new UpstreamError({
-          service: "bot",
-          status: response.status,
-          detail: "scheduled occurrence was rejected",
-        });
-      }
+      return response;
     },
     catch: (cause) =>
-      UpstreamError.is(cause)
-        ? cause
-        : new Transient({
-            operation: "deliver scheduled occurrence",
-            detail: messageOf(cause),
-          }),
+      new Transient({ operation: "deliver scheduled occurrence", detail: messageOf(cause) }),
   });
+  if (Result.isError(sent)) return sent;
+  if (!sent.value.ok) {
+    return Result.err(
+      new UpstreamError({
+        service: "bot",
+        status: sent.value.status,
+        detail: "scheduled occurrence was rejected",
+      }),
+    );
+  }
+  return Result.ok();
 }
 
 function settlementFailure(job: ClaimedSchedule, error: unknown): void {
@@ -89,7 +99,7 @@ function settlementFailure(job: ClaimedSchedule, error: unknown): void {
     {
       scheduleId: job.id,
       occurrenceId: job.occurrenceId,
-      errorType: error instanceof Error ? error.name : "unknown",
+      errorType: tagOf(error),
     },
     "error",
   );
@@ -98,19 +108,10 @@ function settlementFailure(job: ClaimedSchedule, error: unknown): void {
 async function settleFailedDelivery(
   scheduleStore: ScheduleStore,
   job: ClaimedSchedule,
-  deliveryError: ScheduleStoreError | UpstreamError,
+  deliveryError: ScheduleStoreError | DeliveryError,
 ): Promise<void> {
-  // The task view is user-visible. Persist only a stable public reason; the
-  // failure class and trace retain the operational diagnosis.
-  const attempted = await Result.tryPromise({
-    try: () => scheduleStore.fail(job, "scheduled delivery failed"),
-    catch: (cause) => cause,
-  });
-  if (Result.isError(attempted)) {
-    settlementFailure(job, attempted.error);
-    return;
-  }
-  const settlement = attempted.value;
+  // Users can see the failure reason. Keep operational details in the trace.
+  const settlement = await scheduleStore.fail(job, "scheduled delivery failed");
   if (Result.isError(settlement)) {
     settlementFailure(job, settlement.error);
     return;
@@ -122,24 +123,21 @@ async function settleFailedDelivery(
     actionType: job.actionType,
     settled: outcome.settled,
   });
-  const event = JSON.stringify({
-    event: "schedule.dispatch.failed",
-    scheduleId: job.id,
-    occurrenceId: job.occurrenceId,
-    attemptCount: outcome.attemptCount,
-    terminal: outcome.terminal,
-    settled: outcome.settled,
-    errorType: deliveryError instanceof Error ? deliveryError.name : "unknown",
-  });
-  if (outcome.terminal) console.error(event);
-  else console.warn(event);
-  if (!outcome.settled) {
-    console.info(`scheduled occurrence ${job.occurrenceId} lost its failure lease`);
-  }
+  logAgentEvent(
+    "schedule.dispatch.failed",
+    {
+      scheduleId: job.id,
+      occurrenceId: job.occurrenceId,
+      attemptCount: outcome.attemptCount,
+      terminal: outcome.terminal,
+      settled: outcome.settled,
+      errorType: deliveryError._tag,
+    },
+    outcome.terminal ? "error" : "warn",
+  );
 }
 
-async function dispatchOne(job: ClaimedSchedule): Promise<void> {
-  const scheduleStore = await getScheduleStore();
+async function dispatchOne(scheduleStore: ScheduleStore, job: ClaimedSchedule): Promise<void> {
   const delivered = await postToBot(job);
   if (Result.isError(delivered)) {
     await settleFailedDelivery(scheduleStore, job, delivered.error);
@@ -164,38 +162,25 @@ async function dispatchOne(job: ClaimedSchedule): Promise<void> {
 }
 
 async function dispatchDue(): Promise<Result<void, ScheduleStoreError>> {
-  const result = await Result.gen(async function* () {
-    const scheduleStore = yield* Result.await(
-      Result.tryPromise({
-        try: getScheduleStore,
-        catch: (cause) =>
-          new Transient({
-            operation: "initialize schedule store",
-            detail: messageOf(cause),
-          }),
-      }),
-    );
-    const jobs = yield* Result.await(
+  return Result.gen(async function* () {
+    const scheduleStore = yield* Result.await(getScheduleStore());
+    const claimed = yield* Result.await(
       scheduleStore.claimDue({
         now: new Date(),
         limit: CLAIM_LIMIT,
         leaseForMs: LEASE_FOR_MS,
       }),
     );
-    if (jobs.length > 0) countAgentEvent("agent.schedule.claimed", {}, jobs.length);
-    await Promise.all(jobs.map(dispatchOne));
-    return Result.ok(undefined);
+    if (claimed.length > 0) countAgentEvent("agent.schedule.claimed", {}, claimed.length);
+    await Promise.all(claimed.map((job) => dispatchOne(scheduleStore, job)));
+    return Result.ok();
   });
-
-  countAgentEvent("agent.schedule.tick", {
-    status: Result.isOk(result) ? "completed" : "failed",
-  });
-  return result;
 }
 
 export default defineSchedule({
   cron: "* * * * *",
   run({ waitUntil }) {
-    waitUntil(dispatchDue().then((result) => result.unwrap("dispatch due scheduled tasks")));
+    if (!env.AGENT_MAINTENANCE_ENABLED) return;
+    waitUntil(reportSchedule("dispatch", dispatchDue()));
   },
 });

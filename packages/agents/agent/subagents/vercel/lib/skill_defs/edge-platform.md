@@ -13,7 +13,8 @@ Use when the user asks about Global Config, cache invalidation (by tag or image 
 ## Instructions
 
 <global-config>
-- `patch_global_config_items` batches upsert/update/delete ops. Preferred over individual writes.
+- Use `patch_global_config_items` to batch writes. Include a JSON value for create, update and upsert. Omit it for delete.
+- Use the dashboard when you need a new token or server SDK key for an application. The tools return metadata only.
 - Deleting a token breaks any client that was using it — confirm before running.
 </global-config>
 

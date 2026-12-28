@@ -10,17 +10,14 @@ export const list_dns_records = defineTool({
   access: { risk: "read" },
   input: z.strictObject({
     zone_id: zoneId,
-    name: z.string().optional().describe("Exact record name to filter by"),
-    type: recordType.optional(),
+    name: z.string().exactOptional().describe("Exact record name to filter by"),
+    type: recordType.exactOptional(),
     per_page: z.int().min(1).max(100).default(50),
   }),
-  execute: async ({ zone_id, name, type, per_page }) => {
-    const page = await cloudflare().dns.records.list({
-      zone_id,
-      per_page,
-      ...(name === undefined ? {} : { name: { exact: name } }),
-      ...(type === undefined ? {} : { type }),
-    });
+  execute: async ({ name, ...filters }) => {
+    const page = await cloudflare().dns.records.list(
+      name === undefined ? filters : { ...filters, name: { exact: name } },
+    );
     return JSON.stringify(page.result);
   },
 });

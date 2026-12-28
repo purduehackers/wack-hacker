@@ -1,4 +1,5 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 
 import { env } from "../../../env.ts";
 import { createDomainRuntime } from "../../../lib/policy/domain-runtime.ts";
@@ -11,10 +12,12 @@ export const CMS_RUNTIME = createDomainRuntime({
   tools: CMS_TOOLS,
   configurationError: () =>
     env.PAYLOAD_CMS_API_KEY === undefined
-      ? new UpstreamError({
-          service: "Payload CMS",
-          status: 401,
-          detail: "PAYLOAD_CMS_API_KEY is not configured",
-        })
-      : undefined,
+      ? Result.err(
+          new UpstreamError({
+            service: "Payload CMS",
+            status: 401,
+            detail: "PAYLOAD_CMS_API_KEY is not configured",
+          }),
+        )
+      : Result.ok(),
 });

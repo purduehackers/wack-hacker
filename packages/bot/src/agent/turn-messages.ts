@@ -1,21 +1,11 @@
 /**
- * Reading the index of agent replies.
- *
- * The bot's paint layer records every finalized reply under
- * `turn-message:<messageId>` when a turn completes. The bot reads it to decide
- * whether a reaction landed on an agent reply.
- *
- * That lookup *is* the filter. Only finalized agent replies are indexed, so a
- * miss means the reaction was on something else — no Discord fetch is needed to
- * work that out, which matters because reactions are frequent and most of them
- * have nothing to do with the agent.
- *
- * The bot paint coordinator is the sole writer; reaction handlers only read.
+ * The paint coordinator indexes each final agent reply by Discord message ID.
+ * Reaction handlers use this index to skip unrelated messages without fetching them from Discord.
  */
 
 import { messageOf, Transient } from "@repo/shared/errors";
 import type { RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import { z } from "zod";
 
 const TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -41,19 +31,18 @@ function turnMessageKey(messageId: string): string {
 }
 
 /**
- * Looks up the turn a message belongs to.
- *
- * A malformed or expired entry is indistinguishable from a miss here, and both
- * mean the same thing to the caller: this is not a reply we can attribute.
+ * Readers treat expired, malformed or unavailable entries as misses.
+ * Writers report failures so the coordinator can track gaps in the index.
  */
 export function createTurnMessageStore(redis: RedisClient) {
   return {
     get: async (messageId: string): Promise<TurnMessage | undefined> => {
-      // Redis reports a missing key as null and a connection failure as a throw;
-      // the schema rejects both alongside a malformed entry.
-      const raw = await redis.get(turnMessageKey(messageId)).catch(() => undefined);
-      const parsed = turnMessageSchema.safeParse(raw);
-      return parsed.success ? parsed.data : undefined;
+      const raw = await Result.tryPromise({
+        try: () => redis.get(turnMessageKey(messageId)),
+        catch: (cause) =>
+          new Transient({ operation: "turn-message.get", detail: messageOf(cause) }),
+      });
+      return turnMessageSchema.safeParse(raw.unwrapOr(undefined)).data;
     },
 
     record: async (messageId: string, turn: TurnMessage): Promise<Result<undefined, Transient>> =>

@@ -1,4 +1,5 @@
 import { messageOf, RateLimited, Transient, UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 
 import { env } from "../../../env.ts";
 import { createDomainRuntime } from "../../../lib/policy/domain-runtime.ts";
@@ -11,12 +12,14 @@ export const DISCORD_RUNTIME = createDomainRuntime({
   tools: DISCORD_TOOLS,
   configurationError: () =>
     env.DISCORD_BOT_TOKEN === undefined
-      ? new UpstreamError({
-          service: "Discord",
-          status: 401,
-          detail: "DISCORD_BOT_TOKEN is not configured",
-        })
-      : undefined,
+      ? Result.err(
+          new UpstreamError({
+            service: "Discord",
+            status: 401,
+            detail: "DISCORD_BOT_TOKEN is not configured",
+          }),
+        )
+      : Result.ok(),
   mapFailure: (cause, operation) => {
     if (
       cause instanceof RateLimited ||

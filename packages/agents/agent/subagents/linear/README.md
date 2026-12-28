@@ -53,12 +53,12 @@ workspace settings are not reachable from a chat message.
 
 Reachable without loading a skill.
 
-| Tool                      | Risk | Role   | What it does                                                                                |
-| ------------------------- | ---- | ------ | ------------------------------------------------------------------------------------------- |
-| `aggregate_issues`        | read | public | Get aggregated issue counts grouped by status, assignee, label, priority, project, or team. |
-| `retrieve_entities`       | read | public | Fetch full details for one or more entities by ID, identifier (e.g.                         |
-| `search_entities`         | read | public | Search Linear entities by keyword.                                                          |
-| `suggest_property_values` | read | public | Resolve human-readable names to Linear UUIDs for entity fields.                             |
+| Tool                      | Risk | Role      | What it does                                                                                |
+| ------------------------- | ---- | --------- | ------------------------------------------------------------------------------------------- |
+| `aggregate_issues`        | read | organizer | Get aggregated issue counts grouped by status, assignee, label, priority, project, or team. |
+| `retrieve_entities`       | read | organizer | Fetch full details for one or more entities by ID, identifier (e.g.                         |
+| `search_entities`         | read | organizer | Search Linear entities by keyword.                                                          |
+| `suggest_property_values` | read | organizer | Resolve human-readable names to Linear UUIDs for entity fields.                             |
 
 ## `comments`
 
@@ -77,7 +77,7 @@ Create, update, list, and analyze customer requests.
 | Tool                   | Risk  | Role      | What it does                                                               |
 | ---------------------- | ----- | --------- | -------------------------------------------------------------------------- |
 | `create_customer_need` | write | organizer | Create a customer request (feedback/need) attached to an issue or project. |
-| `list_customer_needs`  | read  | public    | List all customer requests with priority and creation date.                |
+| `list_customer_needs`  | read  | organizer | List all customer requests with priority and creation date.                |
 | `update_customer_need` | write | organizer | Update a customer request.                                                 |
 
 ## `cycles`
@@ -88,8 +88,8 @@ List, create, update, and archive Linear cycles (sprints).
 | --------------- | ----------- | --------- | --------------------------------------------------------- |
 | `archive_cycle` | destructive | organizer | Archive a cycle.                                          |
 | `create_cycle`  | write       | organizer | Create a new cycle for a team.                            |
-| `get_cycle`     | read        | public    | Get a single cycle's full details by ID.                  |
-| `list_cycles`   | read        | public    | List cycles (sprints) for a team or across the workspace. |
+| `get_cycle`     | read        | organizer | Get a single cycle's full details by ID.                  |
+| `list_cycles`   | read        | organizer | List cycles (sprints) for a team or across the workspace. |
 | `update_cycle`  | write       | organizer | Update a cycle's name, description, or dates.             |
 
 ## `documents`
@@ -108,7 +108,7 @@ Query, create, and update initiative status updates.
 | Tool                       | Risk  | Role      | What it does                                                                                |
 | -------------------------- | ----- | --------- | ------------------------------------------------------------------------------------------- |
 | `create_initiative_update` | write | organizer | Create an initiative status update with Markdown body and health (onTrack/atRisk/offTrack). |
-| `query_initiative_updates` | read  | public    | List recent initiative status updates with body, health, date, and URL.                     |
+| `query_initiative_updates` | read  | organizer | List recent initiative status updates with body, health, date, and URL.                     |
 | `update_initiative_update` | write | organizer | Edit an existing initiative update's body or health status.                                 |
 
 ## `initiatives`
@@ -118,17 +118,17 @@ Create/update initiatives; query initiative activity and history.
 | Tool                        | Risk  | Role      | What it does                                                                |
 | --------------------------- | ----- | --------- | --------------------------------------------------------------------------- |
 | `create_initiative`         | write | organizer | Create an initiative (strategic goal grouping multiple projects).           |
-| `list_initiatives`          | read  | public    | List all initiatives with name, status, target date, and URL.               |
-| `query_initiative_activity` | read  | public    | Fetch an initiative's change history (status changes, owner changes, etc.). |
+| `list_initiatives`          | read  | organizer | List all initiatives with name, status, target date, and URL.               |
+| `query_initiative_activity` | read  | organizer | Fetch an initiative's change history (status changes, owner changes, etc.). |
 | `update_initiative`         | write | organizer | Update an initiative by ID.                                                 |
 
 ## `issue-views`
 
 Query and analyze issue views in list or insight mode, with filters.
 
-| Tool               | Risk | Role   | What it does               |
-| ------------------ | ---- | ------ | -------------------------- |
-| `query_issue_view` | read | public | Query issues with filters. |
+| Tool               | Risk | Role      | What it does               |
+| ------------------ | ---- | --------- | -------------------------- |
+| `query_issue_view` | read | organizer | Query issues with filters. |
 
 ## `issues`
 
@@ -139,7 +139,7 @@ Create, update, delete issues; query issue activity and history.
 | `archive_issue`        | destructive | organizer | Archive an issue.                                         |
 | `create_issue`         | write       | organizer | Create a new issue.                                       |
 | `delete_issue`         | destructive | organizer | Permanently delete an issue by ID.                        |
-| `query_issue_activity` | read        | public    | Fetch an issue's field change history and comment thread. |
+| `query_issue_activity` | read        | organizer | Fetch an issue's field change history and comment thread. |
 | `unarchive_issue`      | write       | organizer | Restore an archived issue back to its previous state.     |
 | `update_issue`         | write       | organizer | Update an existing issue by ID.                           |
 
@@ -151,8 +151,8 @@ List, create, update, and delete Linear issue labels.
 | -------------- | ----------- | --------- | ---------------------------------------------- |
 | `create_label` | write       | organizer | Create a new issue label.                      |
 | `delete_label` | destructive | organizer | Delete a label.                                |
-| `get_label`    | read        | public    | Get details for a single label by ID.          |
-| `list_labels`  | read        | public    | List issue labels across the Linear workspace. |
+| `get_label`    | read        | organizer | Get details for a single label by ID.          |
+| `list_labels`  | read        | organizer | List issue labels across the Linear workspace. |
 | `update_label` | write       | organizer | Update a label's name, color, or description.  |
 
 ## `membership`
@@ -171,16 +171,16 @@ Query, create, and update project status updates.
 | Tool                    | Risk  | Role      | What it does                                                                            |
 | ----------------------- | ----- | --------- | --------------------------------------------------------------------------------------- |
 | `create_project_update` | write | organizer | Create a project status update with Markdown body and health (onTrack/atRisk/offTrack). |
-| `query_project_updates` | read  | public    | List recent project status updates with body, health, date, and URL.                    |
+| `query_project_updates` | read  | organizer | List recent project status updates with body, health, date, and URL.                    |
 | `update_project_update` | write | organizer | Edit an existing project update's body or health status.                                |
 
 ## `project-views`
 
 Query and analyze project views in list or count mode, with filters.
 
-| Tool                 | Risk | Role   | What it does                                              |
-| -------------------- | ---- | ------ | --------------------------------------------------------- |
-| `query_project_view` | read | public | List projects with lead/status/URL, or get a total count. |
+| Tool                 | Risk | Role      | What it does                                              |
+| -------------------- | ---- | --------- | --------------------------------------------------------- |
+| `query_project_view` | read | organizer | List projects with lead/status/URL, or get a total count. |
 
 ## `projects`
 
@@ -192,9 +192,9 @@ Create/update projects and milestones; query project activity.
 | `create_project`           | write       | organizer | Create a project.                                                                                              |
 | `create_project_milestone` | write       | organizer | Create a milestone inside a project.                                                                           |
 | `delete_project`           | destructive | organizer | Permanently delete a project.                                                                                  |
-| `get_project`              | read        | public    | Get a single project's details by ID — name, status, description, progress, lead, target/start dates, and URL. |
-| `query_project_activity`   | read        | public    | Fetch a project's change history, status updates, and comments.                                                |
-| `query_project_view`       | read        | public    | List projects with lead/status/URL, or get a total count.                                                      |
+| `get_project`              | read        | organizer | Get a single project's details by ID — name, status, description, progress, lead, target/start dates, and URL. |
+| `query_project_activity`   | read        | organizer | Fetch a project's change history, status updates, and comments.                                                |
+| `query_project_view`       | read        | organizer | List projects with lead/status/URL, or get a total count.                                                      |
 | `unarchive_project`        | write       | organizer | Restore an archived project.                                                                                   |
 | `update_project`           | write       | organizer | Update a project by ID.                                                                                        |
 | `update_project_milestone` | write       | organizer | Update a project milestone.                                                                                    |
@@ -211,24 +211,24 @@ Set a reminder for the current user on an issue, document, project, or initiativ
 
 List team members and manage team membership.
 
-| Tool                    | Risk        | Role   | What it does                       |
-| ----------------------- | ----------- | ------ | ---------------------------------- |
-| `add_user_to_team`      | destructive | admin  | Add a user to a Linear team.       |
-| `list_team_members`     | read        | public | List all members of a Linear team. |
-| `remove_user_from_team` | destructive | admin  | Remove a user from a Linear team.  |
+| Tool                    | Risk        | Role      | What it does                       |
+| ----------------------- | ----------- | --------- | ---------------------------------- |
+| `add_user_to_team`      | destructive | admin     | Add a user to a Linear team.       |
+| `list_team_members`     | read        | organizer | List all members of a Linear team. |
+| `remove_user_from_team` | destructive | admin     | Remove a user from a Linear team.  |
 
 ## `users`
 
 List, inspect, and manage workspace users — profiles, teams, workload, invites.
 
-| Tool                       | Risk        | Role   | What it does                                                                                                           |
-| -------------------------- | ----------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `delete_invite`            | destructive | admin  | Revoke a pending invite by ID.                                                                                         |
-| `get_user`                 | read        | public | Get a user's full profile by ID — name, email, display name, roles, timezone, current status, issue count, and profil… |
-| `get_user_assigned_issues` | read        | public | List open issues assigned to a user.                                                                                   |
-| `get_user_teams`           | read        | public | List the teams a user belongs to.                                                                                      |
-| `invite_user`              | destructive | admin  | Send a workspace invite by email.                                                                                      |
-| `list_invites`             | read        | admin  | List all pending workspace invites with email, role, who sent it, and expiry date.                                     |
-| `list_users`               | read        | public | List all workspace members.                                                                                            |
-| `suspend_user`             | destructive | admin  | Suspend a user, disabling their access.                                                                                |
-| `unsuspend_user`           | destructive | admin  | Restore a suspended user's access.                                                                                     |
+| Tool                       | Risk        | Role      | What it does                                                                                                           |
+| -------------------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `delete_invite`            | destructive | admin     | Revoke a pending invite by ID.                                                                                         |
+| `get_user`                 | read        | organizer | Get a user's full profile by ID — name, email, display name, roles, timezone, current status, issue count, and profil… |
+| `get_user_assigned_issues` | read        | organizer | List open issues assigned to a user.                                                                                   |
+| `get_user_teams`           | read        | organizer | List the teams a user belongs to.                                                                                      |
+| `invite_user`              | destructive | admin     | Send a workspace invite by email.                                                                                      |
+| `list_invites`             | read        | admin     | List all pending workspace invites with email, role, who sent it, and expiry date.                                     |
+| `list_users`               | read        | organizer | List all workspace members.                                                                                            |
+| `suspend_user`             | destructive | admin     | Suspend a user, disabling their access.                                                                                |
+| `unsuspend_user`           | destructive | admin     | Restore a suspended user's access.                                                                                     |

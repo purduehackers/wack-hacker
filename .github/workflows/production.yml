@@ -1,0 +1,43 @@
+name: Check production branch
+
+on:
+  workflow_call:
+    secrets:
+      VERCEL_TOKEN:
+        required: true
+    outputs:
+      matches:
+        value: ${{ jobs.branch.outputs.matches }}
+
+permissions:
+  contents: read
+
+jobs:
+  branch:
+    runs-on: ubuntu-latest
+    outputs:
+      matches: ${{ steps.project.outputs.matches }}
+    steps:
+      - name: Match the agent project's production branch
+        id: project
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_SCOPE: ${{ vars.VERCEL_SCOPE }}
+          AGENT_PROJECT: ${{ vars.AGENT_VERCEL_PROJECT }}
+        run: |
+          set -euo pipefail
+          test -n "$VERCEL_TOKEN"
+          test -n "$AGENT_PROJECT"
+          test -n "$VERCEL_SCOPE"
+          branch=$(curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $VERCEL_TOKEN" \
+            "https://api.vercel.com/v9/projects/$AGENT_PROJECT?slug=$VERCEL_SCOPE" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" '
+              .link | select(.type == "github" and (.org + "/" + .repo) == $repo) |
+              .productionBranch | strings | select(length > 0)')
+          if [[ "$GITHUB_REF" == "refs/heads/$branch" ]]; then
+            echo "matches=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "matches=false" >> "$GITHUB_OUTPUT"
+            echo "Production follows a different branch. Keeping the deployed gateway and commands." >> "$GITHUB_STEP_SUMMARY"
+          fi

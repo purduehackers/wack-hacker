@@ -9,7 +9,7 @@ export const delete_global_config_schema = defineTool({
   access: { risk: "destructive" },
   input: z.strictObject({ global_config_id: z.string() }),
   execute: async ({ global_config_id }) => {
-    await vercel().edgeConfig.deleteEdgeConfigSchema({
+    await vercel().globalConfig.deleteEdgeConfigSchema({
       ...TEAM,
       edgeConfigId: global_config_id,
     });

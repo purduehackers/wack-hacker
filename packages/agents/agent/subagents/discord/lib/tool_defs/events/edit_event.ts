@@ -1,25 +1,18 @@
-/* oxlint-disable unicorn/no-null -- Discord's JSON API uses null for explicit absence/field clearing. */
-
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { Result } from "better-result";
 import {
   GuildScheduledEventStatus,
   Routes,
   type RESTPatchAPIGuildScheduledEventJSONBody,
-  type RESTPatchAPIGuildScheduledEventResult,
 } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import {
-  discordSnowflakeSchema,
-  EVENT_IMAGE_MAX_BYTES,
-  guildChannel,
-  httpUrl,
-  imageDataUri,
-  isoDateTime,
-  summarizeEvent,
-} from "../../constants.ts";
+import { guildChannel } from "../../channels.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
+import { discordSnowflakeSchema, httpUrl, isoDateTime } from "../../constants.ts";
+import { eventSchema, summarizeEvent } from "../../events.ts";
+import { EVENT_IMAGE_MAX_BYTES, imageDataUri } from "../../images.ts";
 
 const EVENT_STATUSES = {
   scheduled: GuildScheduledEventStatus.Scheduled,
@@ -45,29 +38,30 @@ export const edit_event = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    if (input.channel_id !== undefined && input.channel_id !== null)
-      await guildChannel(rest, input.channel_id);
+    if (input.channel_id !== undefined && input.channel_id !== null) {
+      const channel = await guildChannel(rest, input.channel_id);
+      if (Result.isError(channel)) return channel;
+    }
     const image =
       input.image === undefined
-        ? undefined
+        ? Result.ok(undefined)
         : await imageDataUri(input.image, EVENT_IMAGE_MAX_BYTES);
-    return summarizeEvent(
-      discordObject<RESTPatchAPIGuildScheduledEventResult>(
-        await rest.patch(Routes.guildScheduledEvent(DISCORD_GUILD_ID, input.event_id), {
-          body: compact<RESTPatchAPIGuildScheduledEventJSONBody>({
-            name: input.name,
-            description: input.description,
-            scheduled_start_time: input.scheduled_start,
-            scheduled_end_time: input.scheduled_end,
-            entity_metadata:
-              input.location === undefined ? undefined : { location: input.location },
-            image,
-            status: input.status === undefined ? undefined : EVENT_STATUSES[input.status],
-            channel_id: input.channel_id,
-          }),
+    if (Result.isError(image)) return image;
+    return discordResponse(
+      eventSchema,
+      await rest.patch(Routes.guildScheduledEvent(DISCORD_GUILD_ID, input.event_id), {
+        body: compact<RESTPatchAPIGuildScheduledEventJSONBody>({
+          name: input.name,
+          description: input.description,
+          scheduled_start_time: input.scheduled_start,
+          scheduled_end_time: input.scheduled_end,
+          entity_metadata: input.location === undefined ? undefined : { location: input.location },
+          image: image.value,
+          status: input.status === undefined ? undefined : EVENT_STATUSES[input.status],
+          channel_id: input.channel_id,
         }),
-        "edit guild scheduled event",
-      ),
-    );
+      }),
+      "edit guild scheduled event",
+    ).map(summarizeEvent);
   },
 });

@@ -190,14 +190,12 @@ projections, dispatch identity, render revision, final phase/footer, token/tool
 counts, and whether terminal state settled. Channel lifecycle events mutate that
 state:
 
-- `turn.started` adopts current delivery targeting;
-- `message.appended` coalesces streaming text and periodically publishes;
-- `message.completed` closes the streaming message;
-- `actions.requested` / `action.result` maintain activity text;
-- `input.requested` creates a safe HITL projection;
-- `authorization.required/completed` manage private challenge state;
-- `turn.completed/failed` prepare terminal footer and phase;
-- `session.waiting/completed/failed` publish the terminal boundary.
+- `turn.started` adopts the current delivery target.
+- `content.delta` and `content.completed` assemble the streaming message.
+- `call.requested` and `call.settled` maintain activity text.
+- `interaction.opened` and `interaction.settled` manage questions, approvals and private sign-in challenges.
+- `turn.paused` publishes the waiting state.
+- `turn.settled` publishes the final render. A failed `session.ended` also settles the dispatch.
 
 Streaming publication is throttled to roughly 1.5 seconds. Live text is capped
 at 4,000 characters; final text at 12,000. `RenderWriter.publish()` accepts
@@ -210,8 +208,9 @@ different content fails with:
 `settleAndNotifyParked()` writes the final intent and parked marker in one Lua
 transition. Only after that durable commit does it POST the low-latency parked
 callback. Callback failure is logged and left to recovery. Terminal rendering
-uses a stable anchor plus at most four overflow messages, splits near 1,900
-characters, strips interactive controls, and removes stale overflow.
+retires input controls and removes stale overflow. [Discord work cards](work-cards.md)
+keep the original reply, attach long answers as Markdown and fall back to
+messages of up to 1,900 characters when the attachment cannot be sent.
 
 ## Render convergence
 
@@ -263,9 +262,10 @@ Public component identifiers carry opaque locators, not authority. On click:
    can acquire the dispatch/revision/request.
 5. `AgentClient.sendInteraction()` retries idempotently with the same Discord
    interaction ID.
-6. Agent ingress `interactions.claim()` binds the response digest and returns an
+6. Agent ingress `interaction.claim()` binds the response digest and returns an
    already accepted receipt on replay.
-7. Eve `send({ inputResponses: [...] })` resumes the session with current auth.
+7. Eve `respond([answer], { auth, idempotencyKey })` receives the responder's
+   current identity and roles.
 8. Both interaction and HITL receipts transition to accepted.
 
 A claim is not released when bot-to-agent forwarding exhausts its quick retries.
@@ -273,14 +273,11 @@ The seven-day dispatch/revision claim then rejects later clicks as already
 claimed; an agent-side `forwarding` receipt is likewise not reclaimed normally.
 Reset is the practical remediation for this stranded state.
 
-That stack works for question inputs. Tool approval projection currently fails
-closed earlier: it demands a policy record even for self approval, whose callback
-does not write one, and proxied child approval is looked up with the root session
-ID rather than the child session ID used by the writer. No fallback control is
-published. See the [policy limitation](eve-policy-and-integrations.md#known-discord-approval-projection-limitation).
-
-In the intended post-projection path, the persisted second-party policy, not the
-button, binds requester, tool, risk, minimum approver role, session and call ID.
+For [delegated approvals](eve-policy-and-integrations.md#discord-approval-controls),
+the parent interaction routes the response. The originating session and tool
+call identify the action. Self approvals are addressed to the requester.
+The persisted second-party policy binds requester, tool, risk, minimum
+approver role, session and call ID.
 Requester and approver must be distinct and both retain sufficient current roles.
 Execution remains owned by the original requester; audit `decidedBy` names the
 approver.

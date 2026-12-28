@@ -1,18 +1,13 @@
 /**
- * Discord embeds queued for one reply.
- *
- * A tool can't write to Discord itself without racing the bot's renderer, so
- * it leaves its embed here under the turn's dispatch id. The render publisher
- * reads them when the turn completes and the bot sets them on the final reply,
- * the same way chart files ride along as attachments.
- *
- * Entries are keyed by tool call, so a retried call replaces its own embed
- * instead of adding a second copy.
+ * @fileoverview Only the bot renderer writes the final Discord message.
+ * Tools queue embeds by call ID so a retry replaces its own card.
  */
-
+import { InvalidInput, InvariantViolated, Transient, messageOf } from "@repo/shared/errors";
+import { stored } from "@repo/shared/json";
 import type { RedisClient } from "@repo/shared/redis";
 import { MAX_EMBEDS, renderEmbedSchema, renderEmbedsSchema } from "@repo/shared/wire";
 import type { RenderEmbed } from "@repo/shared/wire";
+import { Result } from "better-result";
 import { z } from "zod";
 
 const PREFIX = "wack:render-embeds:v1:";
@@ -20,7 +15,7 @@ const TTL_SECONDS = 24 * 60 * 60;
 
 export type EmbedStore = Pick<RedisClient, "eval">;
 
-const queued = z.object({ at: z.number(), embed: renderEmbedSchema });
+const queued = stored(z.object({ at: z.number(), embed: renderEmbedSchema }));
 
 const QUEUE_SCRIPT = `
 if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 and redis.call('HLEN', KEYS[1]) >= tonumber(ARGV[3]) then
@@ -37,27 +32,42 @@ export async function queueEmbed(
   dispatchId: string,
   key: string,
   embed: RenderEmbed,
-): Promise<boolean> {
-  const value = JSON.stringify({ at: Date.now(), embed: renderEmbedSchema.parse(embed) });
-  const added = await redis.eval(
-    QUEUE_SCRIPT,
-    [PREFIX + dispatchId],
-    [key, value, MAX_EMBEDS, TTL_SECONDS],
-  );
-  return added === 1;
+): Promise<Result<boolean, InvalidInput | Transient>> {
+  const parsed = renderEmbedSchema.safeParse(embed);
+  if (!parsed.success)
+    return Result.err(
+      new InvalidInput({
+        subject: "Discord embed",
+        issues: parsed.error.issues.map((issue) => issue.message),
+      }),
+    );
+  const value = JSON.stringify({ at: Date.now(), embed: parsed.data });
+  const added = await Result.tryPromise({
+    try: () =>
+      redis.eval(QUEUE_SCRIPT, [PREFIX + dispatchId], [key, value, MAX_EMBEDS, TTL_SECONDS]),
+    catch: (cause) => new Transient({ operation: "queue reply embed", detail: messageOf(cause) }),
+  });
+  return added.map((flag) => flag === 1);
 }
 
-/**
- * The reply's embeds in the order they were queued. Later embeds are dropped
- * if together they would pass Discord's character budget.
- */
+/** Keep the earliest cards that fit within Discord's character budget. */
 export async function deliveryEmbeds(
   redis: EmbedStore,
   dispatchId: string,
-): Promise<RenderEmbed[] | undefined> {
-  const raw = await redis.eval("return redis.call('HVALS', KEYS[1])", [PREFIX + dispatchId], []);
-  const entries = z.array(z.unknown()).catch([]).parse(raw);
-  const embeds = entries
+): Promise<Result<RenderEmbed[] | undefined, Transient | InvariantViolated>> {
+  const raw = await Result.tryPromise({
+    try: () => redis.eval("return redis.call('HVALS', KEYS[1])", [PREFIX + dispatchId], []),
+    catch: (cause) => new Transient({ operation: "read reply embeds", detail: messageOf(cause) }),
+  });
+  if (Result.isError(raw)) return Result.err(raw.error);
+  if (!Array.isArray(raw.value))
+    return Result.err(
+      new InvariantViolated({
+        invariant: "Redis HVALS returns an array",
+        detail: dispatchId,
+      }),
+    );
+  const embeds = raw.value
     .flatMap((entry) => {
       const parsed = queued.safeParse(entry);
       return parsed.success ? [parsed.data] : [];
@@ -65,5 +75,5 @@ export async function deliveryEmbeds(
     .toSorted((a, b) => a.at - b.at)
     .map((entry) => entry.embed);
   while (embeds.length > 0 && !renderEmbedsSchema.safeParse(embeds).success) embeds.pop();
-  return embeds.length === 0 ? undefined : embeds;
+  return Result.ok(embeds.length === 0 ? undefined : embeds);
 }

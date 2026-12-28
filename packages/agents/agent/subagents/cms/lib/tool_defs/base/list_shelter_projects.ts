@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { paginationQuery, payload, wrapPayloadError } from "../../client.ts";
-import { paginationInputShape, projectShelter } from "../../constants.ts";
+import { paginationQuery, payload, projectPage } from "../../client.ts";
+import { paginationInputShape } from "../../constants.ts";
+import { projectShelter } from "../../projections.ts";
 
 export const list_shelter_projects = defineTool({
   description:
@@ -13,20 +14,11 @@ export const list_shelter_projects = defineTool({
     visible_only: z.boolean().optional(),
   }),
   execute: async ({ visible_only, ...input }) => {
-    try {
-      const res = await payload.find({
-        collection: "shelter-projects",
-        ...paginationQuery(input),
-        ...(visible_only ? { where: { visible: { equals: true } } } : {}),
-      });
-      return JSON.stringify({
-        total_docs: res.totalDocs,
-        total_pages: res.totalPages,
-        page: res.page,
-        docs: res.docs.map(projectShelter),
-      });
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const res = await payload.find({
+      collection: "shelter-projects",
+      ...paginationQuery(input),
+      ...(visible_only && { where: { visible: { equals: true } } }),
+    });
+    return res.map((page) => projectPage(page, projectShelter));
   },
 });

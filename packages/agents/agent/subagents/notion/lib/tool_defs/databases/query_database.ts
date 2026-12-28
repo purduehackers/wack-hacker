@@ -1,10 +1,15 @@
-import type { QueryDataSourceParameters } from "@notionhq/client/build/src/api-endpoints";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion, resolveDataSourceId } from "../../client.ts";
-import { isQueryFilter, isQuerySorts } from "../../notion-input.ts";
+import {
+  dataSourceQuery,
+  invalidNotionInput,
+  isQueryFilter,
+  isQuerySorts,
+} from "../../notion-input.ts";
 import { cursorPaginationInputShape, notionSortSchema } from "../../shared-constants.ts";
 
 export const query_database = defineTool({
@@ -20,19 +25,14 @@ export const query_database = defineTool({
   }),
   execute: async ({ database_id, filter, sorts, page_size, start_cursor }) => {
     if (filter !== undefined && !isQueryFilter(filter)) {
-      return { error: "Invalid Notion database filter" };
+      return invalidNotionInput("Use a property or timestamp condition in each filter branch");
     }
     if (sorts !== undefined && !isQuerySorts(sorts)) {
-      return { error: "Invalid Notion database sorts" };
+      return invalidNotionInput("Choose one property or timestamp per sort");
     }
     const dataSourceId = await resolveDataSourceId(database_id);
-    const params: QueryDataSourceParameters = {
-      data_source_id: dataSourceId,
-      ...(filter === undefined ? {} : { filter }),
-      ...(sorts === undefined ? {} : { sorts }),
-      page_size: page_size ?? 25,
-      ...(start_cursor === undefined ? {} : { start_cursor }),
-    };
+    if (Result.isError(dataSourceId)) return dataSourceId;
+    const params = dataSourceQuery(dataSourceId.value, { filter, sorts, page_size, start_cursor });
 
     const result = await notion.dataSources.query(params);
     return {

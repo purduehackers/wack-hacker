@@ -14,8 +14,7 @@ export const update_company_next_followup = defineTool({
   execute: async ({ company_id, date }) => {
     const page = await notion.pages.update({
       page_id: company_id,
-      // oxlint-disable-next-line unicorn/no-null -- Notion clears a date property only when the request body sends an explicit null
-      properties: { "Next Follow-up": date ? { date: { start: date } } : { date: null } },
+      properties: { "Next Follow-up": { date: date === null ? date : { start: date } } },
     });
     return { id: page.id, next_followup: date };
   },

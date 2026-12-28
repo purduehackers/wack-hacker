@@ -1,24 +1,13 @@
-/* oxlint-disable unicorn/no-null -- Discord's JSON API uses null for explicit absence/field clearing. */
-
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import {
-  Routes,
-  type RESTPatchAPIGuildRoleJSONBody,
-  type RESTPatchAPIGuildRolePositionsJSONBody,
-  type RESTPatchAPIGuildRoleResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTPatchAPIGuildRoleJSONBody } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import {
-  hexColor,
-  httpUrl,
-  imageDataUri,
-  positionedRole,
-  roleId,
-  summarizeRole,
-} from "../../constants.ts";
+import { compact, discordResponse, discordRest, malformedDiscordResponse } from "../../client.ts";
+import { hexColor, httpUrl, roleId } from "../../constants.ts";
+import { imageDataUri } from "../../images.ts";
+import { roleSchema, positionRole } from "../../roles.ts";
 
 export const edit_role = defineTool({
   access: { risk: "destructive" },
@@ -36,9 +25,14 @@ export const edit_role = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    const icon =
-      input.icon === undefined || input.icon === null ? input.icon : await imageDataUri(input.icon);
-    const role = discordObject<RESTPatchAPIGuildRoleResult>(
+    let icon = input.icon;
+    if (icon !== undefined && icon !== null) {
+      const image = await imageDataUri(icon);
+      if (Result.isError(image)) return image;
+      icon = image.value;
+    }
+    const role = discordResponse(
+      roleSchema,
       await rest.patch(Routes.guildRole(DISCORD_GUILD_ID, input.role_id), {
         body: compact<RESTPatchAPIGuildRoleJSONBody>({
           name: input.name,
@@ -51,15 +45,9 @@ export const edit_role = defineTool({
       }),
       "edit guild role",
     );
-    if (input.position === undefined) return summarizeRole(role);
-    const positioned = positionedRole(
-      await rest.patch(Routes.guildRoles(DISCORD_GUILD_ID), {
-        body: [
-          { id: input.role_id, position: input.position },
-        ] satisfies RESTPatchAPIGuildRolePositionsJSONBody,
-      }),
-      input.role_id,
-    );
-    return summarizeRole(positioned);
+    if (Result.isError(role)) return role;
+    if (role.value.id !== input.role_id)
+      return Result.err(malformedDiscordResponse("edit guild role"));
+    return positionRole(rest, role.value, input.position);
   },
 });

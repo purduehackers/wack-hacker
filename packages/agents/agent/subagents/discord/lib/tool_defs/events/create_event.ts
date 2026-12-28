@@ -1,24 +1,19 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { Result } from "better-result";
 import {
   GuildScheduledEventEntityType,
   GuildScheduledEventPrivacyLevel,
   Routes,
   type RESTPostAPIGuildScheduledEventJSONBody,
-  type RESTPostAPIGuildScheduledEventResult,
 } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import {
-  discordSnowflakeSchema,
-  EVENT_IMAGE_MAX_BYTES,
-  guildChannel,
-  httpUrl,
-  imageDataUri,
-  isoDateTime,
-  summarizeEvent,
-} from "../../constants.ts";
+import { guildChannel } from "../../channels.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
+import { discordSnowflakeSchema, httpUrl, isoDateTime } from "../../constants.ts";
+import { eventSchema, summarizeEvent } from "../../events.ts";
+import { EVENT_IMAGE_MAX_BYTES, imageDataUri } from "../../images.ts";
 
 const EVENT_TYPES = {
   stage: GuildScheduledEventEntityType.StageInstance,
@@ -26,11 +21,7 @@ const EVENT_TYPES = {
   external: GuildScheduledEventEntityType.External,
 } as const;
 
-/**
- * Discord's three event kinds take mutually exclusive fields, and rejecting the
- * wrong combination here names the missing field rather than returning a 400
- * the model has to guess at.
- */
+/** Validate the fields for each type of scheduled event. */
 const eventCreate = z
   .strictObject({
     name: z.string().trim().min(1).max(100),
@@ -78,29 +69,31 @@ export const create_event = defineTool({
   input: eventCreate,
   execute: async (input) => {
     const rest = discordRest();
-    if (input.channel_id !== undefined) await guildChannel(rest, input.channel_id);
+    if (input.channel_id !== undefined) {
+      const channel = await guildChannel(rest, input.channel_id);
+      if (Result.isError(channel)) return channel;
+    }
     const image =
       input.image === undefined
-        ? undefined
+        ? Result.ok(undefined)
         : await imageDataUri(input.image, EVENT_IMAGE_MAX_BYTES);
-    return summarizeEvent(
-      discordObject<RESTPostAPIGuildScheduledEventResult>(
-        await rest.post(Routes.guildScheduledEvents(DISCORD_GUILD_ID), {
-          body: compact<RESTPostAPIGuildScheduledEventJSONBody>({
-            name: input.name,
-            description: input.description,
-            scheduled_start_time: input.scheduled_start,
-            scheduled_end_time: input.scheduled_end,
-            privacy_level: GuildScheduledEventPrivacyLevel.GuildOnly,
-            entity_type: EVENT_TYPES[input.type],
-            channel_id: input.channel_id,
-            entity_metadata:
-              input.location === undefined ? undefined : { location: input.location },
-            image,
-          }),
+    if (Result.isError(image)) return image;
+    return discordResponse(
+      eventSchema,
+      await rest.post(Routes.guildScheduledEvents(DISCORD_GUILD_ID), {
+        body: compact<RESTPostAPIGuildScheduledEventJSONBody>({
+          name: input.name,
+          description: input.description,
+          scheduled_start_time: input.scheduled_start,
+          scheduled_end_time: input.scheduled_end,
+          privacy_level: GuildScheduledEventPrivacyLevel.GuildOnly,
+          entity_type: EVENT_TYPES[input.type],
+          channel_id: input.channel_id,
+          entity_metadata: input.location === undefined ? undefined : { location: input.location },
+          image: image.value,
         }),
-        "create guild scheduled event",
-      ),
-    );
+      }),
+      "create guild scheduled event",
+    ).map(summarizeEvent);
   },
 });

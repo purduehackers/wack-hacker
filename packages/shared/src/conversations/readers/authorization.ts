@@ -1,5 +1,3 @@
-/** Reads of the authorization challenges hanging off a dispatch. Never writes. */
-
 import type { InvalidInput } from "../../errors.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import { Result } from "../../result/index.ts";
@@ -8,6 +6,7 @@ import { decodeAuthorizationChallenge } from "../../wire.ts";
 import { redisValue } from "../io.ts";
 import { authorizationChallengeKey } from "../keys.ts";
 
+/** Read a dispatch's pending challenges without consuming a connection request. */
 export class AuthorizationReader {
   private readonly redis: Pick<RedisClient, "get">;
 
@@ -15,12 +14,7 @@ export class AuthorizationReader {
     this.redis = redis;
   }
 
-  /**
-   * The challenge behind one authorization button.
-   *
-   * Absent is ordinary: a challenge outlives neither its own expiry nor the
-   * connection completing, so the caller tells the person it has gone stale.
-   */
+  /** Expiry or a successful connection makes the original button stale. */
   async challenge(
     dispatchId: string,
     authorizationId: string,

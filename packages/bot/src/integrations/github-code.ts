@@ -1,7 +1,12 @@
-import { messageOf, Transient, UpstreamError } from "@repo/shared/errors";
+/**
+ * @fileoverview
+ * Discord previews only show code that GitHub serves to anonymous readers.
+ * A branch needs a separate visibility check. A commit needs a fresh contents response even on a cache hit.
+ */
+import { InvalidInput, messageOf, Transient, UpstreamError } from "@repo/shared/errors";
 import { jsonCodec } from "@repo/shared/json";
-import { Result } from "@repo/shared/result";
 import { sliceText } from "@repo/shared/text";
+import { Result } from "better-result";
 import type { APIEmbed } from "discord.js";
 import { z } from "zod";
 
@@ -28,58 +33,63 @@ export interface GitHubCodeLink {
   readonly endLine: number;
 }
 
-function parseLink(value: string): GitHubCodeLink | undefined {
-  const url = URL.parse(value.replace(/[)\].,;!]+$/, ""));
-  if (!url || url.origin !== "https://github.com" || url.username !== "" || url.password !== "")
-    return undefined;
-
-  const path = /^\/([\w-]{1,39})\/([\w.-]{1,100})\/blob\/(.+)$/.exec(url.pathname);
-  const range = /^#L(\d+)(?:-L(\d+))?$/.exec(url.hash);
-  const [, owner, repo, blobPath] = path ?? [];
-  if (!owner || !repo || !blobPath || !range) return undefined;
-  if (repo === "." || repo === ".." || !blobPath.includes("/")) return undefined;
-
-  const startLine = Number(range[1]);
-  const endLine = Number(range[2] ?? range[1]);
-  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)) return undefined;
-  if (startLine < 1 || endLine < startLine) return undefined;
-
-  const decoded = Result.try(() => decodeURIComponent(blobPath));
-  if (Result.isError(decoded)) return undefined;
+function safeBlobPath(path: string): boolean {
+  const decoded = Result.try(() => decodeURIComponent(path));
+  if (Result.isError(decoded)) return false;
   if (
     decoded.value
       .split("")
       .some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
   )
-    return undefined;
-  if (decoded.value.split("/").some((part) => part === "" || part === "." || part === ".."))
-    return undefined;
-
-  const repository = `${owner}/${repo}`;
-  const anchor = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`;
-  return {
-    url: `https://github.com/${repository}/blob/${blobPath}#${anchor}`,
-    repository,
-    blobPath,
-    startLine,
-    endLine,
-  };
+    return false;
+  return decoded.value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
+function validLineRange(start: number, end: number): boolean {
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 1 && end >= start;
+}
+
+/** Ignore code spans and links where the author explicitly suppressed the preview. */
 export function findGitHubCodeLinks(content: string): GitHubCodeLink[] {
   const visible = content.replace(/(`+)[\s\S]*?\1|<https?:\/\/[^>]+>/g, "");
   const unique = new Map<string, GitHubCodeLink>();
   for (const match of visible.matchAll(/https?:\/\/[^\s<>`]+/gi)) {
-    const link = parseLink(match[0]);
-    if (link) unique.set(link.url, link);
+    const url = URL.parse(match[0].replace(/[)\].,;!]+$/, ""));
+    if (!url || url.origin !== "https://github.com" || url.username !== "" || url.password !== "")
+      continue;
+
+    const path = /^\/([\w-]{1,39})\/([\w.-]{1,100})\/blob\/(.+)$/.exec(url.pathname);
+    const range = /^#L(\d+)(?:-L(\d+))?$/.exec(url.hash);
+    const [, owner, repo, blobPath] = path ?? [];
+    if (!owner || !repo || !blobPath || !range) continue;
+    if (repo === "." || repo === ".." || !blobPath.includes("/")) continue;
+
+    const startLine = Number(range[1]);
+    const endLine = Number(range[2] ?? range[1]);
+    if (!validLineRange(startLine, endLine) || !safeBlobPath(blobPath)) continue;
+
+    const repository = `${owner}/${repo}`;
+    const anchor = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`;
+    const canonical = `https://github.com/${repository}/blob/${blobPath}#${anchor}`;
+    unique.set(canonical, {
+      url: canonical,
+      repository,
+      blobPath,
+      startLine,
+      endLine,
+    });
     if (unique.size === MAX_PREVIEWS) break;
   }
   return [...unique.values()];
 }
 
-/** Bound the stream, not just Content-Length, which may be missing or compressed. */
-async function readText(response: Response): Promise<string | undefined> {
-  if (!response.body) return undefined;
+function invalidPreview(issue: string) {
+  return new InvalidInput({ subject: "GitHub code preview", issues: [issue] });
+}
+
+/** Count actual bytes because Content-Length can omit the cost of decompression. */
+async function readText(response: Response): Promise<Result<string, InvalidInput>> {
+  if (!response.body) return Result.err(invalidPreview("missing response body"));
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -88,7 +98,7 @@ async function readText(response: Response): Promise<string | undefined> {
       const next = await reader.read();
       if (next.done) break;
       bytes += next.value.byteLength;
-      if (bytes > MAX_FILE_BYTES) return undefined;
+      if (bytes > MAX_FILE_BYTES) return Result.err(invalidPreview("file exceeds preview limit"));
       chunks.push(next.value);
     }
   } finally {
@@ -99,8 +109,9 @@ async function readText(response: Response): Promise<string | undefined> {
   const decoded = Result.try(() =>
     new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
   );
-  if (Result.isError(decoded) || decoded.value.includes("\u0000")) return undefined;
-  return decoded.value;
+  if (Result.isError(decoded) || decoded.value.includes("\u0000"))
+    return Result.err(invalidPreview("binary or invalid UTF-8 file"));
+  return Result.ok(decoded.value);
 }
 
 const LANGUAGES = new Map([
@@ -118,10 +129,15 @@ const LANGUAGES = new Map([
   ["cs", "csharp"],
 ]);
 
+/** Skip stale line numbers and snippets that cannot fit the Discord message budget. */
 export function buildGitHubCodeEmbed(link: GitHubCodeLink, source: string): APIEmbed | undefined {
+  return renderSnippet(link, source).unwrapOr(undefined);
+}
+
+function renderSnippet(link: GitHubCodeLink, source: string): Result<APIEmbed, InvalidInput> {
   const lines = source.replaceAll("\r\n", "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
-  if (link.endLine > lines.length) return undefined;
+  if (link.endLine > lines.length) return Result.err(invalidPreview("line beyond end of file"));
 
   const lastLine = Math.min(link.endLine, link.startLine + MAX_LINES - 1);
   const code = lines
@@ -135,8 +151,9 @@ export function buildGitHubCodeEmbed(link: GitHubCodeLink, source: string): APIE
     link.startLine === link.endLine ? `:${link.startLine}` : `:${link.startLine}-${link.endLine}`;
   // Only a full commit SHA gives us an unambiguous ref/path boundary. Preserve
   // branch and tag refs rather than mistake part of a slash-containing ref for a directory.
-  const path = decodeURIComponent(link.blobPath.replace(/^[a-f\d]{40}\//i, ""));
-  const title = `${sliceText(path, 256 - range.length)}${range}`;
+  const path = Result.try(() => decodeURIComponent(link.blobPath.replace(/^[a-f\d]{40}\//i, "")));
+  if (Result.isError(path)) return Result.err(invalidPreview("invalid path encoding"));
+  const title = `${sliceText(path.value, 256 - range.length)}${range}`;
   const footer = `${link.repository} | Added by GitHub`;
   const truncated = lastLine < link.endLine || code.length > MAX_CODE_CHARS;
   const more = truncated ? `\n[Show more…](<${link.url}>)` : "";
@@ -146,10 +163,10 @@ export function buildGitHubCodeEmbed(link: GitHubCodeLink, source: string): APIE
     MAX_CODE_CHARS,
     MAX_EMBED_CHARS - title.length - footer.length - language.length - more.length - 10,
   );
-  if (budget < 1) return undefined;
+  if (budget < 1) return Result.err(invalidPreview("link exceeds embed budget"));
   const snippet = truncated ? `${sliceText(code, budget)}\n…` : code;
 
-  return {
+  return Result.ok({
     color: 0x24292f,
     title,
     url: link.url,
@@ -158,7 +175,7 @@ export function buildGitHubCodeEmbed(link: GitHubCodeLink, source: string): APIE
       text: footer,
       icon_url: "https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png",
     },
-  };
+  });
 }
 
 type GitHubCodeError = Transient | UpstreamError;
@@ -173,49 +190,62 @@ async function fetchText(
   request: GitHubRequest,
   url: string,
   signal: AbortSignal,
-  options: { readonly accept?: string; readonly cached?: TextResponse } = {},
-): Promise<TextResponse | undefined> {
-  const { cached } = options;
-  const response = await request(url, {
-    headers: {
-      Accept: options.accept ?? "application/vnd.github+json",
-      "User-Agent": "wack-hacker-code-preview",
-      ...(cached?.etag === undefined ? {} : { "If-None-Match": cached.etag }),
+  options?: { readonly accept: string; readonly cached: TextResponse | undefined },
+): Promise<Result<TextResponse | undefined, GitHubCodeError>> {
+  const cached = options?.cached;
+  const headers = {
+    Accept: options?.accept ?? "application/vnd.github+json",
+    "User-Agent": "wack-hacker-code-preview",
+  };
+  const loaded = await Result.tryPromise({
+    try: async (): Promise<Result<TextResponse | undefined, UpstreamError>> => {
+      const response = await request(url, {
+        headers:
+          cached?.etag === undefined ? headers : { ...headers, "If-None-Match": cached.etag },
+        credentials: "omit",
+        redirect: "error",
+        signal,
+      });
+      // Only a successful conditional request authorizes reuse of cached code.
+      if (response.status === 304 && cached?.etag !== undefined) {
+        await response.body?.cancel();
+        return Result.ok(cached);
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 404) return Result.ok(undefined);
+        const limits = ["retry-after", "x-ratelimit-remaining", "x-ratelimit-reset"]
+          .flatMap((name) => {
+            const value = response.headers.get(name);
+            return value === null ? [] : [`${name}=${value}`];
+          })
+          .join(", ");
+        return Result.err(
+          new UpstreamError({
+            service: "github-code",
+            status: response.status,
+            detail: `code preview request failed${limits ? `; ${limits}` : ""}`,
+          }),
+        );
+      }
+      // GitHub returns directory listings as JSON even for raw requests.
+      if (
+        options?.accept === RAW_MEDIA_TYPE &&
+        response.headers.get("content-type")?.split(";")[0] !== RAW_MEDIA_TYPE
+      ) {
+        await response.body?.cancel();
+        return Result.ok(undefined);
+      }
+      const text = await readText(response);
+      if (Result.isError(text)) return Result.ok(undefined);
+      return Result.ok({ text: text.value, etag: response.headers.get("etag") ?? undefined });
     },
-    credentials: "omit",
-    redirect: "error",
-    signal,
+    catch: (cause) =>
+      cause instanceof UpstreamError
+        ? cause
+        : new Transient({ operation: "fetch GitHub code preview", detail: messageOf(cause) }),
   });
-  // Only a successful conditional request authorizes reuse of cached code.
-  if (response.status === 304 && cached?.etag !== undefined) {
-    await response.body?.cancel();
-    return cached;
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 404) return undefined;
-    const limits = ["retry-after", "x-ratelimit-remaining", "x-ratelimit-reset"]
-      .flatMap((name) => {
-        const value = response.headers.get(name);
-        return value === null ? [] : [`${name}=${value}`];
-      })
-      .join(", ");
-    throw new UpstreamError({
-      service: "github-code",
-      status: response.status,
-      detail: `code preview request failed${limits ? `; ${limits}` : ""}`,
-    });
-  }
-  // Directory listings use JSON even when the raw media type is requested.
-  if (
-    options.accept === RAW_MEDIA_TYPE &&
-    response.headers.get("content-type")?.split(";")[0] !== RAW_MEDIA_TYPE
-  ) {
-    await response.body?.cancel();
-    return undefined;
-  }
-  const text = await readText(response);
-  return text === undefined ? undefined : { text, etag: response.headers.get("etag") ?? undefined };
+  return Result.flatten(loaded);
 }
 
 function cacheSource(cache: Map<string, TextResponse>, key: string, value: TextResponse) {
@@ -229,67 +259,69 @@ function cacheSource(cache: Map<string, TextResponse>, key: string, value: TextR
   }
 }
 
-async function fetchBranch(request: GitHubRequest, link: GitHubCodeLink) {
+async function fetchBranch(
+  request: GitHubRequest,
+  link: GitHubCodeLink,
+): Promise<Result<string | undefined, GitHubCodeError>> {
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
   const metadata = fetchText(request, `https://api.github.com/repos/${link.repository}`, signal);
-  // Settle early download failures while the public visibility check is pending.
-  const download = Result.tryPromise({
-    try: () =>
-      fetchText(
-        request,
-        `https://raw.githubusercontent.com/${link.repository}/${link.blobPath}`,
-        signal,
-      ),
-    catch: (cause) => cause,
-  });
+  // Fetch both in parallel, but withhold the source until GitHub confirms public access.
+  const download = fetchText(
+    request,
+    `https://raw.githubusercontent.com/${link.repository}/${link.blobPath}`,
+    signal,
+  );
   try {
     const repository = await metadata;
-    if (!repository || !publicRepository.safeParse(repository.text).success) return undefined;
-    const result = await download;
-    if (Result.isError(result)) throw result.error;
-    return result.value?.text;
+    if (Result.isError(repository)) return Result.err(repository.error);
+    if (!repository.value || !publicRepository.safeParse(repository.value.text).success)
+      return Result.ok(undefined);
+    return Result.map(await download, (file) => file?.text);
   } finally {
     controller.abort();
   }
 }
 
+/** Share active downloads. Recheck anonymous read access before each later preview. */
 export function createGitHubCodeClient(deps: { readonly request?: GitHubRequest } = {}) {
   const request = deps.request ?? fetch;
   const cache = new Map<string, TextResponse>();
   const pending = new Map<string, Promise<Result<string | undefined, GitHubCodeError>>>();
 
+  async function loadSource(link: GitHubCodeLink, key: string) {
+    const [, commit, path] = /^([a-f\d]{40})\/(.+)$/i.exec(link.blobPath) ?? [];
+    if (!commit || !path) return fetchBranch(request, link);
+
+    // Anonymous contents requests establish public access and retrieve code together.
+    const cached = cache.get(key);
+    cache.delete(key);
+    const file = await fetchText(
+      request,
+      `https://api.github.com/repos/${link.repository}/contents/${path}?ref=${commit}`,
+      AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      { accept: RAW_MEDIA_TYPE, cached },
+    );
+    return Result.map(file, (value) => {
+      if (value?.etag !== undefined) cacheSource(cache, key, value);
+      return value?.text;
+    });
+  }
+
   return {
-    preview: async (link: GitHubCodeLink) => {
+    preview: async (
+      link: GitHubCodeLink,
+    ): Promise<Result<APIEmbed | undefined, GitHubCodeError>> => {
       const key = `${link.repository.toLowerCase()}/${link.blobPath}`;
       let loading = pending.get(key);
       if (!loading) {
-        loading = Result.tryPromise({
-          try: async () => {
-            const [, commit, path] = /^([a-f\d]{40})\/(.+)$/i.exec(link.blobPath) ?? [];
-            if (!commit || !path) return fetchBranch(request, link);
-
-            // Anonymous contents requests establish public access and retrieve code together.
-            const cached = cache.get(key);
-            cache.delete(key);
-            const file = await fetchText(
-              request,
-              `https://api.github.com/repos/${link.repository}/contents/${path}?ref=${commit}`,
-              AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-              { accept: RAW_MEDIA_TYPE, ...(cached && { cached }) },
-            );
-            if (file?.etag !== undefined) cacheSource(cache, key, file);
-            return file?.text;
-          },
-          catch: (cause) =>
-            cause instanceof UpstreamError
-              ? cause
-              : new Transient({ operation: "fetch GitHub code preview", detail: messageOf(cause) }),
-        }).finally(() => pending.delete(key));
+        loading = loadSource(link, key).finally(() => pending.delete(key));
         pending.set(key, loading);
       }
-      return Result.map(await loading, (source) =>
-        source === undefined ? undefined : buildGitHubCodeEmbed(link, source),
+      const loaded = await loading;
+      if (Result.isError(loaded)) return Result.err(loaded.error);
+      return Result.ok(
+        loaded.value === undefined ? undefined : buildGitHubCodeEmbed(link, loaded.value),
       );
     },
   };

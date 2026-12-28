@@ -1,16 +1,11 @@
 /**
- * What the bot has painted into Discord for one delivery.
- *
- * The counterpart to the intent: the agent publishes what it wants shown, this
- * records what is actually on screen. Keeping them apart is what lets a paint be
- * retried without duplicating messages — the projection says which message ids
- * already exist and what they currently say, so a retry edits rather than posts.
+ * The agent publishes the desired reply. This projection tracks the messages Discord already shows.
+ * Message IDs and content hashes let a retry edit the existing messages without duplicates.
  */
 
 import { z } from "zod";
 
 import { contentHash, discordSnowflake } from "../../formats.ts";
-import { jsonCodec } from "../../json.ts";
 import type { DeliveryPayload, RenderTarget } from "../../wire.ts";
 
 export const renderProjectionSchema = z.object({
@@ -22,29 +17,24 @@ export const renderProjectionSchema = z.object({
   embedMessageId: discordSnowflake.optional(),
   anchorMessageId: discordSnowflake.optional(),
   anchorContentHash: contentHash.optional(),
+  /** Advance the nonce after a deletion and keep it stable across retries. */
+  anchorGeneration: z.int().nonnegative().optional(),
+  /** Preserve the original title once the reply becomes a card. */
+  workCard: z.strictObject({ title: z.string().min(1).max(120) }).optional(),
   /**
-   * The message carrying an input request's prose and buttons.
-   *
-   * Separate from the anchor because the anchor is edited on every streaming
-   * tick, and Discord does not notify anyone for an edit — a mention added that
-   * way never pings the person being asked for input.
+   * Input requests need their own message. Discord does not notify a person
+   * when the bot adds a mention through an edit to the streaming reply.
    */
   hitlMessageId: discordSnowflake.optional(),
   hitlContentHash: contentHash.optional(),
   /**
-   * Which request `hitlMessageId` is asking about.
-   *
-   * A turn can ask more than once — an input request, then a tool approval for
-   * what the answer led to. A change in this value means "post a new message",
-   * not "edit", so the record of what was already answered is not lost.
+   * The same turn can ask a question and then request approval.
+   * Each new request gets a separate message so the earlier answer stays visible.
    */
   hitlRequestKey: z.string().min(1).max(128).optional(),
   /**
-   * What a subagent is doing, as read off its own stream.
-   *
-   * The one bot-owned field here: the agent is suspended while the child runs,
-   * which is the whole reason this exists, so the follower writes it and the
-   * renderer merges it in. The intent stays the agent's alone.
+   * The bot follows the child stream while the parent waits.
+   * Progress belongs here so the bot never overwrites the agent's intent.
    */
   subagentActivity: z.string().min(1).max(200).optional(),
   overflow: z
@@ -53,20 +43,13 @@ export const renderProjectionSchema = z.object({
   appliedRevision: z.int().nonnegative(),
 });
 
-/** One declaration owns both directions, so a bad id fails at the write. */
-export const projectionCodec = jsonCodec(renderProjectionSchema);
-
 export type StoredRenderProjection = z.output<typeof renderProjectionSchema>;
 
-/** What the bot has painted. `appliedRevision` is stamped on at write time. */
+/** The writer adds the revision at commit time. */
 export type RenderProjection = Omit<StoredRenderProjection, "appliedRevision">;
 
 /**
- * Where a paint ended up.
- *
- * The delivery machine treats both alike: one means Discord shows the final
- * state, the other means it never can. A turn held open waiting for a paint that
- * cannot happen is the wedge this distinction prevents.
+ * Both outcomes release the delivery. A permanent failure must let the next turn proceed.
  */
 export const RenderOutcome = { Applied: "applied", Discarded: "discarded" } as const;
 export type RenderOutcome = (typeof RenderOutcome)[keyof typeof RenderOutcome];
@@ -75,25 +58,20 @@ export type RenderOutcome = (typeof RenderOutcome)[keyof typeof RenderOutcome];
 export const RENDER_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**
- * Where a delivery may be painted, fixed at the moment it is queued.
- *
- * Immutable for the life of the delivery, which is what lets a paint retry
- * without re-deriving a channel that may since have changed. Built here rather
- * than in the delivery writer that stores it, so one place owns the shape.
+ * Freeze the Discord destination on admission so retries cannot change channels.
+ * Thread replies retain the parent channel for authorization checks.
  */
 export function renderTargetFor(delivery: DeliveryPayload): RenderTarget {
-  return {
+  const target: RenderTarget = {
     dispatchId: delivery.dispatchId,
     continuationKey: delivery.continuationKey,
     messageId: delivery.messageId,
     channelId: delivery.thread?.id ?? delivery.channel.id,
     authChannelId: delivery.channel.id,
-    ...(delivery.thread === undefined ? {} : { authThreadId: delivery.thread.id }),
     requesterUserId: delivery.principal.userId,
-    // Without an anchor there is nothing to edit, so the first paint replies to
-    // the message that started the turn.
-    ...(delivery.anchorMessageId === undefined
-      ? { replyToMessageId: delivery.messageId }
-      : { anchorMessageId: delivery.anchorMessageId }),
   };
+  if (delivery.thread !== undefined) target.authThreadId = delivery.thread.id;
+  if (delivery.anchorMessageId === undefined) target.replyToMessageId = delivery.messageId;
+  else target.anchorMessageId = delivery.anchorMessageId;
+  return target;
 }

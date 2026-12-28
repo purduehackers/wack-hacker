@@ -9,7 +9,7 @@ export const get_observability_config = defineTool({
   access: { risk: "read" },
   input: z.strictObject({}),
   execute: async () => {
-    const result = await vercel().apiObservability.getObservabilityConfigurationProjects({
+    const result = await vercel().observability.getObservabilityConfigurationProjects({
       ...TEAM,
     });
     return JSON.stringify(result);

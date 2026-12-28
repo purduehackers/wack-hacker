@@ -1,20 +1,14 @@
 /**
- * The only thing that writes the delivery record.
- *
- * One method per transition, named for the transition, with no `set` or `update`
- * escape hatch — so the set of things that can happen to this record is the set
- * of methods on this class, readable in one screen.
- *
- * Every script fences before it writes and writes through `writeRecord`, which
- * carries `KEEPTTL`. A bare `SET` clears a Redis expiry, and that mistake once
- * made conversations immortal moments after `claim` had bounded them.
+ * @fileoverview Atomic transitions for the Redis delivery queue and active turn.
+ * Each update checks ownership and calls `writeRecord` with `KEEPTTL`.
+ * A bare `SET` would remove the expiry that `claim` installs.
  */
 
+import { panic, Result } from "better-result";
 import { z } from "zod";
 
 import { InvalidInput, Transient } from "../../errors.ts";
 import type { RedisClient } from "../../redis/client.ts";
-import { Result } from "../../result/index.ts";
 import type { DeliveryPayload, MessagePayload, ParkedPayload } from "../../wire.ts";
 import { decodeDeliveryPayload } from "../../wire.ts";
 import { evalFlag, redisValue } from "../io.ts";
@@ -22,6 +16,7 @@ import {
   activeKey,
   AGENT_READY_SET_KEY,
   AGENT_RENDER_READY_SET_KEY,
+  executionKey,
   parkedKey,
   pendingKey,
   QUEUE_INDEX_KEY,
@@ -39,26 +34,16 @@ import { DeliveryReader } from "../readers/delivery.ts";
 import { DELIVERY_RECORD_LUA } from "../records/delivery.ts";
 import { RENDER_TTL_SECONDS, renderTargetFor } from "../records/render.ts";
 
-/** Completed-message tombstones are only needed across plausible retries. */
+/** Keep completed message IDs through the Discord retry window. */
 const SEEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**
- * How long a reset barrier may block a conversation.
- *
- * Six scripts refuse while it exists, so a `beginReset` whose follow-through
- * never lands mutes the conversation for exactly this long. The whole operation
- * is one round trip, an 8-second drain and a second round trip, so this is more
- * than ten times the budget — and an hour, which is what it used to be, is an
- * hour of a bot that answers nothing and says nothing.
+ * Limit how long an abandoned reset can block new work. A normal reset
+ * needs two round trips and eight seconds to drain the active turn.
  */
 const RESET_BARRIER_TTL_SECONDS = 5 * 60;
 
-/**
- * How long diverted messages survive without a cutover.
- *
- * A backstop rather than the mechanism: `drainShadow` is what actually recovers
- * them. Bounded by what bounds any one delivery, since that is what these are.
- */
+/** Let `drainShadow` recover diverted messages within the delivery lifetime. */
 const SHADOW_TTL_SECONDS = RECORD_TTL_MS / 1_000;
 
 /** Synthetic turn ids, so an intent this layer authored is distinguishable. */
@@ -74,14 +59,8 @@ export const RECOVERY_FOOTER =
   "React ✅ to this message to reset the conversation before retrying, or start a new thread.";
 
 /**
- * Put back what a reset diverted but never cut over.
- *
- * The shadow queue's only reader used to be `commitReset`, which requires the
- * barrier token — so a reset whose cutover never ran left the messages that
- * arrived during it in a key nothing would ever read again, and the barrier
- * lapsing made them permanently unreachable. Anything that observes no barrier
- * drains them first, which puts them back in front of whatever arrives next:
- * they got here earlier.
+ * Recover messages if the reset barrier expires before commit.
+ * Both enqueue and claim drain the shadow queue first to preserve arrival order.
  */
 const DRAIN_SHADOW_LUA = `
 local function drainShadow(pendingKey, shadowKey)
@@ -173,14 +152,9 @@ return 1
 `;
 
 /**
- * Fenced on the delivery's identity, not on a lease.
- *
- * Both processes confirm — the bot after a successful send, the agent after eve
- * accepts — and they hold different tokens: the bot has the handoff it minted in
- * `claim`, the agent only the ingress attempt `markLive` handed back. A lease
- * fence here can therefore only ever be satisfied by one of them. `dispatchId`
- * and `messageId` are the two things both sides genuinely have, and they identify
- * the delivery exactly.
+ * Both the bot and the agent can confirm a delivery. The bot holds the
+ * handoff token and the agent holds the ingress token. Check the dispatch
+ * and message IDs because both processes share those identifiers.
  */
 const CONFIRM_SESSION = `
 ${DELIVERY_RECORD_LUA}
@@ -190,17 +164,15 @@ if not raw then return 0 end
 local record = cjson.decode(raw)
 if record.dispatchId ~= ARGV[1] or record.messageId ~= ARGV[2] then return 0 end
 if record.phase ~= "live" and record.phase ~= "parked" then return 0 end
+if record.sessionId ~= "" and record.sessionId ~= ARGV[3] then return 0 end
 record.sessionId = ARGV[3]
 writeRecord(KEYS[1], record)
 return 1
 `;
 
 /**
- * May this process hand the delivery to eve, and if not, why not.
- *
- * The five statuses survive because the caller genuinely branches on all of
- * them: eve has no callable "is a turn already running", so this is the only
- * place that answer exists.
+ * Decide whether this process can send the delivery to Eve.
+ * Eve cannot tell us whether a previous attempt already started the turn.
  */
 const MARK_LIVE = `
 ${DELIVERY_RECORD_LUA}
@@ -247,11 +219,8 @@ return 1
 `;
 
 /**
- * Release the conversation once the turn is finished and its paint is durable.
- *
- * The render outcome check is the cross-machine guard. It was an ordering comment
- * in the bot's sweep, enforced by one `if` buried here; ordering is not a
- * guarantee.
+ * Release the conversation only after the bot records the final render
+ * outcome. Independent sweeps can run in any order.
  */
 const COMPLETE = `
 -- delivery:complete
@@ -281,13 +250,7 @@ if redis.call("LLEN", KEYS[3]) == 0 then redis.call("SREM", KEYS[4], ARGV[5]) en
 return 1
 `;
 
-/**
- * Announce a terminal failure, so a turn that stops says so.
- *
- * Shared by the two bad endings because the announcement is the same shape
- * either way and only the words differ. Redis expiry is invisible, and a turn
- * that vanishes mid-conversation is worse than one that says it stopped.
- */
+/** Publish a visible failure when a delivery expires or needs recovery. */
 const ANNOUNCE_FAILURE_LUA = `
 local function announceFailure(intentKey, readySet, member, record, eveTurnId, text, footer, ttl)
   local delivery = cjson.decode(record.deliveryRaw)
@@ -319,12 +282,7 @@ local function announceFailure(intentKey, readySet, member, record, eveTurnId, t
 end
 `;
 
-/**
- * Give up on a turn whose hold has lapsed.
- *
- * The lease is refreshed by evidence of progress, so a lapsed one means nothing
- * has shown its work for a full lease period.
- */
+/** Expire the turn after a full lease period with no evidence of progress. */
 const EXPIRE = `
 ${DELIVERY_RECORD_LUA}
 ${ANNOUNCE_FAILURE_LUA}
@@ -341,11 +299,7 @@ if redis.call("LLEN", KEYS[6]) == 0 then redis.call("SREM", KEYS[7], ARGV[5]) en
 return record.deliveryRaw
 `;
 
-/**
- * Report — at most once — a delivery that reached the agent and was never
- * acknowledged. A sweep visits every conversation on every pass, so without the
- * flag a stuck delivery would log a line per pass forever.
- */
+/** Report a missing acknowledgement once, even if every sweep finds it. */
 const RECOVER = `
 ${DELIVERY_RECORD_LUA}
 ${ANNOUNCE_FAILURE_LUA}
@@ -373,6 +327,12 @@ return ARGV[1]
 const COMMIT_RESET = `
 -- delivery:commit-reset
 if redis.call("GET", KEYS[5]) ~= ARGV[1] then return 0 end
+-- A routed reset must retire the session on its original owner before releasing the queue.
+local binding = redis.call("GET", KEYS[8])
+if binding then
+  local valid, owner = pcall(cjson.decode, binding)
+  if not valid or type(owner) ~= "table" or owner.generation ~= ARGV[1] or owner.sessionId then return 0 end
+end
 redis.call("DEL", KEYS[1], KEYS[3], KEYS[4])
 redis.call("SREM", KEYS[6], ARGV[2])
 redis.call("SREM", KEYS[7], ARGV[2])
@@ -394,11 +354,8 @@ export interface ClaimedDelivery {
 export type CompletionStatus = "completed" | "missing" | "pending" | "stale";
 
 /**
- * Whether this process may hand the delivery to eve.
- *
- * `attempt` is the ingress holder, and the caller must give it back through
- * `releaseIngress` once eve has answered — otherwise the slot stays taken until
- * its lease lapses and every later delivery reads `in-progress`.
+ * A `start` result grants the caller the ingress lease. Pass `attempt` to
+ * `releaseIngress` when Eve replies or later attempts must wait for expiry.
  */
 export type Admission =
   | { readonly status: "start"; readonly attempt: string }
@@ -406,9 +363,8 @@ export type Admission =
   | { readonly status: "in-progress" | "recovery-required" | "resetting" | "stale" };
 
 /**
- * `accepted` carries its session after a colon — the one status with a payload,
- * kept in-band so the whole answer is one atomic read rather than a word plus a
- * follow-up lookup that could race.
+ * Parse the session ID from the same reply as `accepted` to avoid a second
+ * read that could race with another delivery.
  */
 function readAdmission(raw: unknown, attempt: string): Admission {
   const [status = "", sessionId = ""] = z.string().safeParse(raw).data?.split(":", 2) ?? [];
@@ -420,6 +376,7 @@ function readAdmission(raw: unknown, attempt: string): Admission {
   return { status: known.success ? known.data : "stale" };
 }
 
+/** Queue deliveries and enforce ownership across handoff, recovery and reset. */
 export class DeliveryWriter {
   private readonly redis: RedisClient;
   private readonly reader: DeliveryReader;
@@ -430,15 +387,8 @@ export class DeliveryWriter {
   }
 
   /**
-   * Put a message on the queue, once.
-   *
-   * The dedupe set is the gate: a Discord id seen before returns without
-   * queueing anything, which is the only reason a redelivered webhook does not
-   * run a turn twice.
-   *
-   * The dispatch id is minted here rather than by the caller — it is the identity
-   * every later fence compares against — and the render target is written in the
-   * same step, because a delivery with nowhere to paint has nothing to say.
+   * Deduplicate Discord retries by message ID. Store the new dispatch ID and
+   * render target together so every delivery has a destination.
    */
   async enqueue(payload: MessagePayload): Promise<void> {
     const delivery: DeliveryPayload = { ...payload, dispatchId: crypto.randomUUID() };
@@ -491,12 +441,7 @@ export class DeliveryWriter {
     return Result.isError(decoded) ? decoded : Result.ok({ payload: decoded.value, claimToken });
   }
 
-  /**
-   * Push the turn's hold out because something proved it is still working.
-   *
-   * `false` means this delivery no longer owns the turn, and the caller should
-   * stop rather than keep reporting on a conversation that moved on.
-   */
+  /** Extend the active turn on progress. Stop if a newer delivery owns it. */
   async refreshTurn(continuationKey: string, dispatchId: string): Promise<boolean> {
     return evalFlag(
       this.redis,
@@ -506,12 +451,7 @@ export class DeliveryWriter {
     );
   }
 
-  /**
-   * Record which eve session took the delivery.
-   *
-   * Called by both processes, so it names the delivery rather than proving a
-   * hold — see `CONFIRM_SESSION`.
-   */
+  /** Record the Eve session for the delivery that both processes share. */
   async confirmSession(
     continuationKey: string,
     dispatchId: string,
@@ -527,10 +467,8 @@ export class DeliveryWriter {
   }
 
   /**
-   * Ask whether this process may hand the delivery to eve.
-   *
-   * `accepted` carries the session of an earlier attempt, so a retry is answered
-   * from the record instead of running the turn again.
+   * Check admission before sending the delivery to Eve. On a retry, `accepted`
+   * returns the original session so the caller can skip the turn.
    */
   async markLive(
     continuationKey: string,
@@ -547,7 +485,7 @@ export class DeliveryWriter {
     return readAdmission(raw, attempt);
   }
 
-  /** Give up the ingress slot once eve has answered, however it answered. */
+  /** Release the ingress slot after any response from Eve. */
   async releaseIngress(continuationKey: string, attempt: string): Promise<boolean> {
     return evalFlag(this.redis, RELEASE_INGRESS, [activeKey(continuationKey)], [attempt]);
   }
@@ -591,11 +529,8 @@ export class DeliveryWriter {
   }
 
   /**
-   * Give up on a turn that has gone quiet for a full lease, announcing it.
-   *
-   * Returns the delivery it abandoned so the caller can report it, or nothing
-   * when the hold is still live. The record is read first because the intent key
-   * has to be a `KEYS` entry, and only the record knows which dispatch it is.
+   * Announce a stalled turn and return the delivery for reporting.
+   * Read the dispatch ID first because Redis requires the intent key in `KEYS`.
    */
   async expire(
     continuationKey: string,
@@ -626,7 +561,7 @@ export class DeliveryWriter {
     );
   }
 
-  /** Report — once — a delivery that reached the agent and was never acknowledged. */
+  /** Report a delivery once if the agent never acknowledges it. */
   async recover(
     continuationKey: string,
     dispatchId: string,
@@ -649,7 +584,7 @@ export class DeliveryWriter {
     );
   }
 
-  /** Both bad endings answer with the delivery they gave up on, or nothing. */
+  /** Decode the delivery abandoned by expiry or recovery, if any. */
   private async abandoned(
     script: string,
     keys: readonly string[],
@@ -661,11 +596,8 @@ export class DeliveryWriter {
   }
 
   /**
-   * Install the reset barrier, or return the one already installed.
-   *
-   * Idempotent by returning the existing token: a retried reset must reuse the id
-   * it started with, or the cutover it eventually performs would belong to a
-   * different attempt than the one that stopped the traffic.
+   * Install a reset barrier. Retries reuse its token so the same reset can
+   * complete the cutover after a lost reply.
    */
   async beginReset(continuationKey: string): Promise<string> {
     const raw: unknown = await this.redis.eval(
@@ -675,30 +607,23 @@ export class DeliveryWriter {
     );
     const owner = z.string().min(1).safeParse(raw);
     if (!owner.success) {
-      throw new Transient({
+      const failure = new Transient({
         operation: "install the reset barrier",
         detail: "Redis returned no barrier token",
       });
+      return panic(failure.message, failure);
     }
     return owner.data;
   }
 
-  /**
-   * Drop a conversation's advertisement in the parked-reconcile set.
-   *
-   * For a member whose marker is gone: nothing else removes it, because every
-   * other path that does needs the marker or the record it points at.
-   */
+  /** Remove a stale reconciliation entry when the parked marker disappears. */
   async unadvertise(continuationKey: string): Promise<void> {
     await this.redis.srem(AGENT_READY_SET_KEY, queueMember(continuationKey));
   }
 
   /**
-   * Clear everything the reset replaces, then let what arrived meanwhile through.
-   *
-   * The shadow queue is the point: messages that landed during the reset are
-   * moved back onto the real one rather than discarded, so a reset loses the
-   * conversation's history without losing the person's words.
+   * Clear the old conversation and restore messages that arrived during reset
+   * from the shadow queue, in order.
    */
   async commitReset(continuationKey: string, resetId: string): Promise<boolean> {
     return evalFlag(
@@ -712,6 +637,7 @@ export class DeliveryWriter {
         resetKey(continuationKey),
         QUEUE_INDEX_KEY,
         AGENT_READY_SET_KEY,
+        executionKey(continuationKey),
       ],
       [resetId, queueMember(continuationKey)],
     );

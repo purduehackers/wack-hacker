@@ -1,13 +1,17 @@
+/** @fileoverview Use one layout for Discord previews and downloadable vector charts. */
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { type InvalidInput, Transient, messageOf } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
 import { Resvg } from "@resvg/resvg-js";
+import { Result } from "better-result";
 import { init } from "echarts";
-import type { EChartsOption, SeriesOption } from "echarts";
+import type { BarSeriesOption, EChartsOption, LineSeriesOption, SeriesOption } from "echarts";
 import { z } from "zod";
 
-import { chartPoints, fieldValue } from "./data.ts";
+import { chartPoints, fieldValue, invalidChart } from "./data.ts";
 import type { ChartPoint } from "./data.ts";
 import { INTER_FONT_BASE64 } from "./font-data.ts";
 import type { ChartRow, ChartSpec } from "./spec.ts";
@@ -26,15 +30,20 @@ const PALETTE = [
   "#b4bce4",
   "#a9d1ba",
 ];
-let fontReady: Promise<string> | undefined;
+let fontReady: Promise<Result<string, Transient>> | undefined;
 
-function bundledFont(): Promise<string> {
-  fontReady ??= (async () => {
-    const path = join(tmpdir(), "wack-inter-v1.ttf");
-    await writeFile(path, Buffer.from(INTER_FONT_BASE64, "base64"), { mode: 0o600 });
-    return path;
-  })();
-  return fontReady;
+async function bundledFont(): Promise<Result<string, Transient>> {
+  fontReady ??= Result.tryPromise({
+    try: async () => {
+      const path = join(tmpdir(), "wack-inter-v1.ttf");
+      await writeFile(path, Buffer.from(INTER_FONT_BASE64, "base64"), { mode: 0o600 });
+      return path;
+    },
+    catch: (cause) => new Transient({ operation: "prepare chart font", detail: messageOf(cause) }),
+  });
+  const ready = await fontReady;
+  if (Result.isError(ready)) fontReady = undefined;
+  return ready;
 }
 
 function commonOptions(spec: ChartSpec): EChartsOption {
@@ -95,27 +104,39 @@ function commonOptions(spec: ChartSpec): EChartsOption {
   };
 }
 
-function histogram(points: readonly ChartPoint[], spec: ChartSpec): ChartPoint[] {
-  const observations = points.map((datum) => z.number().parse(datum.x));
+function histogram(
+  points: readonly ChartPoint[],
+  spec: ChartSpec,
+): Result<ChartPoint[], InvalidInput> {
+  const observations = points.map((datum) => Number(datum.x));
   const low = Math.min(...observations);
   const high = Math.max(...observations);
-  if (!Number.isFinite(high - low)) throw new Error("Histogram range exceeds numeric limits");
+  if (!Number.isFinite(high - low)) return invalidChart("Histogram range exceeds numeric limits");
   const step = (high - low || 1) / spec.bins;
+  if (step <= 0) return invalidChart("Histogram bins are too narrow");
+  // Category keys must stay distinct for bars that are less than a tenth apart.
+  const edges = Array.from({ length: spec.bins + 1 }, (_, index) => low + index * step);
+  if (new Set(edges).size !== edges.length)
+    return invalidChart("Histogram bins exceed numeric precision");
+  const rounded = edges.map((value) => value.toFixed(1));
+  const labels = new Set(rounded).size === rounded.length ? rounded : edges.map(String);
   const binsBySeries = new Map<string, number[]>();
   for (const datum of points) {
-    const value = z.number().parse(datum.x);
+    const value = Number(datum.x);
     const group = spec.series ? datum.series : "Count";
     const counts = binsBySeries.get(group) ?? Array.from({ length: spec.bins }, () => 0);
     const index = Math.min(spec.bins - 1, Math.floor((value - low) / step));
     counts[index] = (counts[index] ?? 0) + 1;
     binsBySeries.set(group, counts);
   }
-  return [...binsBySeries].flatMap(([group, counts]) =>
-    counts.map((frequency, index) => ({
-      x: `${(low + index * step).toFixed(1)}–${(low + (index + 1) * step).toFixed(1)}`,
-      y: frequency,
-      series: group,
-    })),
+  return Result.ok(
+    [...binsBySeries].flatMap(([group, counts]) =>
+      counts.map((frequency, index) => ({
+        x: `${labels[index]}–${labels[index + 1]}`,
+        y: frequency,
+        series: group,
+      })),
+    ),
   );
 }
 
@@ -130,12 +151,10 @@ function cartesianOptions(points: readonly ChartPoint[], spec: ChartSpec): EChar
         name: seriesName,
         type: "scatter",
         symbolSize: 10,
-        data: matching.map((datum) => [z.number().parse(datum.x), datum.y]),
+        data: matching.map((datum) => [Number(datum.x), datum.y]),
       };
-    const data = categories.map((category) => {
-      // oxlint-disable-next-line unicorn/no-null -- ECharts null leaves a gap where this series has no measurement
-      return matching.find((datum) => datum.x === category)?.y ?? null;
-    });
+    const readings = new Map(matching.map((datum) => [datum.x, datum.y]));
+    const data = categories.map((category) => readings.get(category) ?? wireNull);
     const annotation = {
       data: spec.annotations.map((datum) => ({
         name: datum.label,
@@ -143,8 +162,8 @@ function cartesianOptions(points: readonly ChartPoint[], spec: ChartSpec): EChar
         value: datum.label,
       })),
     };
-    if (spec.type === "line" || spec.type === "area")
-      return {
+    if (spec.type === "line" || spec.type === "area") {
+      const line: LineSeriesOption = {
         name: seriesName,
         type: "line",
         data,
@@ -152,23 +171,27 @@ function cartesianOptions(points: readonly ChartPoint[], spec: ChartSpec): EChar
         connectNulls: false,
         symbolSize: 7,
         lineStyle: { width: 3 },
-        ...(spec.type === "area" ? { areaStyle: { opacity: 0.16 } } : {}),
         markPoint: annotation,
       };
-    return {
+      if (spec.type === "area") line.areaStyle = { opacity: 0.16 };
+      return line;
+    }
+    const bar: BarSeriesOption = {
       name: seriesName,
       type: "bar",
       data,
       barMaxWidth: 52,
-      ...(spec.type === "stacked-bar" ? { stack: "total" } : {}),
       itemStyle: { borderRadius: [4, 4, 0, 0] },
       markPoint: annotation,
     };
+    if (spec.type === "stacked-bar") bar.stack = "total";
+    return bar;
   });
   return {
     xAxis: {
-      type: spec.type === "scatter" ? "value" : "category",
-      ...(spec.type === "scatter" ? {} : { data: categories }),
+      ...(spec.type === "scatter"
+        ? { type: "value" as const }
+        : { type: "category" as const, data: categories }),
       name: spec.xLabel ?? "",
       nameLocation: "middle",
       nameGap: 50,
@@ -197,19 +220,31 @@ function cartesianOptions(points: readonly ChartPoint[], spec: ChartSpec): EChar
   };
 }
 
-function heatmapOptions(rows: readonly ChartRow[], spec: ChartSpec): EChartsOption {
-  const data = rows.map((entry) => ({
-    x: z.union([z.string(), z.number()]).parse(fieldValue(entry, spec.x)).toString(),
-    y: z.union([z.string(), z.number()]).parse(fieldValue(entry, spec.y)).toString(),
-    value: z.number().parse(fieldValue(entry, spec.value ?? "")),
-  }));
+const label = z.union([z.string(), z.number()]).transform(String);
+const cells = z.array(z.object({ x: label, y: label, value: z.number() }));
+
+function heatmapOptions(
+  rows: readonly ChartRow[],
+  spec: ChartSpec,
+): Result<EChartsOption, InvalidInput> {
+  if (!spec.value) return invalidChart("A heatmap requires a value field");
+  const valueField = spec.value;
+  const parsed = cells.safeParse(
+    rows.map((entry) => ({
+      x: fieldValue(entry, spec.x),
+      y: fieldValue(entry, spec.y),
+      value: fieldValue(entry, valueField),
+    })),
+  );
+  if (!parsed.success) return invalidChart("Heatmap cells require two labels and a numeric value");
+  const data = parsed.data;
   const xs = [...new Set(data.map((datum) => datum.x))];
   const ys = [...new Set(data.map((datum) => datum.y))];
   if (xs.length > 50 || ys.length > 50 || data.length > 1000)
-    throw new Error("Heatmap exceeds 50 categories per axis or 1000 cells");
+    return invalidChart("Heatmap exceeds 50 categories per axis or 1000 cells");
   if (new Set(data.map((datum) => JSON.stringify([datum.x, datum.y]))).size !== data.length)
-    throw new Error("Aggregate duplicate heatmap cells before rendering");
-  return {
+    return invalidChart("Aggregate duplicate heatmap cells before rendering");
+  return Result.ok<EChartsOption>({
     xAxis: {
       type: "category",
       data: xs,
@@ -236,12 +271,42 @@ function heatmapOptions(rows: readonly ChartRow[], spec: ChartSpec): EChartsOpti
         label: { show: data.length < 80 },
       },
     ],
-  };
+  });
 }
 
-export async function renderChart(rows: readonly ChartRow[], spec: ChartSpec) {
-  if (rows.length === 0 || rows.length > 5000) throw new Error("Charts require 1–5000 rows");
-  const points = spec.type === "heatmap" ? [] : chartPoints(rows, spec);
+function plotOptions(
+  rows: readonly ChartRow[],
+  spec: ChartSpec,
+): Result<EChartsOption, InvalidInput> {
+  if (rows.length === 0 || rows.length > 5000) return invalidChart("Charts require 1–5000 rows");
+  if (spec.type === "heatmap") return heatmapOptions(rows, spec);
+  const parsed = chartPoints(rows, spec);
+  if (Result.isError(parsed)) return Result.err(parsed.error);
+  const points = parsed.value;
+  if (spec.type === "histogram")
+    return histogram(points, spec).map((bins) => cartesianOptions(bins, spec));
+  if (spec.type !== "donut") return Result.ok(cartesianOptions(points, spec));
+  if (points.length > 12 || points.some((datum) => datum.y === wireNull || datum.y < 0))
+    return invalidChart("Donut charts require at most 12 nonnegative, known observations");
+  return Result.ok<EChartsOption>({
+    legend: {
+      top: "auto",
+      bottom: 70,
+      textStyle: { color: spec.theme === "dark" ? "#f6f1e7" : "#24211d" },
+    },
+    series: [
+      {
+        type: "pie",
+        radius: ["37%", "61%"],
+        center: ["50%", "54%"],
+        label: { formatter: "{b}: {c}", color: spec.theme === "dark" ? "#f6f1e7" : "#24211d" },
+        data: points.map((datum) => ({ name: String(datum.x), value: datum.y ?? 0 })),
+      },
+    ],
+  });
+}
+
+function renderSvg(plot: EChartsOption, spec: ChartSpec) {
   const chart = init(undefined, undefined, {
     renderer: "svg",
     ssr: true,
@@ -249,37 +314,30 @@ export async function renderChart(rows: readonly ChartRow[], spec: ChartSpec) {
     height: spec.height,
   });
   try {
-    let plot: EChartsOption;
-    if (spec.type === "heatmap") plot = heatmapOptions(rows, spec);
-    else if (spec.type === "donut") {
-      if (points.length > 12 || points.some((datum) => datum.y === null || (datum.y ?? 0) < 0))
-        throw new Error("Donut charts require at most 12 nonnegative, known observations");
-      plot = {
-        legend: {
-          top: "auto",
-          bottom: 70,
-          textStyle: { color: spec.theme === "dark" ? "#f6f1e7" : "#24211d" },
-        },
-        series: [
-          {
-            type: "pie",
-            radius: ["37%", "61%"],
-            center: ["50%", "54%"],
-            label: { formatter: "{b}: {c}", color: spec.theme === "dark" ? "#f6f1e7" : "#24211d" },
-            data: points.map((datum) => ({ name: String(datum.x), value: datum.y ?? 0 })),
-          },
-        ],
-      };
-    } else
-      plot = cartesianOptions(spec.type === "histogram" ? histogram(points, spec) : points, spec);
     chart.setOption({ ...commonOptions(spec), ...plot });
-    const svg = chart.renderToSVGString();
-    const fontFile = await bundledFont();
-    const rendered = new Resvg(svg, {
-      font: { fontFiles: [fontFile], loadSystemFonts: false, defaultFontFamily: "Inter" },
-    });
-    return { svg, png: rendered.render().asPng() };
+    return chart.renderToSVGString();
   } finally {
     chart.dispose();
   }
+}
+
+/** Validate the chart before loading fonts or allocating the renderer. */
+export async function renderChart(
+  rows: readonly ChartRow[],
+  spec: ChartSpec,
+): Promise<Result<{ svg: string; png: Buffer }, InvalidInput | Transient>> {
+  const plot = plotOptions(rows, spec);
+  if (Result.isError(plot)) return Result.err(plot.error);
+  const font = await bundledFont();
+  if (Result.isError(font)) return Result.err(font.error);
+  return Result.try({
+    try: () => {
+      const svg = renderSvg(plot.value, spec);
+      const rendered = new Resvg(svg, {
+        font: { fontFiles: [font.value], loadSystemFonts: false, defaultFontFamily: "Inter" },
+      });
+      return { svg, png: rendered.render().asPng() };
+    },
+    catch: (cause) => new Transient({ operation: "render chart", detail: messageOf(cause) }),
+  });
 }

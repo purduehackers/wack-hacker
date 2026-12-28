@@ -1,5 +1,4 @@
-import type { GetFileNodesResponse } from "@figma/rest-api-spec";
-import { z } from "zod";
+import { json, z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
@@ -17,9 +16,11 @@ export const get_file_nodes = defineTool({
   execute: async ({ file_key, node_ids, depth }) => {
     const params = new URLSearchParams({ ids: node_ids.join(",") });
     if (depth) params.set("depth", String(depth));
-    const data = await figma.get<GetFileNodesResponse>(
+    const result = await figma.request(
+      "GET",
       `/v1/files/${file_key}/nodes?${params.toString()}`,
+      z.object({ nodes: z.record(z.string(), json()) }),
     );
-    return data.nodes;
+    return result.map((data) => data.nodes);
   },
 });

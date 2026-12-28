@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { vercel } from "../../client.ts";
-import { isoTimestamp, TEAM } from "../../constants.ts";
+import { isoTimestamp } from "../../constants.ts";
+import { readVercelStream } from "../../streams.ts";
 
 export const list_billing_charges = defineTool({
   description:
@@ -12,8 +12,5 @@ export const list_billing_charges = defineTool({
     from: isoTimestamp.describe("ISO 8601 UTC date-time — inclusive start"),
     to: isoTimestamp.describe("ISO 8601 UTC date-time — exclusive end"),
   }),
-  execute: async ({ from, to }) => {
-    const result = await vercel().billing.listBillingCharges({ ...TEAM, from, to });
-    return JSON.stringify(result);
-  },
+  execute: ({ from, to }) => readVercelStream({ kind: "charges", from, to }),
 });

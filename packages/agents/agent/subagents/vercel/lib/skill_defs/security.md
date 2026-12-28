@@ -19,7 +19,7 @@ Use when the user asks about firewall rules, attack challenge mode, bypass IPs, 
 
 <attack-mode>
 - `update_attack_challenge_mode` shows a managed challenge page to suspected bots. Can gate legitimate users — use sparingly and disable once the attack subsides.
-- `attackModeActiveUntil` is an auto-expiration (unix ms). Omit for indefinite.
+- Set `attackModeActiveUntil` in Unix milliseconds when enabling challenge mode. Omit it when disabling.
 </attack-mode>
 
 <bypass-ips>

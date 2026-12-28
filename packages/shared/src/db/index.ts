@@ -1,13 +1,4 @@
-/**
- * Turso (libSQL) access.
- *
- * The prior implementation read `env` directly at module scope, which coupled the data
- * layer to one env schema. Here the config is passed in: each package resolves
- * its own env and calls `getDb` once.
- *
- * The connection is memoized because a libSQL client holds an HTTP agent, and
- * rebuilding it per query would leak sockets in a long-running process.
- */
+/** @fileoverview Reuse one libSQL HTTP client per process. Each package supplies its own environment. */
 
 import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client/web";
@@ -15,6 +6,7 @@ import { drizzle } from "drizzle-orm/libsql/web";
 
 import * as actionAudit from "./schemas/action-audit.ts";
 import * as agentArtifacts from "./schemas/agent-artifacts.ts";
+import * as agentWorkspaces from "./schemas/agent-workspaces.ts";
 import * as relations from "./schemas/relations.ts";
 import * as scheduledTasks from "./schemas/scheduled-tasks.ts";
 import * as shoppingCartItems from "./schemas/shopping-cart-items.ts";
@@ -23,12 +15,14 @@ import * as shoppingCarts from "./schemas/shopping-carts.ts";
 export * from "./enums.ts";
 export { actionAudit } from "./schemas/action-audit.ts";
 export { agentArtifacts, bufferOperations, bufferSnapshots } from "./schemas/agent-artifacts.ts";
+export { agentWorkspaceOperations, agentWorkspaces } from "./schemas/agent-workspaces.ts";
 export { scheduledTasks } from "./schemas/scheduled-tasks.ts";
 export { shoppingCartItems } from "./schemas/shopping-cart-items.ts";
 export { shoppingCarts } from "./schemas/shopping-carts.ts";
 
 const schema = {
   ...agentArtifacts,
+  ...agentWorkspaces,
   ...shoppingCarts,
   ...shoppingCartItems,
   ...scheduledTasks,
@@ -47,11 +41,7 @@ function buildDb(client: Client): Db {
 
 let cached: Db | undefined;
 
-/**
- * Process-wide database handle. The first call decides the config; later calls
- * ignore theirs and return the same handle, which is what makes it safe to call
- * from anywhere without threading a singleton around.
- */
+/** The first call selects the database for the lifetime of this process. */
 export function getDb(config: TursoConfig): Db {
   cached ??= buildDb(
     createClient(

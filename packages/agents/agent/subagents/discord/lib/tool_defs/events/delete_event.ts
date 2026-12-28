@@ -1,10 +1,12 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIGuildScheduledEventResult } from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordObject, discordRest } from "../../client.ts";
+import { discordResponse, discordRest } from "../../client.ts";
 import { discordSnowflakeSchema } from "../../constants.ts";
+import { eventSchema } from "../../events.ts";
 
 export const delete_event = defineTool({
   access: { risk: "destructive" },
@@ -13,11 +15,13 @@ export const delete_event = defineTool({
   input: z.strictObject({ event_id: discordSnowflakeSchema }),
   execute: async (input) => {
     const rest = discordRest();
-    const event = discordObject<RESTGetAPIGuildScheduledEventResult>(
+    const event = discordResponse(
+      eventSchema,
       await rest.get(Routes.guildScheduledEvent(DISCORD_GUILD_ID, input.event_id)),
       "get guild scheduled event",
     );
+    if (Result.isError(event)) return event;
     await rest.delete(Routes.guildScheduledEvent(DISCORD_GUILD_ID, input.event_id));
-    return { success: true, deleted: event.name ?? input.event_id };
+    return { success: true, deleted: event.value.name };
   },
 });

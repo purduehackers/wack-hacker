@@ -1,46 +1,33 @@
-/** Applies one coalesced desired agent presentation through Discord. */
+/**
+ * @fileoverview Apply a render intent to Discord under a renewable lease.
+ * Checkpoint each edit so a retry can resume the reply without posting duplicates.
+ */
 
 import { createHash } from "node:crypto";
 
 import type { RenderProjection, StoredRenderProjection } from "@repo/shared/conversations";
 import { Transient, UpstreamError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
-import { sliceText, splitText } from "@repo/shared/text";
+import { sliceText } from "@repo/shared/text";
 import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
+import { Result } from "better-result";
 import type { RESTPostAPIChannelMessageJSONBody } from "discord.js";
 
-import type { ArtifactLoader } from "./attachments.ts";
+import { fitsReply, markdownReply, type ArtifactLoader } from "./attachments.ts";
 import type { DiscordError, DiscordRest } from "./discord-rest.ts";
+import type { renderWorkCard } from "./work-card.ts";
 
 const MAX_MESSAGE_CHARS = 1_900;
-const MAX_MESSAGES = 5;
-/**
- * Nonce slot for the input-request message.
- *
- * The anchor takes 0 and overflow takes 1..MAX_MESSAGES, so this sits past the
- * end of that range and cannot collide with a chunk.
- */
-const HITL_NONCE_INDEX = MAX_MESSAGES + 1;
+/** Reserve the same nonce for legacy input requests across restarts. */
+const HITL_NONCE_INDEX = 6;
 const LIVE_CONTINUES = "-# response continues…";
-const TRUNCATED = "-# response truncated";
+const FILE_NOTICE = "-# Full response in the attached Markdown file.";
 
-/**
- * The stored projection, minus the revision, as mutable working state.
- *
- * Derived rather than restated. This was a hand-written copy of
- * `renderProjectionSchema`, and the copy is how the input request's message id
- * came to be dropped in transit when the schema grew it: three declarations of
- * one shape, and only two of them were updated.
- */
+/** Derive working state from storage so every new field survives a retry. */
 export type RendererProjection = {
   -readonly [K in keyof RenderProjection]: RenderProjection[K];
 };
 
-/**
- * The stored projection as this renderer's working state.
- *
- * `overflow` is copied because the renderer mutates what it is handed.
- */
+/** Give the renderer its own list of overflow messages to edit. */
 export function toRendererProjection({
   appliedRevision: _appliedRevision,
   ...projection
@@ -49,24 +36,24 @@ export function toRendererProjection({
 }
 
 interface RenderInput {
-  readonly artifacts?: readonly RenderArtifact[];
-  readonly embeds?: readonly RenderEmbed[];
+  readonly card?: ReturnType<typeof renderWorkCard> | undefined;
+  readonly artifacts?: readonly RenderArtifact[] | undefined;
+  readonly embeds?: readonly RenderEmbed[] | undefined;
   readonly text: string;
   readonly activity: string;
-  readonly footer?: string;
-  readonly notice?: string;
-  readonly components?: NonNullable<RESTPostAPIChannelMessageJSONBody["components"]>;
-  readonly mentionUserIds?: readonly string[];
-  readonly hitlKey?: string;
-  readonly subagentActivity?: string;
+  readonly footer?: string | undefined;
+  readonly notice?: string | undefined;
+  readonly components?: NonNullable<RESTPostAPIChannelMessageJSONBody["components"]> | undefined;
+  readonly mentionUserIds?: readonly string[] | undefined;
+  readonly hitlKey?: string | undefined;
+  readonly subagentActivity?: string | undefined;
   readonly terminal: boolean;
 }
 
 function renderBody(input: Omit<RenderInput, "terminal">): string {
   const sections: string[] = [];
   if (input.activity !== "") sections.push(`-# ${input.activity}`);
-  // Sits under the agent's own status line: it is a child's report of what it
-  // is doing, which is narrower than what this turn is doing.
+  // Put the child's progress under the parent turn's status line.
   if (input.subagentActivity !== undefined && input.subagentActivity !== "") {
     sections.push(`-# ↳ ${input.subagentActivity}`);
   }
@@ -76,25 +63,36 @@ function renderBody(input: Omit<RenderInput, "terminal">): string {
   return sections.join("\n");
 }
 
-/**
- * The streaming body alone. The notice that used to be appended here now has its
- * own message, so a mention inside it arrives as a new message and pings.
- */
+/** Send notices separately so Discord notifies users about a new request. */
 function liveChunk(input: RenderInput): string {
+  if (input.card) return input.card.text;
   const { notice: _notice, terminal: _terminal, hitlKey: _hitlKey, ...bodyInput } = input;
   const body = renderBody(bodyInput);
-  if (body.length <= MAX_MESSAGE_CHARS) return body;
-  return `${sliceText(body, MAX_MESSAGE_CHARS - LIVE_CONTINUES.length - 2)}\n\n${LIVE_CONTINUES}`;
+  return body.length <= MAX_MESSAGE_CHARS ? body : preview(body, LIVE_CONTINUES);
 }
 
-function finalChunks(input: RenderInput): readonly string[] {
-  const chunks = splitText(renderBody(input), MAX_MESSAGE_CHARS);
-  if (chunks.length <= MAX_MESSAGES) return chunks;
-  const visible = chunks.slice(0, MAX_MESSAGES);
-  const last = visible.at(-1) ?? "";
-  visible[visible.length - 1] =
-    `${sliceText(last, MAX_MESSAGE_CHARS - TRUNCATED.length - 2)}\n\n${TRUNCATED}`;
-  return visible;
+/** Close an unfinished code fence so the continuation notice stays visible. */
+function preview(body: string, notice: string): string {
+  const fence = "\n```";
+  const suffix = `\n\n${notice}`;
+  const text = sliceText(body, MAX_MESSAGE_CHARS - fence.length - suffix.length - 1).trimEnd();
+  const open = (text.match(/^\s*```/gmu)?.length ?? 0) % 2 === 1;
+  return `${text}…${open ? fence : ""}${suffix}`;
+}
+
+/** Keep every character and fit the largest wire payload in the ten overflow slots. */
+export function finalChunks(body: string): string[] {
+  const chunks: string[] = [];
+  let remaining = body;
+  while (remaining.length > MAX_MESSAGE_CHARS) {
+    const prefix = sliceText(remaining, MAX_MESSAGE_CHARS);
+    const split = Math.max(prefix.lastIndexOf("\n"), prefix.lastIndexOf(" ")) + 1;
+    const cut = split >= 1_500 ? split : prefix.length;
+    chunks.push(remaining.slice(0, cut));
+    remaining = remaining.slice(cut);
+  }
+  chunks.push(remaining);
+  return chunks;
 }
 
 function hash(content: string): string {
@@ -110,26 +108,24 @@ function anchorHash(
 
 /** A message someone deleted underneath us is not an error worth failing on. */
 function isMissingMessage(error: RenderWriteError): boolean {
-  return error instanceof UpstreamError && error.status === 404;
+  return error instanceof UpstreamError && error.service === "discord" && error.status === 404;
+}
+
+/** Retry uncertain writes so reconciliation can find an upload that already succeeded. */
+function refusedUpload(error: RenderWriteError): boolean {
+  return (
+    error instanceof UpstreamError &&
+    error.service === "discord" &&
+    [400, 403, 413, 415].includes(error.status)
+  );
 }
 
 function nonce(messageId: string, index: number): string {
-  // A Discord snowflake plus ':4' is at most 22 characters (limit: 25).
+  // A Discord snowflake and two-digit index fit within the 25-character limit.
   return `${messageId}:${index}`;
 }
 
-/**
- * A nonce that is stable for one request and different for the next.
- *
- * `enforce_nonce` is what makes a retried post idempotent, so the value has to
- * stay the same across attempts at the same question. It also has to *change*
- * between questions: a turn that asks twice used to reuse one nonce for both,
- * and Discord answered the second post by returning the first message
- * unmodified — leaving the projection holding the new content's hash against a
- * message that still showed the old question, which no later render would
- * correct because the hash then matched. Four base64url characters of SHA-256
- * keep the whole value inside Discord's 25-character limit.
- */
+/** Give each question its own nonce so Discord only deduplicates retries. */
 function requestNonce(messageId: string, key: string): string {
   return `${messageId}:${hash(key).slice(0, 4)}`;
 }
@@ -137,12 +133,12 @@ function requestNonce(messageId: string, key: string): string {
 type RenderWriteError = DiscordError | Transient;
 
 interface RendererDeps {
-  readonly loadArtifact?: ArtifactLoader;
+  readonly loadArtifact?: ArtifactLoader | undefined;
   readonly rest: DiscordRest;
   readonly channelId: string;
   readonly sourceMessageId: string;
-  readonly replyToMessageId?: string;
-  /** Fenced durable checkpoint; called after every externally visible mutation. */
+  readonly replyToMessageId?: string | undefined;
+  /** Save progress under the lease after every visible change. */
   readonly checkpoint: (state: RendererProjection) => Promise<boolean>;
   /** Renews and verifies ownership immediately before every Discord mutation. */
   readonly verifyLease: () => Promise<boolean>;
@@ -181,20 +177,23 @@ async function createAnchor(
   const { deps, state } = rendering;
   const owned = await verifyLease(rendering);
   if (Result.isError(owned)) return owned;
+  const postNonce = state.anchorGeneration
+    ? hash(`anchor:${deps.sourceMessageId}:${state.anchorGeneration}`)
+    : nonce(deps.sourceMessageId, 0);
   const created =
     deps.replyToMessageId === undefined
       ? await deps.rest.postMessage(deps.channelId, {
           content,
           components,
           allowed_mentions: { parse: [] },
-          nonce: nonce(deps.sourceMessageId, 0),
+          nonce: postNonce,
           enforce_nonce: true,
         })
       : await deps.rest.reply(
           deps.channelId,
           deps.replyToMessageId,
           content,
-          nonce(deps.sourceMessageId, 0),
+          postNonce,
           components,
         );
   if (Result.isError(created)) return created;
@@ -206,6 +205,20 @@ async function createAnchor(
   return Result.isError(saved) || responseMatches
     ? saved
     : writeAnchor(rendering, content, components, false);
+}
+
+/** A replay must reuse the replacement nonce, never the deleted message's original nonce. */
+async function resetAnchor(rendering: RenderContext) {
+  const { state } = rendering;
+  delete state.anchorMessageId;
+  delete state.anchorContentHash;
+  delete state.artifactHash;
+  delete state.artifactMessageId;
+  delete state.attachmentIds;
+  delete state.embedHash;
+  delete state.embedMessageId;
+  state.anchorGeneration = (state.anchorGeneration ?? 0) + 1;
+  return checkpoint(rendering);
 }
 
 async function writeAnchor(
@@ -235,9 +248,7 @@ async function writeAnchor(
     return edited;
   }
 
-  delete state.anchorMessageId;
-  delete state.anchorContentHash;
-  const saved = await checkpoint(rendering);
+  const saved = await resetAnchor(rendering);
   return Result.isError(saved) ? saved : createAnchor(rendering, content, components);
 }
 
@@ -250,21 +261,27 @@ async function createOverflow(
   const { deps, state } = rendering;
   const owned = await verifyLease(rendering);
   if (Result.isError(owned)) return owned;
+  // Keep a deleted slot in the checkpoint until Discord confirms its replacement.
+  const previous = state.overflow[index];
   const created = await deps.rest.postMessage(deps.channelId, {
     content,
     allowed_mentions: { parse: [] },
-    nonce: nonce(deps.sourceMessageId, index + 1),
+    nonce: previous
+      ? hash(`overflow:${deps.sourceMessageId}:${previous.messageId}`)
+      : nonce(deps.sourceMessageId, index + 1 < HITL_NONCE_INDEX ? index + 1 : index + 2),
     enforce_nonce: true,
   });
   if (Result.isError(created)) return created;
   const createdProjection: RendererProjection["overflow"][number] = {
     messageId: created.value.id,
-    ...(created.value.content === content ? { contentHash } : {}),
   };
-  state.overflow.splice(index, 0, createdProjection);
+  if (created.value.content === content) createdProjection.contentHash = contentHash;
+  state.overflow[index] = createdProjection;
   const saved = await checkpoint(rendering);
   if (Result.isError(saved) || created.value.content === content) return saved;
 
+  const renewed = await verifyLease(rendering);
+  if (Result.isError(renewed)) return renewed;
   const edited = await deps.rest.editMessage(deps.channelId, created.value.id, content);
   if (Result.isError(edited)) return edited;
   createdProjection.contentHash = contentHash;
@@ -297,26 +314,13 @@ async function writeOverflow(
     }
     if (!isMissingMessage(edited.error)) return edited;
 
-    state.overflow.splice(index, 1);
-    const saved = await checkpoint(rendering);
-    if (Result.isError(saved)) return saved;
     const recreated = await createOverflow(rendering, index, content, contentHash);
     if (Result.isError(recreated)) return recreated;
   }
-  return Result.ok(undefined);
+  return removeStaleOverflow(rendering, chunks.length);
 }
 
-/**
- * Take the controls off the message carrying the current request and forget it.
- *
- * Used both when a request is over and when a later one supersedes it. The
- * message itself is left in the channel: it is the thread's record that the
- * question was asked, and for one that was answered the interaction handler has
- * already written the outcome into it. This used to delete the message, which
- * erased that record — and, because the next request then reused the same
- * per-turn nonce, Discord returned the deleted message's slot instead of
- * posting the new question at all.
- */
+/** Clear stale controls but preserve the question and any decision in the thread. */
 async function retireRequestMessage(
   rendering: RenderContext,
 ): Promise<Result<undefined, RenderWriteError>> {
@@ -332,18 +336,7 @@ async function retireRequestMessage(
   return checkpoint(rendering);
 }
 
-/**
- * The input request, on a message of its own.
- *
- * Created rather than edited into place, and posted allowing exactly the
- * mentions the notice names. Both halves are required: the anchor is edited on
- * every streaming tick and Discord never notifies for an edit, and every render
- * message otherwise suppresses mentions so streamed prose cannot ping people.
- * Together they are why "Input required for @someone" arrived silently.
- *
- * One message per request: a turn that asks twice leaves two records rather
- * than editing the first into the second.
- */
+/** Discord only sends notifications for new messages. Allow mentions only for the people this request names. */
 async function writeHitl(
   rendering: RenderContext,
   notice: string | undefined,
@@ -364,11 +357,6 @@ async function writeHitl(
     if (Result.isError(retired)) return retired;
   }
 
-  // A request that is no longer wanted has been answered, expired, or was
-  // withdrawn. The message stays either way: it is the thread's record that the
-  // question was asked, and for an answered one the interaction handler has
-  // already written the outcome into it. Only the controls come off, and only
-  // if they are still there — an answered request cleared them on the way out.
   if (!wanted) return retireRequestMessage(rendering);
 
   const contentHash = anchorHash(content, components);
@@ -414,7 +402,7 @@ async function writeHitl(
   return checkpoint(rendering);
 }
 
-/** Take the turn's own message back down; a deleted one is already gone. */
+/** Remove the anchor when the turn finishes without a response. */
 async function removeAnchor(
   rendering: RenderContext,
 ): Promise<Result<undefined, RenderWriteError>> {
@@ -424,9 +412,7 @@ async function removeAnchor(
   if (Result.isError(owned)) return owned;
   const removed = await deps.rest.deleteMessage(deps.channelId, state.anchorMessageId);
   if (Result.isError(removed) && !isMissingMessage(removed.error)) return removed;
-  delete state.anchorMessageId;
-  delete state.anchorContentHash;
-  return checkpoint(rendering);
+  return resetAnchor(rendering);
 }
 
 async function removeStaleOverflow(
@@ -451,25 +437,31 @@ async function removeStaleOverflow(
 async function writeArtifacts(
   rendering: RenderContext,
   artifacts: readonly RenderArtifact[],
+  markdown?: ReturnType<typeof markdownReply>,
 ): Promise<Result<undefined, RenderWriteError>> {
   const { deps, state } = rendering;
-  if (artifacts.length === 0 && state.artifactHash === undefined) return Result.ok(undefined);
-  const artifactHash = hash(JSON.stringify(artifacts));
+  const files = markdown ? [...artifacts, markdown.descriptor] : artifacts;
+  if (files.length === 0 && state.artifactHash === undefined) return Result.ok(undefined);
+  const artifactHash = hash(JSON.stringify(files));
   const messageId = state.anchorMessageId;
   if (state.artifactHash === artifactHash && state.artifactMessageId === messageId)
     return Result.ok(undefined);
-  if (!messageId || !deps.loadArtifact)
+  if (!messageId)
     return Result.err(
-      new Transient({
-        operation: "render artifacts",
-        detail: "Attachment loader or reply message missing",
-      }),
+      new Transient({ operation: "render artifacts", detail: "Reply message missing" }),
     );
+  const load: ArtifactLoader = async (descriptor) => {
+    if (markdown && descriptor === markdown.descriptor) return Result.ok(markdown.data);
+    if (deps.loadArtifact) return deps.loadArtifact(descriptor);
+    return Result.err(
+      new Transient({ operation: "render artifacts", detail: "Attachment loader missing" }),
+    );
+  };
   const result = await deps.rest.syncAttachments(
     deps.channelId,
     messageId,
-    artifacts,
-    deps.loadArtifact,
+    files,
+    load,
     deps.verifyLease,
   );
   if (Result.isError(result)) return result;
@@ -503,23 +495,77 @@ async function writeEmbeds(
   return checkpoint(rendering);
 }
 
+/** Persist text fallback across retries by reusing any overflow messages in the projection. */
+async function writeAnswer(
+  rendering: RenderContext,
+  body: string,
+  { artifacts = [], embeds = [], card }: RenderInput,
+): Promise<Result<undefined, RenderWriteError>> {
+  const buttons = card?.components ?? [];
+  const markdown =
+    body.length > MAX_MESSAGE_CHARS && rendering.state.overflow.length === 0
+      ? markdownReply(card?.fullResult ?? body)
+      : undefined;
+  if (markdown && fitsReply([...artifacts, markdown.descriptor])) {
+    // Keep the streaming anchor until Discord confirms that the file exists.
+    if (rendering.state.anchorMessageId === undefined) {
+      const posted = await writeAnchor(
+        rendering,
+        card?.text ?? preview(body, LIVE_CONTINUES),
+        buttons,
+        true,
+      );
+      if (Result.isError(posted)) return posted;
+    }
+    const attached = await writeArtifacts(rendering, artifacts, markdown);
+    if (Result.isOk(attached)) {
+      const anchor = await writeAnchor(
+        rendering,
+        card?.text ?? preview(body, FILE_NOTICE),
+        buttons,
+        false,
+      );
+      return Result.isError(anchor) ? anchor : writeEmbeds(rendering, embeds);
+    }
+    if (!refusedUpload(attached.error)) return attached;
+  }
+  const [head = "", ...tail] = finalChunks(body);
+  const anchor = await writeAnchor(rendering, head, buttons, true);
+  if (Result.isError(anchor)) return anchor;
+  const overflow = await writeOverflow(rendering, tail);
+  if (Result.isError(overflow)) {
+    if (!isMissingMessage(overflow.error)) return overflow;
+    // A missing continuation must never trigger a second copy of the anchor.
+    return Result.err(
+      new Transient({
+        operation: "write overflow",
+        detail: "Continuation disappeared during delivery",
+      }),
+    );
+  }
+  const embedded = await writeEmbeds(rendering, embeds);
+  if (Result.isError(embedded)) return embedded;
+  return writeArtifacts(rendering, artifacts);
+}
+
+/** Keep the reply and input requests in sync with one dispatch's latest frame. */
 export function createRenderer(deps: RendererDeps, state: RendererProjection) {
   const rendering: RenderContext = { deps, state };
   return {
     write: async (input: RenderInput): Promise<Result<undefined, RenderWriteError>> => {
-      // Recorded before the writes, so whatever the anchor ends up carrying is
-      // what the projection claims it carries. A checkpoint inside the writes
-      // then persists it, which is what lets a later paint decide whether the
-      // line on screen is still current.
+      // Include child progress in the next checkpoint so the follower can detect a change.
       if (input.subagentActivity === undefined || input.subagentActivity === "") {
         delete state.subagentActivity;
       } else {
         state.subagentActivity = input.subagentActivity;
       }
       if (!input.terminal) {
-        // The anchor keeps only the streamed body; the request gets its own
-        // message so its mention is delivered as a notification.
-        const anchor = await writeAnchor(rendering, liveChunk(input), [], false);
+        const anchor = await writeAnchor(
+          rendering,
+          liveChunk(input),
+          input.card?.components ?? [],
+          true,
+        );
         if (Result.isError(anchor)) return anchor;
         return writeHitl(
           rendering,
@@ -529,28 +575,19 @@ export function createRenderer(deps: RendererDeps, state: RendererProjection) {
           input.hitlKey,
         );
       }
-      const [head = "", ...tail] = finalChunks(input);
-      // A turn that was steered away before it said anything settles with no
-      // body, and the footer alone is a message showing a bare reference id and
-      // nothing else. There is nothing to report, so the anchor goes.
-      if (head === "" && tail.length === 0) {
+      const retired = await retireRequestMessage(rendering);
+      if (Result.isError(retired)) return retired;
+      const body = input.card?.fullText ?? renderBody(input);
+      if (body === "") {
         const cleared = await removeAnchor(rendering);
         if (Result.isError(cleared)) return cleared;
-        const hitl = await writeHitl(rendering, undefined, [], [], undefined);
-        if (Result.isError(hitl)) return hitl;
         return removeStaleOverflow(rendering, 0);
       }
-      const anchor = await writeAnchor(rendering, head, [], true);
-      if (Result.isError(anchor)) return anchor;
-      const attached = await writeArtifacts(rendering, input.artifacts ?? []);
-      if (Result.isError(attached)) return attached;
-      const embedded = await writeEmbeds(rendering, input.embeds ?? []);
-      if (Result.isError(embedded)) return embedded;
-      // A finished turn has nothing left to answer.
-      const hitl = await writeHitl(rendering, undefined, [], [], undefined);
-      if (Result.isError(hitl)) return hitl;
-      const overflow = await writeOverflow(rendering, tail);
-      return Result.isError(overflow) ? overflow : removeStaleOverflow(rendering, tail.length);
+      const answer = await writeAnswer(rendering, body, input);
+      if (Result.isOk(answer) || !isMissingMessage(answer.error)) return answer;
+      // A moderator can remove the anchor between upload and preview. Recreate once under the same lease.
+      const saved = await resetAnchor(rendering);
+      return Result.isError(saved) ? saved : writeAnswer(rendering, body, input);
     },
   };
 }

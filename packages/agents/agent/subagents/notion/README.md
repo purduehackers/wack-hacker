@@ -41,12 +41,12 @@ exist", and the two are indistinguishable from here.
 
 Reachable without loading a skill.
 
-| Tool                | Risk | Role   | What it does                                                                                                 |
-| ------------------- | ---- | ------ | ------------------------------------------------------------------------------------------------------------ |
-| `list_users`        | read | public | List workspace users.                                                                                        |
-| `retrieve_database` | read | public | Get a database's schema — title, property definitions (types, options), and URL.                             |
-| `retrieve_page`     | read | public | Get a page's properties and metadata — title, URL, parent, timestamps, icon, cover, and all property values. |
-| `search_notion`     | read | public | Search the Notion workspace by keyword.                                                                      |
+| Tool                | Risk | Role      | What it does                                                                                                 |
+| ------------------- | ---- | --------- | ------------------------------------------------------------------------------------------------------------ |
+| `list_users`        | read | organizer | List workspace users.                                                                                        |
+| `retrieve_database` | read | organizer | Get a database's schema — title, property definitions (types, options), and URL.                             |
+| `retrieve_page`     | read | organizer | Get a page's properties and metadata — title, URL, parent, timestamps, icon, cover, and all property values. |
+| `search_notion`     | read | organizer | Search the Notion workspace by keyword.                                                                      |
 
 ## `blocks`
 
@@ -56,8 +56,8 @@ Read and modify individual Notion blocks — retrieve, update, archive, list chi
 | ----------------------- | ----------- | --------- | ------------------------------------------------------------ |
 | `append_block_children` | write       | organizer | Append blocks to a page or container block.                  |
 | `delete_block`          | destructive | organizer | Archive (soft-delete) a block.                               |
-| `list_block_children`   | read        | public    | List a block's child blocks (for a page or container block). |
-| `retrieve_block`        | read        | public    | Get a single Notion block by ID.                             |
+| `list_block_children`   | read        | organizer | List a block's child blocks (for a page or container block). |
+| `retrieve_block`        | read        | organizer | Get a single Notion block by ID.                             |
 | `update_block`          | destructive | organizer | Update a block's content.                                    |
 
 ## `comments`
@@ -67,8 +67,8 @@ Create and list comments on pages and blocks.
 | Tool               | Risk  | Role      | What it does                                                       |
 | ------------------ | ----- | --------- | ------------------------------------------------------------------ |
 | `create_comment`   | write | organizer | Add a comment to a page or reply in an existing discussion thread. |
-| `list_comments`    | read  | public    | List comments on a page.                                           |
-| `retrieve_comment` | read  | public    | Get a single Notion comment by ID.                                 |
+| `list_comments`    | read  | organizer | List comments on a page.                                           |
+| `retrieve_comment` | read  | organizer | Get a single Notion comment by ID.                                 |
 
 ## `databases`
 
@@ -78,7 +78,7 @@ Query database entries with filters/sorts; create and update databases.
 | ------------------ | ----------- | --------- | ------------------------------------------------- |
 | `archive_database` | destructive | organizer | Archive (soft-delete) a Notion database.          |
 | `create_database`  | write       | organizer | Create a new database as a child of a page.       |
-| `query_database`   | read        | public    | Query a database with optional filters and sorts. |
+| `query_database`   | read        | organizer | Query a database with optional filters and sorts. |
 | `update_database`  | write       | organizer | Update a database's title or property schema.     |
 
 ## `pages`
@@ -89,9 +89,9 @@ Create, update, read, and edit pages — properties and Notion-flavored markdown
 | ------------------------ | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `archive_page`           | destructive | organizer | Archive (soft-delete) a Notion page.                                                                                   |
 | `create_page`            | write       | organizer | Create a new Notion page.                                                                                              |
-| `read_page_content`      | read        | public    | Read a page's full body content as markdown.                                                                           |
-| `retrieve_bot_user`      | read        | public    | Get info about the bot user backing this integration — useful for confirming which workspace and user the integration… |
-| `retrieve_page_property` | read        | public    | Get a single property value from a page, with pagination for large values (relations, rollups, rich_text).             |
-| `retrieve_user`          | read        | public    | Get a single Notion user by ID.                                                                                        |
+| `read_page_content`      | read        | organizer | Read a page's full body content as markdown.                                                                           |
+| `retrieve_bot_user`      | read        | organizer | Get info about the bot user backing this integration — useful for confirming which workspace and user the integration… |
+| `retrieve_page_property` | read        | organizer | Get a single property value from a page, with pagination for large values (relations, rollups, rich_text).             |
+| `retrieve_user`          | read        | organizer | Get a single Notion user by ID.                                                                                        |
 | `update_page`            | destructive | organizer | Update a page's properties, icon, cover, or archived status.                                                           |
 | `update_page_content`    | write       | organizer | Update a page's body content using markdown.                                                                           |

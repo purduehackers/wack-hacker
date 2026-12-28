@@ -1,28 +1,18 @@
 /**
- * `/image-drop` — open a thread whose images are filed to a CMS event.
- *
- * Organizer-gated, because it commits the bot to publishing whatever lands in
- * the thread: every image posted there is uploaded to the public CMS archive.
- * *Posting* into the drop is open to anyone — the gate is on opening one.
- *
- * The order is: read the CMS, then write Discord, then record the drop. The read
- * is first so a mistyped slug costs nothing; the record is last because a thread
- * has to exist before anything can be filed against it. That leaves one bad
- * outcome — a thread with no record, which would ignore every upload — so the
- * command deletes the thread it just made rather than leaving one that silently
- * swallows photos.
+ * @fileoverview Organizers open a photo thread for a CMS event with /image-drop.
+ * Check the slug before posting. Record the thread ID so the upload handler can find the event.
  */
 
 import { UserRole, roleAtLeast } from "@repo/shared/discord";
 import { Forbidden, messageOf, Transient, UpstreamError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import {
   ChannelType,
   MessageFlags,
   SlashCommandBuilder,
   ThreadAutoArchiveDuration,
 } from "discord.js";
-import type { ChatInputCommandInteraction, SendableChannels } from "discord.js";
+import type { ChatInputCommandInteraction, NewsChannel, TextChannel } from "discord.js";
 
 import type { SlashCommand } from "../framework/commands.ts";
 import { isEventSlug, isPermissionDenied, MediaSource } from "../integrations/cms.ts";
@@ -62,29 +52,12 @@ function threadNameFor(event: CmsEvent): string {
   return `${THREAD_NAME_PREFIX}${event.name.slice(0, room)}`;
 }
 
-/**
- * The channel to open the drop in.
- *
- * A thread cannot hold another thread, and a forum post is a thread, so both
- * arrive here as "not a place a drop can go" rather than as a Discord error
- * after the announcement has already been sent.
- */
-function dropChannelOf(interaction: ChatInputCommandInteraction): SendableChannels | undefined {
-  const { channel } = interaction;
-  if (channel === null) return undefined;
-  if (channel.isDMBased() || channel.isThread() || !channel.isSendable()) return undefined;
-  if (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement) {
-    return undefined;
-  }
-  return channel;
-}
-
 async function openDrop(
-  channel: SendableChannels,
+  channel: TextChannel | NewsChannel,
   drops: ImageDropStore,
   event: CmsEvent,
 ): Promise<Result<string, ImageDropError>> {
-  return Result.tryPromise({
+  const opened = await Result.tryPromise({
     try: async () => {
       const announcement = await channel.send(
         `\u{1F4F8} **Image drop: ${event.name}**\n\n` +
@@ -97,28 +70,28 @@ async function openDrop(
         autoArchiveDuration: THREAD_ARCHIVE_DURATION,
       });
 
-      const stored = await drops.set(thread.id, {
-        batchId: event.slug,
-        source: MediaSource.Drop,
-        label: event.name,
-        event,
-      });
-      if (Result.isError(stored)) {
-        // A thread with no record ignores every upload, which looks exactly like
-        // a working drop until someone checks the CMS. Undo both writes so the
-        // organizer can simply run the command again.
-        await thread.delete().catch(() => undefined);
-        await announcement.delete().catch(() => undefined);
-        throw stored.error;
-      }
-
-      return `Image drop open in <#${thread.id}> — uploads are filed to **${event.name}** (\`${event.slug}\`).`;
+      return { announcement, thread };
     },
-    catch: (cause) =>
-      cause instanceof Transient
-        ? cause
-        : new Transient({ operation: "open image drop", detail: messageOf(cause) }),
+    catch: (cause) => new Transient({ operation: "open image drop", detail: messageOf(cause) }),
   });
+  if (Result.isError(opened)) return opened;
+
+  const { announcement, thread } = opened.value;
+  const stored = await drops.set(thread.id, {
+    batchId: event.slug,
+    source: MediaSource.Drop,
+    label: event.name,
+    event,
+  });
+  if (Result.isError(stored)) {
+    // An untracked thread would silently ignore uploads. Attempt both deletions even if one fails.
+    await Result.tryPromise(() => thread.delete());
+    await Result.tryPromise(() => announcement.delete());
+    return stored;
+  }
+  return Result.ok(
+    `Image drop open in <#${thread.id}> — uploads are filed to **${event.name}** (\`${event.slug}\`).`,
+  );
 }
 
 async function run(
@@ -134,17 +107,16 @@ async function run(
   }
 
   const slug = interaction.options.getString(EVENT_OPTION, true).trim().toLowerCase();
-  // Rejections below are *answers*, not errors: the dispatcher renders a failed
-  // command as "Something went wrong", which cannot tell an organizer that the
-  // slug was wrong or that they ran it in a thread.
+  // Give the organizer a specific correction for each invalid input.
   if (!isEventSlug(slug)) {
     return Result.ok(
       `\`${slug}\` is not an event slug. Slugs are lowercase, like \`sound-galaxy-workshop\`.`,
     );
   }
 
-  const channel = dropChannelOf(interaction);
-  if (channel === undefined) {
+  // A forum post is already a thread. Discord rejects nested threads.
+  const { channel } = interaction;
+  if (channel?.type !== ChannelType.GuildText && channel?.type !== ChannelType.GuildAnnouncement) {
     return Result.ok("Run this in a regular text channel — a drop thread cannot live in a thread.");
   }
 
@@ -165,6 +137,7 @@ async function run(
   return openDrop(channel, deps.drops, found.value);
 }
 
+/** Open a public drop for an organizer and keep setup feedback private. */
 export function imageDropCommand(deps: {
   readonly cms: CmsClient;
   readonly drops: ImageDropStore;

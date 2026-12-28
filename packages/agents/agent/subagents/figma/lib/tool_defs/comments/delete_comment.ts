@@ -12,7 +12,7 @@ export const delete_comment = defineTool({
     comment_id: z.string().describe("The comment ID to delete"),
   }),
   execute: async ({ file_key, comment_id }) => {
-    await figma.delete(`/v1/files/${file_key}/comments/${comment_id}`);
-    return { deleted: true };
+    const result = await figma.confirm("DELETE", `/v1/files/${file_key}/comments/${comment_id}`);
+    return result.map(() => ({ deleted: true }));
   },
 });

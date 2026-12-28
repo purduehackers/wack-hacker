@@ -22,12 +22,11 @@ export const get_transaction_summary = defineTool({
       .describe("Time range (e.g. '24h', '7d'). Defaults to '24h'."),
   }),
   execute: async ({ project_slug, transaction, y_axis, stat_period }) => {
-    const data = await sentryGet(`/organizations/${sentryOrg()}/events-stats/`, {
+    return sentryGet(`/organizations/${sentryOrg()}/events-stats/`, {
       project: project_slug,
       query: `transaction:"${escapeQuery(transaction)}"`,
       yAxis: y_axis ?? "p95(transaction.duration)",
       statsPeriod: stat_period ?? "24h",
     });
-    return JSON.stringify(data);
   },
 });

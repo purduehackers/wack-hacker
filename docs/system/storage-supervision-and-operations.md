@@ -105,9 +105,8 @@ assertion is not a technical fence: stopping the bot leaves the once-per-minute
 Eve schedule dispatcher able to claim/fail due Turso rows. Routine migration is
 therefore blocked until the whole agent writer set is externally proven idle or
 a real maintenance fence exists. Stopping the bot does not stop the Eve
-dispatcher, so a migration needing exclusive writes takes the agent down/
-re-enable; current schedule create/cancel smoke is separately blocked by the
-approval projection limitation. The exact warnings are in the
+dispatcher, so a migration needing exclusive writes also requires the agent
+to stop. The exact warnings are in the
 [database runbook](../operations/database.md).
 
 ## Optional bot Sandbox supervision
@@ -257,7 +256,7 @@ and Redis rather than by querying it.
 
 The two-stage Alpine image:
 
-- uses one pinned Bun 1.3.14 base digest in both stages;
+- uses one pinned Bun 1.5.0 base digest in both stages;
 - installs frozen production dependencies filtered to bot/shared;
 - copies no agent dependency tree;
 - runs as unprivileged `bun`;
@@ -360,7 +359,7 @@ or Sandbox recovery decisions.
 
 ### Pull request/main CI
 
-`.github/workflows/ci.yml` uses pinned actions and Bun 1.3.14 to run:
+`.github/workflows/ci.yml` uses pinned actions and Bun 1.5.0 to run:
 
 1. frozen install;
 2. formatting check;

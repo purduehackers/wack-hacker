@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { payload, wrapPayloadError } from "../../client.ts";
-import { projectSession, richTextParagraph, sessionFields } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { sessionFields } from "../../constants.ts";
+import { richTextParagraph } from "../../documents.ts";
+import { projectSession } from "../../projections.ts";
 
 export const create_hack_night_session = defineTool({
   description:
@@ -17,20 +19,16 @@ export const create_hack_night_session = defineTool({
     description,
     published,
   }) => {
-    try {
-      const doc = await payload.create({
-        collection: "hack-night-sessions",
-        data: {
-          title,
-          date,
-          host: { preferred_name: host_preferred_name, discord_id: host_discord_id },
-          description: richTextParagraph(description),
-          published: published ?? false,
-        },
-      });
-      return JSON.stringify(projectSession(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const result = await payload.create({
+      collection: "hack-night-sessions",
+      data: {
+        title,
+        date,
+        host: { preferred_name: host_preferred_name, discord_id: host_discord_id },
+        description: richTextParagraph(description),
+        published: published ?? false,
+      },
+    });
+    return result.map((doc) => JSON.stringify(projectSession(doc)));
   },
 });

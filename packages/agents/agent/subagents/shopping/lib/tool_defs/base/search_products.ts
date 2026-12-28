@@ -25,7 +25,7 @@ export const search_products = defineTool({
       .describe(`Max products to return (1-${HARD_MAX_RESULTS})`),
   }),
   execute: async ({ query, max_results }) => {
-    const products = await searchAmazon(query, max_results);
-    return { query, count: products.length, products };
+    const result = await searchAmazon(query, max_results);
+    return result.map((products) => ({ query, count: products.length, products }));
   },
 });

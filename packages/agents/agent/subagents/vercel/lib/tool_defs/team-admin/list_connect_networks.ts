@@ -9,7 +9,7 @@ export const list_connect_networks = defineTool({
   access: { risk: "read" },
   input: z.strictObject({}),
   execute: async () => {
-    const result = await vercel().connect.listNetworks({ ...TEAM });
+    const result = await vercel().networking.listNetworks({ ...TEAM });
     return JSON.stringify(result);
   },
 });

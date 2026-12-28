@@ -1,34 +1,12 @@
 /**
- * The bot↔agent wire contract.
+ * @fileoverview Shared Discord bot and agent wire contract.
  *
- * This is the seam. The bot listens to the Discord gateway and forwards work
- * here; the agent owns durability, reasoning, and semantic desired state while
- * the bot alone materializes Discord output. Both sides import these schemas, so
- * the contract cannot drift silently.
+ * The bot forwards Discord events and applies the agent's render intents.
+ * The agent uses the sender's Discord role IDs to decide which actions to allow.
+ * Both sides validate payloads with these schemas, including after queue recovery.
  *
- * Three properties are deliberate:
- *
- * 1. **The bot asserts identity, it does not resolve policy.** It sends raw
- *    Discord role snowflakes in `principal.memberRoles`; the agent maps those to
- *    an access tier. Every capability gate then hangs off one place. If the bot
- *    sent a pre-resolved role, two components would own permissions.
- *
- * 2. **`continuationKey` is `threadId ?? channelId`.** It is the address of a
- *    durable agent session. Thread first, so parallel threads in one channel do
- *    not collide.
- *
- * 3. **Requests are validated, never trusted.** `decodeX` returns a
- *    `Result<T, InvalidInput>` listing every failing path, so a malformed
- *    payload is a typed rejection rather than a runtime surprise deep inside a
- *    turn. A payload that passes transport but fails schema is an
- *    `InvariantViolated` on the *sending* side — it means our own components
- *    disagree.
- *
- * Note that a `Result` is never itself serialized across this boundary.
- * better-result's `hydrate` could rebuild one, but an `Err` carrying an `Error`
- * loses its message to `JSON.stringify` (Error fields are non-enumerable), and
- * an explicit response union is clearer than a rehydrated class. See
- * `WireResponse`.
+ * Decoders return an InvalidInput with all failing paths. HTTP responses
+ * carry explicit error fields because JSON can omit an Error's message.
  */
 
 import { z } from "zod";
@@ -64,8 +42,8 @@ const MAX_EMBED_TEXT = 6_000;
 const embedUrl = z.url({ protocol: /^https$/u }).max(2_048);
 
 /**
- * The subset of a Discord embed a reply can carry: Discord's own field limits,
- * HTTPS links only, and no video or provider blocks, which only Discord sets.
+ * Replies follow Discord's field limits and allow only HTTPS links.
+ * Discord supplies the video and provider blocks.
  */
 export const renderEmbedSchema = z.strictObject({
   title: z.string().min(1).max(256).optional(),
@@ -123,9 +101,8 @@ const principalSchema = z.strictObject({
   /** Guild display name, which is what the agent should address the user by. */
   nickname: z.string().trim().min(1).max(64),
   /**
-   * Raw role snowflakes, resolved to an access tier by the agent. Re-sent on
-   * every turn rather than cached: a follow-up from a different person must be
-   * evaluated with their roles, not the conversation opener's.
+   * Send the current author's roles on every turn. A different user can
+   * continue the conversation with different permissions.
    */
   memberRoles: z.array(snowflake).max(64),
 });
@@ -156,7 +133,7 @@ const messageReferenceSchema = z.strictObject({
 });
 
 const replyToSchema = messageReferenceSchema.extend({
-  /** Omitted when the target could not be read. */
+  /** Omit the snapshot if Discord denies access to the target. */
   snapshot: z
     .strictObject({
       authorId: snowflake,
@@ -181,7 +158,7 @@ const messagePayloadSchema = z
     scheduleId: z.uuid().optional(),
     occurrenceId: shortId.optional(),
     continuationKey: snowflake,
-    /** The bot has already stripped its own leading mention. */
+    /** The bot strips its own leading mention before delivery. */
     content: z.string().max(MAX_SCHEDULE_CONTENT_CHARS),
     messageId: snowflake,
     principal: principalSchema,
@@ -194,9 +171,8 @@ const messagePayloadSchema = z
     recentMessages: z.array(z.string()).max(MAX_LEADIN_MESSAGES).optional(),
     referencedContext: z.array(z.string()).max(MAX_LEADIN_MESSAGES).optional(),
     /**
-     * A placeholder message the bot already posted. The agent's paint layer
-     * claims it as the anchor to edit, so the user sees a response before the
-     * agent has produced one.
+     * The bot posts a placeholder immediately. It edits that message as
+     * the agent sends updates.
      */
     anchorMessageId: snowflake.optional(),
     /** Originating span retained when Redis recovery performs delivery later. */
@@ -254,9 +230,8 @@ const renderInputRequestSchema = z
     inputPreview: z.string().trim().min(1).max(2_000).optional(),
     options: z.array(renderInputOptionSchema).max(100).optional(),
     /**
-     * Trusted projection of the policy record; never sourced from a component
-     * id. Both come from the storage enums so a tier cannot drift out of the
-     * set the policy engine actually persists.
+     * Read approval policy from storage. Discord component IDs cannot
+     * establish the approval mode or the minimum role.
      */
     approvalMode: z.enum(ConfirmMode).exclude(["None"]).optional(),
     approverMinRole: z.enum(UserRole).exclude(["Public"]).optional(),
@@ -286,16 +261,13 @@ const renderAuthorizationSchema = z.strictObject({
   displayName: z.string().trim().min(1).max(128).optional(),
 });
 
-/**
- * `abort` matters here: without it a value that is not a URL at all still
- * reaches the refinement, where `new URL` throws rather than failing the parse.
- */
+/** A connection challenge must keep credentials out of the URL authority. */
 const privateAuthorizationUrl = z
   .url({ protocol: /^https$/u, abort: true })
   .max(2_048)
   .refine((value) => {
-    const url = new URL(value);
-    return url.username === "" && url.password === "";
+    const url = URL.parse(value);
+    return url?.username === "" && url.password === "";
   }, "expected an HTTPS URL without embedded credentials");
 
 /** Short-lived private connection challenge, never materialized in public paint. */
@@ -310,7 +282,7 @@ const authorizationChallengeSchema = z.strictObject({
 
 /**
  * A component or modal submission resolving one pending human-input request.
- * The bot has already validated the current render revision and intended user.
+ * The bot checks the render revision and intended user first.
  */
 const interactionPayloadSchema = z
   .strictObject({
@@ -359,33 +331,46 @@ const resetPayloadSchema = z.strictObject({
   principal: principalSchema,
 });
 
-/** Bot-internal reset request after a durable queue cutover has been installed. */
 /**
- * Bot → agent: someone typed while a turn was running.
- *
- * Carries no content. The message itself is already durable in the pending
- * queue; this only asks the agent to stop what it is doing so that queue can
- * move. Steering used to ride on the delivery itself, which meant it could only
- * happen after `claim` handed the delivery over — and `claim` refuses while a
- * turn holds the conversation, so it never fired in the one situation it exists
- * for.
+ * The bot asks the agent to stop an active turn so the queue can advance.
+ * The queue already holds the new message, which cannot reach the agent until
+ * the current turn releases the conversation.
  */
 const steerRequestPayloadSchema = z.strictObject({
   continuationKey: snowflake,
 });
 
+/** The active and idle cancellation tests cover this engine release. */
+export const EXACT_TURN_RUNTIME = "eve-1.30.0";
+
+/** Bind the request to the original task and the exact Discord card the member clicked. */
+export const cancelRequestPayloadSchema = z.strictObject({
+  continuationKey: snowflake,
+  dispatchId: z.uuid(),
+  sessionId: z.string().min(1).max(128),
+  eveTurnId: z.string().min(1).max(128),
+  renderRevision: z.int().positive(),
+  anchorMessageId: snowflake,
+  channelId: snowflake,
+  interactionId: snowflake,
+  principal: principalSchema,
+});
+
+/** An admission receipt cannot claim the turn actually stopped. */
+export const cancelResponseSchema = z.object({
+  ok: z.literal(true),
+  status: z.enum(["accepted", "no-active-turn", "stale", "unsupported", "busy"]),
+});
+
+/** The bot sends this request after it records the reset in the queue. */
 const resetRequestPayloadSchema = z.strictObject({
   ...resetPayloadSchema.shape,
   resetId: z.uuid(),
 });
 
 /**
- * Agent → bot durable queue boundary. It carries no render body: the bot first
- * converges the matching Redis render intent, then releases the next turn.
- *
- * eve does not maintain a durable FIFO queue per session — `continuationToken`
- * is a resume handle, not a mailbox — so ordering is the bot's job. Without
- * this signal the bot cannot know when it is safe to send the next turn.
+ * The agent signals when the bot can advance its queue. The bot first applies
+ * the corresponding render intent from Redis, then releases the next turn.
  */
 const parkedPayloadSchema = z.strictObject({
   continuationKey: snowflake,
@@ -393,7 +378,7 @@ const parkedPayloadSchema = z.strictObject({
   sessionId: z.string().min(1).max(128),
   /** Discord user message for the exact turn that parked. */
   messageId: snowflake,
-  /** Exact queue delivery epoch; protects even when a message is retried. */
+  /** Distinguishes retries of the same Discord message. */
   dispatchId: z.uuid(),
   /** Eve turn that emitted the waiting boundary. */
   eveTurnId: z.string().min(1).max(128),
@@ -424,19 +409,15 @@ const renderIntentSchema = z.strictObject({
   sessionId: z.string().min(1).max(128),
   eveTurnId: z.string().min(1).max(128),
   revision: z.int().positive(),
-  phase: z.enum(["streaming", "completed", "failed"]),
+  phase: z.enum(["streaming", "completed", "cancelled", "failed"]),
   text: z.string().max(12_000),
   activity: z.string().max(1_000),
   footer: z.string().max(2_000).optional(),
   /** Eve span that authored this desired state, retained through Redis recovery. */
   traceparent: traceparent.optional(),
   /**
-   * When the agent authored this desired state, ISO-8601.
-   *
-   * Redis holds no time anywhere in the render path, so a stuck or truncated
-   * render could not be lined up against anything — not the workflow streams,
-   * not the trace, not the Discord message. `traceparent` gives the trace and
-   * this gives the moment, which together are what a post-mortem starts from.
+   * The agent records the time it wrote this revision. Use it with
+   * traceparent to compare stream events with Discord updates after recovery.
    */
   authoredAt: z.iso.datetime().optional(),
   inputRequests: z.array(renderInputRequestSchema).max(1).optional(),
@@ -457,13 +438,13 @@ const scheduledFirePayloadSchema = z.strictObject({
   description: z.string().trim().min(1).max(256),
   actionType: z.enum(ScheduleActionType),
   prompt: z.string().trim().min(1).max(8_000),
-  /** Creation snapshot; used only when current Discord roles cannot be fetched. */
+  /** Use the roles from schedule creation only if Discord cannot return current roles. */
   memberRoles: z.array(snowflake).max(64).optional(),
   /** Originating schedule span, retained if bot admission retries later. */
   traceparent: traceparent.optional(),
   /** One-based delivery attempt, used only for accurate user-visible remediation. */
   attemptNumber: z.int().min(1).max(100),
-  /** True when another automatic retry will not be scheduled after this attempt. */
+  /** True when the scheduler plans no further automatic retries. */
   finalAttempt: z.boolean(),
   scheduledFor: z.iso.datetime({ offset: true }),
 });
@@ -481,6 +462,8 @@ export type AuthorizationChallenge = z.output<typeof authorizationChallengeSchem
 export type ResetPayload = z.output<typeof resetPayloadSchema>;
 export type ResetRequestPayload = z.output<typeof resetRequestPayloadSchema>;
 export type SteerRequestPayload = z.output<typeof steerRequestPayloadSchema>;
+export type CancelRequestPayload = z.output<typeof cancelRequestPayloadSchema>;
+export type CancelResponse = z.output<typeof cancelResponseSchema>;
 export type ParkedPayload = z.output<typeof parkedPayloadSchema>;
 export type RenderTarget = z.output<typeof renderTargetSchema>;
 export type RenderIntent = z.output<typeof renderIntentSchema>;
@@ -488,17 +471,9 @@ type RenderWakePayload = z.output<typeof renderWakePayloadSchema>;
 export type ScheduledFirePayload = z.output<typeof scheduledFirePayloadSchema>;
 
 /**
- * What the agent answers with. A discriminated union rather than a serialized
- * `Result`, so the failure branch keeps a readable tag and message.
- *
- * The schema lives here with the type derived from it, so the bot's decoder and
- * the agent's producer cannot restate the contract differently.
- *
- * Deliberately not `strictObject`, unlike the payload schemas above. Those are
- * durable records the writer and reader agree on before either is deployed;
- * this is a live response read by whatever bot generation happens to be running
- * when the agent deploys. An additive field on the acknowledgement must not
- * make every older bot treat a successful turn as a contract violation.
+ * The agent acknowledges a turn or returns an error tag and message.
+ * Accept extra response fields so older bots can read acknowledgements
+ * during a rolling upgrade. Durable payloads use strict schemas.
  */
 export const wireResponseSchema = z
   .discriminatedUnion("ok", [
@@ -516,6 +491,7 @@ export type WireResponse = z.output<typeof wireResponseSchema>;
 /** What `WIRE_ROUTES.streamToken` answers with. */
 export const streamTokenSchema = z.object({ token: z.string().min(1).max(4_096) }).readonly();
 
+/** Validate the agent's short-lived credential before the bot opens a stream. */
 export function decodeStreamToken(
   input: unknown,
 ): Result<z.output<typeof streamTokenSchema>, InvalidInput> {
@@ -523,12 +499,8 @@ export function decodeStreamToken(
 }
 
 /**
- * Every route on the agent's custom Discord channel.
- *
- * Mounted exactly as the channel declares them, with no prefix. The `/eve/v1`
- * namespace seen elsewhere is not a framework-wide mount point — eve's built-in
- * channel simply writes that prefix into its own route paths, and a custom
- * channel gets whatever it asks for.
+ * The agent mounts custom Discord routes at these exact paths.
+ * Only Eve's built-in channel uses the /eve/v1 prefix.
  */
 export const WIRE_ROUTES = {
   artifact: "/discord/artifact",
@@ -536,12 +508,10 @@ export const WIRE_ROUTES = {
   interaction: "/discord/interaction",
   reset: "/discord/reset",
   steer: "/discord/steer",
+  cancel: "/discord/cancel",
   /**
-   * A freshly minted credential for reading a session's event stream.
-   *
-   * The bot has no Vercel identity of its own, so it cannot mint one; the agent
-   * runs inside a function and can. Asked for on demand rather than stored,
-   * because these live under an hour — see `streamTokenSchema`.
+   * Only the agent has a Vercel identity. The bot requests a credential
+   * for each connection because a session can outlive its token.
    */
   streamToken: "/discord/stream-token",
 } as const;
@@ -562,8 +532,7 @@ function decode<S extends z.ZodType>(
   const parsed = schema.safeParse(input);
   if (parsed.success) return Result.ok(parsed.data);
 
-  // Every failing path, not just the first — a caller fixing a payload should
-  // not have to round-trip once per field.
+  // Return all failing paths so callers can fix the payload in one pass.
   const issues = parsed.error.issues.map((failure) => {
     const path = failure.path.join(".");
     return path === "" ? failure.message : `${path}: ${failure.message}`;
@@ -571,48 +540,65 @@ function decode<S extends z.ZodType>(
   return Result.err(new InvalidInput({ subject, issues }));
 }
 
+/** Check the delivery ID and the content and scheduling rules for this turn. */
 export function decodeDeliveryPayload(input: unknown): Result<DeliveryPayload, InvalidInput> {
   return decode(deliveryPayloadSchema, "delivery payload", input);
 }
 
+/** Require one answer and a distinct approver for second-party decisions. */
 export function decodeInteractionPayload(input: unknown): Result<InteractionPayload, InvalidInput> {
   return decode(interactionPayloadSchema, "interaction payload", input);
 }
 
+/** Require a reset ID so the agent can recognize retries. */
 export function decodeResetRequestPayload(
   input: unknown,
 ): Result<ResetRequestPayload, InvalidInput> {
   return decode(resetRequestPayloadSchema, "reset request payload", input);
 }
 
+/** Accept only the conversation key when interrupting an active turn. */
 export function decodeSteerRequestPayload(
   input: unknown,
 ): Result<SteerRequestPayload, InvalidInput> {
   return decode(steerRequestPayloadSchema, "steer request payload", input);
 }
 
+/** Reject partial or channel-wide stop requests before looking up a session. */
+export function decodeCancelRequestPayload(
+  input: unknown,
+): Result<CancelRequestPayload, InvalidInput> {
+  return decode(cancelRequestPayloadSchema, "cancel request", input);
+}
+
+/** Require the delivery and Eve turn IDs before the bot can advance the queue. */
 export function decodeParkedPayload(input: unknown): Result<ParkedPayload, InvalidInput> {
   return decode(parkedPayloadSchema, "parked payload", input);
 }
 
+/** Validate a private connection challenge before sending it to the recipient. */
 export function decodeAuthorizationChallenge(
   input: unknown,
 ): Result<AuthorizationChallenge, InvalidInput> {
   return decode(authorizationChallengeSchema, "authorization challenge", input);
 }
 
+/** Validate the bot's Discord destination and authorization scope after recovery. */
 export function decodeRenderTarget(input: unknown): Result<RenderTarget, InvalidInput> {
   return decode(renderTargetSchema, "render target", input);
 }
 
+/** Check a render revision and its Discord limits before applying it. */
 export function decodeRenderIntent(input: unknown): Result<RenderIntent, InvalidInput> {
   return decode(renderIntentSchema, "render intent", input);
 }
 
+/** Accept only a dispatch ID so the bot reads the latest intent from Redis. */
 export function decodeRenderWakePayload(input: unknown): Result<RenderWakePayload, InvalidInput> {
   return decode(renderWakePayloadSchema, "render wake payload", input);
 }
 
+/** Check the occurrence ID, retry metadata and action before queue admission. */
 export function decodeScheduledFirePayload(
   input: unknown,
 ): Result<ScheduledFirePayload, InvalidInput> {

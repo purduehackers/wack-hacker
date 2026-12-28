@@ -1,4 +1,5 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { Result } from "@repo/shared/result";
 
 import { env } from "../../../env.ts";
 import { createDomainRuntime } from "../../../lib/policy/domain-runtime.ts";
@@ -10,18 +11,21 @@ export const CLOUDFLARE_RUNTIME = createDomainRuntime({
   service: "Cloudflare",
   tools: CLOUDFLARE_TOOLS,
   configurationError: () => {
-    // The account id is only needed by the account-scoped tools, but a
-    // deployment with a token and no account id is a misconfiguration either
-    // way, and saying so once at the domain boundary beats a confusing failure
-    // inside one tool.
-    const missing =
-      env.CLOUDFLARE_API_TOKEN === undefined
-        ? "CLOUDFLARE_API_TOKEN is not configured"
-        : env.CLOUDFLARE_ACCOUNT_ID === undefined
-          ? "CLOUDFLARE_ACCOUNT_ID is not configured"
-          : undefined;
-    return missing === undefined
-      ? undefined
-      : new UpstreamError({ service: "Cloudflare", status: 401, detail: missing });
+    const required = {
+      CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN,
+      CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
+    };
+    for (const [key, value] of Object.entries(required)) {
+      if (value === undefined) {
+        return Result.err(
+          new UpstreamError({
+            service: "Cloudflare",
+            status: 401,
+            detail: `${key} is not configured`,
+          }),
+        );
+      }
+    }
+    return Result.ok();
   },
 });

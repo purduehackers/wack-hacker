@@ -1,15 +1,10 @@
-/**
- * The schedule registry.
- *
- * Explicit, like the command and event registries. Dependencies are passed in
- * because jobs need the drop store and the CMS client, and a job
- * reaching for a module-level singleton would be untraceable at startup.
- */
+/** @fileoverview Register scheduled jobs and share their clients across runs. */
 
 import { readSaveGrant } from "@repo/shared/commit-overflow";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
 
+import { badgeIntegration, badgeSchedule, type BadgeSettings } from "../badges/delivery.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import { createCmsClient } from "../integrations/cms.ts";
 import { reminderSchedule } from "../integrations/commit-overflow-reminders.ts";
@@ -22,18 +17,21 @@ import { hackNightPhotographyThread } from "./hack-night-photography-thread.ts";
 import { socialsSchedules } from "./socials.ts";
 import { websiteEventSync } from "./website-event-sync.ts";
 
-export interface ScheduleDeps {
+export interface ScheduleDeps extends BadgeSettings {
   readonly commitSecret?: string | undefined;
   readonly redis: RedisClient;
   readonly cmsApiKey: string;
   readonly socials: InstagramConfig;
 }
 
+/** Register Commit Overflow jobs only when the bot has a signing secret. */
 export function buildSchedules(deps: ScheduleDeps): readonly Schedule[] {
+  const badges = badgeIntegration(deps);
   const drops = createImageDropStore(deps.redis);
   const cms = createCmsClient({ apiKey: deps.cmsApiKey });
 
   return [
+    ...(badges.enabled ? [badgeSchedule(badges)] : []),
     ...(deps.commitSecret
       ? [
           commitSchedule({

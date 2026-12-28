@@ -12,7 +12,7 @@ export const get_project = defineTool({
     project_number: resourceId.describe("Project number"),
   }),
   execute: async ({ project_number }) => {
-    const { organization } = decodeGraphql(
+    const project = decodeGraphql(
       getProjectResponseSchema,
       await octokit().graphql(
         `query($org: String!, $number: Int!) {
@@ -28,6 +28,6 @@ export const get_project = defineTool({
         { org: env.GITHUB_ORG, number: project_number },
       ),
     );
-    return JSON.stringify(organization.projectV2);
+    return project.map(({ organization }) => JSON.stringify(organization.projectV2));
   },
 });

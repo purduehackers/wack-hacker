@@ -1,10 +1,3 @@
-/**
- * Reads of the delivery record. Never writes.
- *
- * Split from the writer so a "quick lookup" cannot quietly become a transition.
- * A record that fails to decode reads as absent rather than being guessed at.
- */
-
 import { z } from "zod";
 
 import { stored } from "../../json.ts";
@@ -20,79 +13,87 @@ import {
   parkedKey,
   pendingKey,
   QUEUE_INDEX_KEY,
+  resetPendingKey,
 } from "../keys.ts";
 import { leaseExpired } from "../lease.ts";
 import type { DeliveryRecord } from "../records/delivery.ts";
 import { deliveryRecordSchema } from "../records/delivery.ts";
+import { readOwnership } from "./execution.ts";
 
 const storedRecord = stored(deliveryRecordSchema);
+const activeRecord = storedRecord.optional();
 
-/**
- * Only the field a superseded request is recovered from.
- *
- * Loose because the rest of the delivery is not this reader's business, and
- * tightening it here would mirror every wire change into a place that only ever
- * wanted one string.
- */
+/** Steering needs the original request text even if the rest of the payload changes. */
 const storedContent = stored(z.looseObject({ content: z.string() }));
 
-/** What a live turn is holding a conversation for. */
+/** A live session that can accept a steering request. */
 export interface Holder {
   readonly sessionId: string;
   readonly dispatchId: string;
-  /** The request being worked on, so a steer can carry it forward. */
+  /** Steering preserves the original request when the delivery includes text. */
   readonly content?: string;
 }
 
-export class DeliveryReader {
-  private readonly redis: Pick<RedisClient, "get" | "llen" | "smembers">;
+/** The bot can only interrupt a live turn after Eve assigns its session. */
+const liveHolder = storedRecord
+  .refine((record) => record.phase === "live" && record.sessionId !== "")
+  .transform(({ sessionId, dispatchId, deliveryRaw }): Holder => {
+    const content = storedContent.safeParse(deliveryRaw).data?.content;
+    return content ? { sessionId, dispatchId, content } : { sessionId, dispatchId };
+  })
+  .optional();
 
-  constructor(redis: Pick<RedisClient, "get" | "llen" | "smembers">) {
+/** Keep delivery lookups separate from state transitions and lease renewal. */
+export class DeliveryReader {
+  private readonly redis: Pick<RedisClient, "eval" | "get" | "llen" | "smembers">;
+
+  constructor(redis: Pick<RedisClient, "eval" | "get" | "llen" | "smembers">) {
     this.redis = redis;
   }
 
-  /** The record, or nothing when absent or undecodable. */
+  /** Missing and malformed records both yield an empty lookup. */
   async read(continuationKey: string): Promise<DeliveryRecord | undefined> {
     const raw: unknown = await this.redis.get(activeKey(continuationKey));
-    if (raw === null || raw === undefined) return undefined;
-    return storedRecord.safeParse(raw).data;
+    return activeRecord.safeParse(raw ?? undefined).data;
   }
 
-  /**
-   * The turn currently holding this conversation, if one is.
-   *
-   * `claim` refuses while such a record exists — the turn is still running — so
-   * this is how the bot finds out there is something to interrupt, and what.
-   */
+  /** Routing and reset must distinguish a missing delivery from a malformed one. */
+  async readStrict(continuationKey: string) {
+    return readOwnership(
+      this.redis,
+      deliveryRecordSchema,
+      "conversation delivery",
+      activeKey(continuationKey),
+    );
+  }
+
+  /** A live holder blocks the next claim until the current turn yields. */
   async holder(continuationKey: string): Promise<Holder | undefined> {
-    const record = await this.read(continuationKey);
-    if (record === undefined || record.phase !== "live" || record.sessionId === "") {
-      return undefined;
-    }
-    const content = storedContent.safeParse(record.deliveryRaw).data?.content;
-    return {
-      sessionId: record.sessionId,
-      dispatchId: record.dispatchId,
-      ...(content === undefined || content === "" ? {} : { content }),
-    };
+    const raw: unknown = await this.redis.get(activeKey(continuationKey));
+    return liveHolder.safeParse(raw ?? undefined).data;
   }
 
-  /** Whether the turn's hold has lapsed, which is what the sweep acts on. */
+  /** The sweep can recover a turn once its lease expires. */
   async lapsed(continuationKey: string, now: number): Promise<boolean> {
     const record = await this.read(continuationKey);
     return record !== undefined && leaseExpired(record.turn, now);
   }
 
-  /** The parked marker, decoded — never handed back as an unvalidated value. */
+  /** Only a valid marker can identify a parked turn. */
   async parked(continuationKey: string): Promise<ParkedPayload | undefined> {
     const raw: unknown = await this.redis.get(parkedKey(continuationKey));
-    if (raw === null || raw === undefined) return undefined;
-    const decoded = decodeParkedPayload(redisValue(raw));
-    return Result.isOk(decoded) ? decoded.value : undefined;
+    const decoded =
+      raw === null || raw === undefined
+        ? Result.ok(undefined)
+        : decodeParkedPayload(redisValue(raw));
+    return decoded.unwrapOr(undefined);
   }
 
-  async queueDepth(continuationKey: string): Promise<number> {
-    return this.redis.llen(pendingKey(continuationKey));
+  /** A reset diverts new messages into a second queue that also counts for routing. */
+  async queueDepth(continuationKey: string, includeDiverted = false): Promise<number> {
+    const pending = await this.redis.llen(pendingKey(continuationKey));
+    if (!includeDiverted) return pending;
+    return pending + (await this.redis.llen(resetPendingKey(continuationKey)));
   }
 
   /** Every conversation with work outstanding. */
@@ -100,16 +101,13 @@ export class DeliveryReader {
     return continuationKeys(await this.redis.smembers(QUEUE_INDEX_KEY));
   }
 
-  /** Conversations with a parked turn waiting to be reconciled. */
+  /** Conversations where the bot still needs to reconcile a parked turn. */
   async awaitingReconcile(): Promise<readonly string[]> {
     return continuationKeys(await this.redis.smembers(AGENT_READY_SET_KEY));
   }
 }
 
-/**
- * A malformed index member is dropped rather than thrown on: these sets are
- * swept every pass, and one bad member must not stop the sweep reaching the rest.
- */
+/** Skip malformed entries so a single bad key cannot stall the sweep. */
 function continuationKeys(members: readonly unknown[]): readonly string[] {
   return members.flatMap((entry) => {
     const continuationKey = continuationKeyFromQueueMember(entry);

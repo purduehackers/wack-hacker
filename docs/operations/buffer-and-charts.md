@@ -8,14 +8,13 @@ The implementation uses the existing domain policy and catalog. Reads and ordina
 
 Configure these on the agent deployment, and in the ignored `packages/agents/.env.local` for local use:
 
-| Variable                           | Purpose                                                             |
-| ---------------------------------- | ------------------------------------------------------------------- |
-| `BUFFER_API_KEY`                   | Personal Buffer API key                                             |
-| `BUFFER_ORGANIZATION_IDS`          | Comma-separated permitted organization IDs                          |
-| `ARTIFACT_READ_WRITE_TOKEN`        | Private Vercel Blob store                                           |
-| `ARTIFACT_PUBLIC_READ_WRITE_TOKEN` | Separate public Vercel Blob media store                             |
-| `CHART_ATTACHMENTS_ENABLED`        | Defaults to false; enable after the compatible bot and agent deploy |
-| `BUFFER_SNAPSHOTS_ENABLED`         | Defaults to false; enables optional daily observation collection    |
+| Variable                           | Purpose                                                          |
+| ---------------------------------- | ---------------------------------------------------------------- |
+| `BUFFER_API_KEY`                   | Personal Buffer API key                                          |
+| `BUFFER_ORGANIZATION_IDS`          | Comma-separated permitted organization IDs                       |
+| `ARTIFACT_READ_WRITE_TOKEN`        | Private Vercel Blob store                                        |
+| `ARTIFACT_PUBLIC_READ_WRITE_TOKEN` | Separate public Vercel Blob media store                          |
+| `BUFFER_SNAPSHOTS_ENABLED`         | Defaults to false; enables optional daily observation collection |
 
 The key's **entire account membership** must fit the configured organization list. Every call checks account membership before executing, including operations accepting only a resource ID. This deliberately fails closed if the account later gains access to an unconfigured organization. It avoids relying on guessed ownership lookups for resources with no individual read operation. The extra membership read also consumes quota.
 
@@ -35,9 +34,9 @@ Buffer uses the shared native Redis client through `REDIS_URL`, including its cr
 
 Release sequence:
 
-1. Run the checks below and build the bot image using the existing release workflow. Keep `CHART_ATTACHMENTS_ENABLED=false`.
+1. Run the checks below and build the bot image using the existing release workflow.
 2. Deploy compatible bot and agent versions, including the shared wire schema and the native Linux resvg dependency. Vercel must build on its target platform; do not upload a Mac-built native binary.
-3. Verify bot health and one ordinary Eve conversation. Enable chart delivery and redeploy the agent.
+3. Verify bot health and one ordinary Eve conversation. The private artifact store enables chart delivery automatically.
 4. Request a chart in `p-wack-hacker`, then verify its PNG/SVG/CSV and a renderer restart. Enable snapshots separately only if observation history is wanted.
 
 ## Using Buffer

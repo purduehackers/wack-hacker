@@ -1,43 +1,42 @@
-import type { REST } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { UpstreamError } from "@repo/shared/errors";
-import { Routes, type RESTGetAPIInviteResult } from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordObject, discordRest } from "../../client.ts";
-import { reason } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { discordSnowflakeSchema, reason } from "../../constants.ts";
+import { inviteCode } from "../../invites.ts";
 
-/** An invite code is globally addressable, so scope must be proved before revoking. */
-async function requireGuildInvite(rest: REST, code: string): Promise<void> {
-  const invite = discordObject<RESTGetAPIInviteResult>(
-    await rest.get(Routes.invite(code)),
-    "get invite",
-  );
-  if (invite.guild?.id !== DISCORD_GUILD_ID) {
-    throw new UpstreamError({
-      service: "Discord",
-      status: 403,
-      detail: "invite is outside the managed guild",
-    });
-  }
-}
+const inviteOwner = z.object({
+  code: inviteCode,
+  guild: z.object({ id: discordSnowflakeSchema }).optional(),
+});
 
 export const delete_invite = defineTool({
   access: { risk: "destructive", minRole: "admin" },
   description:
     "Revoke an active invite by its code. Use list_invites first to find available codes.",
   input: z.strictObject({
-    code: z
-      .stringFormat("discord-invite-code", /^[A-Za-z0-9_-]+$/u)
-      .min(2)
-      .max(100),
+    code: inviteCode,
     reason: reason.optional(),
   }),
   execute: async (input) => {
     const rest = discordRest();
-    await requireGuildInvite(rest, input.code);
-    await rest.delete(Routes.invite(input.code), { reason: input.reason });
+    const route = Routes.invite(input.code);
+    const invite = discordResponse(inviteOwner, await rest.get(route), "get invite");
+    if (Result.isError(invite)) return invite;
+    if (invite.value.code !== input.code || invite.value.guild?.id !== DISCORD_GUILD_ID) {
+      return Result.err(
+        new UpstreamError({
+          service: "Discord",
+          status: 403,
+          detail: "invite is outside the managed guild",
+        }),
+      );
+    }
+    await rest.delete(route, { reason: input.reason });
     return { success: true, deleted: input.code };
   },
 });

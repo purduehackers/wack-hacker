@@ -14,12 +14,17 @@ export const list_firewall_events = defineTool({
     since: epochMillis.optional(),
     until: epochMillis.optional(),
     ruleId: z.string().optional(),
-    actionType: z.string().optional(),
+    actionType: z.enum(["system-action", "customer-action"]).optional(),
+    cursor: z.string().optional(),
   }),
-  execute: async (input) => {
+  execute: async ({ since, until, ruleId, actionType, ...query }) => {
     const result = await vercel().security.getSecurityFirewallEvents({
       ...TEAM,
-      ...input,
+      ...query,
+      startTimestamp: since,
+      endTimestamp: until,
+      ruleId: ruleId === undefined ? undefined : [ruleId],
+      actionType: actionType === undefined ? undefined : [actionType],
     });
     return JSON.stringify(result);
   },

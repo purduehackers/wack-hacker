@@ -1,14 +1,6 @@
 /**
- * Every tool and skill this domain declares.
- *
- * One registry rather than a tool map here and a skill catalog there: the two
- * are the same fact seen twice, and a Payload collection is easy to add tools
- * for without ever adding them to a skill, which leaves them unreachable.
- * `tool_defs/` mirrors the skill list exactly, and `check:capabilities` fails if
- * it stops doing so.
- *
- * Skill prose lives in `lib/skill_defs/<name>.md` and is imported as text, so the
- * markdown is a real document while policy stays here next to the tools.
+ * @fileoverview Keep Payload tools and their skill assignments together.
+ * The capability check rejects tools that no skill or base catalog exposes.
  */
 
 import type { DomainToolSpec } from "../../../lib/policy/domain-tools.ts";

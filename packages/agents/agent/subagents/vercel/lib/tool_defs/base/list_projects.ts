@@ -3,6 +3,7 @@ import { z } from "zod";
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { vercel } from "../../client.ts";
 import { epochMillis, pageLimit, TEAM } from "../../constants.ts";
+import { serializeProjects } from "../../redaction.ts";
 
 export const list_projects = defineTool({
   description:
@@ -24,6 +25,6 @@ export const list_projects = defineTool({
       repoUrl,
       gitForkProtection,
     });
-    return JSON.stringify(result);
+    return serializeProjects(result);
   },
 });

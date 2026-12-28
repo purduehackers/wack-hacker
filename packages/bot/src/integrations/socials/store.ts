@@ -1,11 +1,14 @@
+/** @fileoverview Keep queue state in Redis and use a short lease to fence concurrent workers. */
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { RecoveryRequired, Transient } from "@repo/shared/errors";
 import { stored } from "@repo/shared/json";
 import type { RedisClient } from "@repo/shared/redis";
+import { Result } from "better-result";
 import { z } from "zod";
 
-import { socialPostSchema } from "./types.ts";
-import type { SocialSource } from "./types.ts";
+import { socialError } from "./sanitize.ts";
+import { socialPostSchema } from "./schemas.ts";
+import type { SocialResult, SocialSource } from "./types.ts";
 
 export const SOCIALS_NAMESPACE = `socials:v1:${DISCORD_GUILD_ID}`;
 
@@ -27,15 +30,15 @@ export const socialStateSchema = z.object({
 export type SocialState = z.output<typeof socialStateSchema>;
 
 export interface SocialLease {
-  readonly load: () => Promise<SocialState | undefined>;
-  readonly save: (state: SocialState) => Promise<void>;
-  readonly renew: () => Promise<void>;
+  readonly load: () => SocialResult<SocialState | undefined>;
+  readonly save: (state: SocialState) => SocialResult;
+  readonly renew: () => SocialResult;
 }
 export interface SocialStore {
   readonly run: (
     source: SocialSource,
-    action: (lease: SocialLease) => Promise<void>,
-  ) => Promise<boolean>;
+    action: (lease: SocialLease) => SocialResult,
+  ) => SocialResult;
 }
 
 const LEASE_MS = 120_000;
@@ -52,49 +55,75 @@ const RELEASE = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
 return 0`;
 
-/** State has no TTL. Every write checks ownership of the source lease. */
-export function createSocialStore(redis: RedisClient, namespace: string): SocialStore {
+function checkLease(saved: unknown): Result<void, Transient> {
+  if (saved === 1) return Result.ok(undefined);
+  return Result.err(
+    new Transient({
+      operation: "socials state",
+      detail: "lease expired; retry with current state",
+    }),
+  );
+}
+
+/** Skip a tick when another worker owns the lease. Verify ownership on every write. */
+export function createSocialStore(
+  redis: Pick<RedisClient, "get" | "set" | "eval">,
+  namespace: string,
+): SocialStore {
   return {
     run: async (source, action) => {
       const key = `${namespace}:${source.id}:${source.account}`;
       const lock = `${key}:lock`;
       const holder = crypto.randomUUID();
-      if ((await redis.set(lock, holder, { nx: true, px: LEASE_MS })) !== "OK") return false;
-      const check = (saved: unknown) => {
-        if (saved !== 1)
-          throw new Transient({
-            operation: "socials state",
-            detail: "lease expired; retry with current state",
-          });
-      };
+      const acquired = await Result.tryPromise({
+        try: () => redis.set(lock, holder, { nx: true, px: LEASE_MS }),
+        catch: socialError,
+      });
+      if (Result.isError(acquired)) return acquired;
+      if (acquired.value !== "OK") return Result.ok(undefined);
       try {
-        await action({
+        return await action({
           load: async () => {
-            const raw = (await redis.get(key)) ?? undefined;
-            if (raw === undefined) return undefined;
-            const parsed = stored(socialStateSchema).safeParse(raw);
+            const raw = await Result.tryPromise({ try: () => redis.get(key), catch: socialError });
+            if (Result.isError(raw)) return raw;
+            if ((raw.value ?? undefined) === undefined) return Result.ok(undefined);
+            const parsed = stored(socialStateSchema).safeParse(raw.value);
             if (!parsed.success || parsed.data.account !== source.account) {
-              throw new RecoveryRequired({
-                operation: `${source.id} state`,
-                detail: "invalid stored baseline",
-                remediation: "restore the state before enabling delivery",
-              });
+              return Result.err(
+                new RecoveryRequired({
+                  operation: `${source.id} state`,
+                  detail: "invalid stored baseline",
+                  remediation: "restore the state before enabling delivery",
+                }),
+              );
             }
-            return parsed.data;
+            return Result.ok(parsed.data);
           },
           save: async (state) => {
-            socialStateSchema.parse(state);
-            check(await redis.eval(SAVE, [lock, key], [holder, JSON.stringify(state), LEASE_MS]));
+            const parsed = socialStateSchema.safeParse(state);
+            if (!parsed.success) return Result.err(socialError(parsed.error));
+            const saved = await Result.tryPromise({
+              try: () =>
+                redis.eval(SAVE, [lock, key], [holder, JSON.stringify(parsed.data), LEASE_MS]),
+              catch: socialError,
+            });
+            return saved.andThen(checkLease);
           },
           renew: async () => {
-            check(await redis.eval(RENEW, [lock], [holder, LEASE_MS]));
+            const renewed = await Result.tryPromise({
+              try: () => redis.eval(RENEW, [lock], [holder, LEASE_MS]),
+              catch: socialError,
+            });
+            return renewed.andThen(checkLease);
           },
         });
       } finally {
-        // A failed release expires naturally; never hide the operation's error.
-        await redis.eval(RELEASE, [lock], [holder]).catch(() => undefined);
+        // The lease expires even if Redis cannot release it now. Keep the original result.
+        await Result.tryPromise({
+          try: () => redis.eval(RELEASE, [lock], [holder]),
+          catch: socialError,
+        });
       }
-      return true;
     },
   };
 }

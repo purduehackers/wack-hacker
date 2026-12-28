@@ -1,75 +1,55 @@
-/** Durable Discord adapter state and its per-turn transitions. */
+/** @fileoverview Discord delivery state for a single Eve turn, including pauses for input. */
 
-import type { DeliveryPayload, RenderAuthorization, RenderInputRequest } from "@repo/shared/wire";
+import { sliceText } from "@repo/shared/text";
+import type {
+  DeliveryPayload,
+  RenderAuthorization,
+  RenderInputRequest,
+  RenderIntent,
+} from "@repo/shared/wire";
+import type { ActiveTurnSnapshot } from "eve/channels";
 import type { SessionAuthContext } from "eve/context";
+import type { ContentCompletedData, ContentDeltaData, ErrorInfo, TurnOutcome } from "eve/events";
 import { z } from "zod";
 
-type AuthAttributes = SessionAuthContext["attributes"];
+import { discordSnowflake } from "../schema.ts";
 
-/** Attributes are string-or-list valued, and a blank transport id is no id at all. */
-const presentAttribute = z.string().min(1);
+interface TextBlock {
+  readonly partId: string;
+  text: string;
+  complete: boolean;
+}
 
+/** The Discord dispatch owns every render, even when another user approves a tool. */
 export interface DiscordChannelState {
   channelId: string;
-  threadId?: string;
-  /** Discord user message currently being answered. Correlates the park signal. */
-  activeMessageId?: string;
-  /** Exact queue delivery epoch for replay-safe completion. */
-  activeDispatchId?: string;
-  /** Latest Eve turn for this delivery, used to reject replayed waiting events. */
-  activeEveTurnId?: string;
-  /** Completed assistant blocks from earlier tool-call steps in this turn. */
-  completedText: string;
-  /** Cumulative text for the model step currently streaming. */
-  streamingText: string;
-  /** Full visible assistant text for the current turn. */
-  text: string;
+  threadId?: string | undefined;
+  activeMessageId?: string | undefined;
+  activeDispatchId?: string | undefined;
+  activeEveTurnId?: string | undefined;
+  requesterId?: string | undefined;
+  alexandria?: "requested" | "read" | undefined;
+  blocks: TextBlock[];
   activity: string;
   turnStartedAt?: number;
-  toolCalls: number;
-  alexandria?: "requested" | "read";
-  /**
-   * The last assistant block appended, so a replayed `message.completed` is
-   * recognised by what it says rather than by where it claimed to be.
-   *
-   * `stepIndex` cannot do this job. Eve reports `stepIndex: 0` — and
-   * `sequence: 0` — for *every* step of a turn that suspends and resumes, so a
-   * second model call after a subagent is indistinguishable from a replay of
-   * the first by either field. Event ids do not work either: a retry is emitted
-   * under a fresh id, so keying on those double-counts a replay instead of
-   * dropping it. What actually differs is the text.
-   */
-  lastCompletedMessage: string;
-  /** Outstanding HITL requests keep normal Discord messages queued. */
   pendingInputRequestIds: string[];
-  /** Responses already queued into Eve while another required request remains. */
   answeredInputRequestIds: string[];
-  pendingAuthorizationNames: string[];
-  /** Presentation-safe HITL details copied into the bot-owned render intent. */
   renderInputRequests: RenderInputRequest[];
-  /** Private challenges delivered by the bot only to their intended user. */
   renderAuthorizations: RenderAuthorization[];
   renderRevision: number;
   lastRenderPublishedAt: number;
   lastRenderPreview: string;
-  /** Final desired state is durable before the normal-message queue advances. */
   renderSettled: boolean;
-  finalRenderPhase?: "completed" | "failed";
-  finalRenderFooter?: string;
 }
 
+/** Create independent collections for every new turn. */
 export function initialDiscordState(): DiscordChannelState {
   return {
     channelId: "",
-    completedText: "",
-    streamingText: "",
-    text: "",
+    blocks: [],
     activity: "",
-    toolCalls: 0,
-    lastCompletedMessage: "",
     pendingInputRequestIds: [],
     answeredInputRequestIds: [],
-    pendingAuthorizationNames: [],
     renderInputRequests: [],
     renderAuthorizations: [],
     renderRevision: 0,
@@ -79,146 +59,116 @@ export function initialDiscordState(): DiscordChannelState {
   };
 }
 
-/** Seed used only when Eve creates a new session. Follow-ups are hydrated from auth attributes. */
+/** Seed the address and dispatch before the first turn starts. */
 export function stateForMessage(payload: DeliveryPayload): DiscordChannelState {
   return {
     ...initialDiscordState(),
     channelId: payload.thread?.id ?? payload.channel.id,
-    ...(payload.thread === undefined ? {} : { threadId: payload.thread.id }),
+    threadId: payload.thread?.id,
     activeMessageId: payload.messageId,
     activeDispatchId: payload.dispatchId,
+    requesterId: payload.principal.userId,
   };
 }
 
-function stringAttribute(attributes: AuthAttributes, key: string): string | undefined {
-  return presentAttribute.safeParse(attributes[key]).data;
+const transportId = z.string().min(1);
+
+/** A correction can stop work but must leave any open confirmation or sign-in intact. */
+export function canSteerTurn(
+  turn: ActiveTurnSnapshot,
+): turn is ActiveTurnSnapshot & { readonly turnId: string } {
+  if (!turn.turnId || turn.status === "idle" || turn.truncated) return false;
+  if (turn.waitingOn?.some((kind) => kind !== "tasks")) return false;
+  return turn.status === "running" || (turn.waitingOn?.includes("tasks") ?? false);
 }
 
-/**
- * Adopts the transport target carried by the current delivery's authenticated
- * assertion. Eve ignores `send(..., { state })` for an existing session, while
- * `session.auth.current` is deliberately refreshed for every delivery.
- */
+/** Eve only applies the channel seed on creation. Follow-ups carry the address in their assertion. */
 export function beginDiscordTurn(
   state: DiscordChannelState,
-  attributes: AuthAttributes,
-  now: number,
+  turnId: string,
+  auth: SessionAuthContext | null | undefined,
 ): void {
-  const messageId = stringAttribute(attributes, "discordMessageId");
-  const dispatchId = stringAttribute(attributes, "discordDispatchId");
-  const renderChannelId = stringAttribute(attributes, "renderChannelId");
+  if (state.activeEveTurnId === turnId) return;
+  const attributes = auth?.attributes;
+  Object.assign(state, initialDiscordState(), {
+    activeEveTurnId: turnId,
+    activeMessageId: transportId.safeParse(attributes?.["discordMessageId"]).data,
+    activeDispatchId: transportId.safeParse(attributes?.["discordDispatchId"]).data,
+    channelId: transportId.safeParse(attributes?.["renderChannelId"]).data ?? "",
+    threadId: transportId.safeParse(attributes?.["threadId"]).data,
+    requesterId: discordSnowflake.safeParse(auth?.principalId).data,
+    alexandria: attributes?.["alexandriaRequested"] === "1" ? "requested" : undefined,
+    turnStartedAt: Date.now(),
+    activity: "thinking…",
+  });
+}
 
-  // An inputResponses delivery starts another Eve turn with clicker auth but no
-  // message transport attributes. Keep unanswered required requests locally:
-  // Eve can remain parked without re-emitting the original batch.
-  if (messageId === undefined || dispatchId === undefined || renderChannelId === undefined) {
-    const answeredRequestId = stringAttribute(attributes, "discordInputRequestId");
-    if (answeredRequestId !== undefined) {
-      state.answeredInputRequestIds = [
-        ...new Set([...state.answeredInputRequestIds, answeredRequestId]),
-      ];
-      const represented = new Set(state.renderInputRequests.map(({ requestId }) => requestId));
-      const unrenderable = state.pendingInputRequestIds.filter(
-        (requestId) => requestId !== answeredRequestId && !represented.has(requestId),
-      );
-      const remaining = state.renderInputRequests.filter(
-        ({ requestId }) => requestId !== answeredRequestId,
-      );
-      if (remaining.some(({ kind }) => kind !== "question") || unrenderable.length > 0) {
-        state.renderInputRequests = remaining;
-        state.pendingInputRequestIds = [
-          ...remaining.map(({ requestId }) => requestId),
-          ...unrenderable,
-        ];
-      } else {
-        // Once every required request is covered Eve dismisses any omitted
-        // questions, so keeping their controls would manufacture stale turns.
-        state.renderInputRequests = [];
-        state.pendingInputRequestIds = [];
-        state.answeredInputRequestIds = [];
-      }
-    }
-    state.turnStartedAt = now;
-    state.streamingText = "";
-    state.text = state.completedText;
-    state.lastCompletedMessage = "";
-    state.activity = "thinking…";
-    state.lastRenderPublishedAt = 0;
-    state.lastRenderPreview = "";
-    state.renderSettled = false;
-    delete state.finalRenderPhase;
-    delete state.finalRenderFooter;
-    return;
+/** A tool request can reveal an archive turn after the model starts narrating. */
+export function markAlexandriaRequested(state: DiscordChannelState): void {
+  if (state.alexandria !== undefined) return;
+  state.alexandria = "requested";
+  state.blocks = [];
+}
+
+const archiveResult = z.object({ source: z.literal("Alexandria"), result: z.string() });
+
+/** A skill load or failed lookup cannot support a citation. */
+export function acceptAlexandriaResult(state: DiscordChannelState, output: unknown): void {
+  if (state.alexandria === "requested" && archiveResult.safeParse(output).success)
+    state.alexandria = "read";
+}
+
+/** Eve labels only the first delta. Ignore unknown parts and all reasoning or file content. */
+export function appendStreamingMessage(state: DiscordChannelState, data: ContentDeltaData): void {
+  if (state.alexandria !== undefined) return;
+  const block = state.blocks.find(({ partId }) => partId === data.partId);
+  if (block !== undefined) {
+    if (!block.complete) block.text += data.delta;
+  } else if (data.kind === "text") {
+    state.blocks.push({ partId: data.partId, text: data.delta, complete: false });
   }
-
-  state.channelId = renderChannelId;
-  state.activeMessageId = messageId;
-  state.activeDispatchId = dispatchId;
-
-  const threadId = stringAttribute(attributes, "threadId");
-  if (threadId === undefined) delete state.threadId;
-  else state.threadId = threadId;
-
-  state.turnStartedAt = now;
-  state.completedText = "";
-  state.streamingText = "";
-  state.text = "";
-  state.lastCompletedMessage = "";
-  state.toolCalls = 0;
-  if (attributes.alexandriaRequested === "1") state.alexandria = "requested";
-  else delete state.alexandria;
-  state.activity = "thinking…";
-  state.pendingInputRequestIds = [];
-  state.answeredInputRequestIds = [];
-  state.pendingAuthorizationNames = [];
-  state.renderInputRequests = [];
-  state.renderAuthorizations = [];
-  state.renderRevision = 0;
-  state.lastRenderPublishedAt = 0;
-  state.lastRenderPreview = "";
-  state.renderSettled = false;
-  delete state.finalRenderPhase;
-  delete state.finalRenderFooter;
 }
 
-export function isWaitingForHuman(state: DiscordChannelState): boolean {
-  return state.pendingInputRequestIds.length > 0 || state.pendingAuthorizationNames.length > 0;
-}
-
-function appendBlock(existing: string, block: string): string {
-  if (block === "") return existing;
-  return existing === "" ? block : `${existing}\n\n${block}`;
-}
-
-export function appendStreamingMessage(
-  state: DiscordChannelState,
-  input: { readonly messageSoFar: string },
-): void {
-  // Wait for the finish reason before showing any archive answer.
-  if (state.alexandria) return;
-  // Naturally idempotent: `messageSoFar` is cumulative, so a replayed delta
-  // replaces the in-progress text with the same value rather than doubling it.
-  state.streamingText = input.messageSoFar;
-  state.text = appendBlock(state.completedText, state.streamingText);
-}
-
-/** For archive turns, only the answer after the last tool call belongs in Discord. */
+/** Replace previews by part ID so retries cannot duplicate the completed text. */
 export function completeStreamingMessage(
   state: DiscordChannelState,
-  input: { readonly message: string | null; readonly finishReason?: string },
+  data: ContentCompletedData,
 ): void {
+  if (data.kind !== "text") return;
   if (state.alexandria === "requested") return;
-  if (state.alexandria === "read") {
-    if (input.finishReason === "tool-calls") return;
-    state.text = input.message ?? "";
-    state.completedText = state.text;
-    return;
+  if (state.alexandria === "read" && (data.phase !== "reply" || data.interrupted)) return;
+  const text = z.string().safeParse(data.value).data ?? data.fallbackText;
+  if (text === undefined) return;
+  const block = state.blocks.find(({ partId }) => partId === data.partId);
+  if (block === undefined) {
+    state.blocks.push({ partId: data.partId, text, complete: true });
+  } else {
+    block.text = text;
+    block.complete = true;
   }
-  // Framework boundary: Eve uses null when a step emitted no assistant message.
-  if (input.message !== null && input.message !== state.lastCompletedMessage) {
-    state.completedText = appendBlock(state.completedText, input.message);
-    state.lastCompletedMessage = input.message;
-  }
-  state.streamingText = "";
-  state.text = state.completedText;
+}
+
+/** Keep narration from earlier tool steps alongside the final answer. */
+export function visibleText(state: DiscordChannelState): string {
+  return state.blocks
+    .map(({ text }) => text)
+    .filter((text) => text !== "")
+    .join("\n\n");
+}
+
+/** A failed session can cancel its turn. Show the failure if Eve records both together. */
+export function terminalPresentation(
+  state: DiscordChannelState,
+  outcome: TurnOutcome,
+  error?: ErrorInfo,
+): Pick<RenderIntent, "phase" | "text" | "activity"> {
+  const phase = error === undefined ? outcome : "failed";
+  const archiveUnavailable = phase === "completed" && state.alexandria === "requested";
+  return {
+    phase,
+    text: archiveUnavailable
+      ? "I couldn't complete the Alexandria lookup. No archive result was returned."
+      : sliceText(visibleText(state), 12_000),
+    activity: phase === "cancelled" ? "Cancelled. Earlier actions still apply." : "",
+  };
 }

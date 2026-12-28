@@ -2,7 +2,8 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { vercel } from "../../client.ts";
-import { redactTokens, TEAM } from "../../constants.ts";
+import { TEAM } from "../../constants.ts";
+import { serializeTokenMetadata } from "../../redaction.ts";
 
 export const get_global_config_token = defineTool({
   description:
@@ -13,11 +14,11 @@ export const get_global_config_token = defineTool({
     token: z.string(),
   }),
   execute: async ({ global_config_id, token }) => {
-    const result = await vercel().edgeConfig.getEdgeConfigToken({
+    const result = await vercel().globalConfig.getEdgeConfigToken({
       ...TEAM,
       edgeConfigId: global_config_id,
       token,
     });
-    return JSON.stringify(redactTokens(result));
+    return serializeTokenMetadata(result);
   },
 });

@@ -1,34 +1,17 @@
-/**
- * The three things every reader and writer here does to Redis.
- *
- * Upstash hands a value back as JSON text or as the value itself, depending on
- * how it was written and what the REST client decided to parse. Both are normal,
- * and a reader that assumes either one works until it meets the other.
- */
+/** @fileoverview Redis clients can return JSON text or values they already decoded. */
 
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { InvalidInput } from "../errors.ts";
 import { stored } from "../json.ts";
 import type { RedisClient } from "../redis/client.ts";
-import { Result } from "../result/index.ts";
 
-/**
- * Normalise the two shapes into one, without validating.
- *
- * For callers whose decoder lives in `wire.ts` and already returns a `Result`.
- * Everything else should use `decodeStored`, which does both halves at once.
- */
+/** Decode JSON for wire decoders and preserve plain strings such as render outcomes. */
 export function redisValue(raw: unknown): unknown {
   const text = z.string().safeParse(raw);
   if (!text.success) return raw;
-  try {
-    return JSON.parse(text.data);
-  } catch {
-    // A plain string value is legitimate — `agent:render-outcome` holds one —
-    // and the caller's schema rejects it if that is not what belongs here.
-    return text.data;
-  }
+  return Result.try((): unknown => JSON.parse(text.data)).unwrapOr(text.data);
 }
 
 /** Read a record back through the schema that owns it. Absent is not an error. */

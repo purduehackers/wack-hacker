@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { ok } from "node:assert/strict";
 
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { chartCsv, chartPoints, fieldValue } from "../../agent/lib/charts/data.ts";
 import { renderChart } from "../../agent/lib/charts/render.ts";
 import { chartInputSchema, chartSpecSchema } from "../../agent/lib/charts/spec.ts";
 import type { ChartSpec } from "../../agent/lib/charts/spec.ts";
+
+function success<T, E>(result: Result<T, E>) {
+  ok(Result.isOk(result));
+  return result.value;
+}
 
 const base = {
   title: "Chart verification",
@@ -33,16 +40,16 @@ describe("chart semantics", () => {
       [{ date: "A", value: 5 }, { date: "A" }],
       spec({ aggregate: "sum" }),
     );
-    expect(points[0]?.y).toBeNull();
-    expect(() =>
-      chartPoints(
-        [
-          { date: "A", value: 1 },
-          { date: "A", value: 2 },
-        ],
-        spec(),
-      ),
-    ).toThrow("explicit aggregation");
+    expect(success(points)[0]?.y).toBeNull();
+    const duplicate = chartPoints(
+      [
+        { date: "A", value: 1 },
+        { date: "A", value: 2 },
+      ],
+      spec(),
+    );
+    ok(Result.isError(duplicate));
+    expect(duplicate.error.message).toContain("explicit aggregation");
   });
   test("calendar days, local timestamps and week boundaries are distinct", () => {
     const points = chartPoints(
@@ -52,8 +59,27 @@ describe("chart semantics", () => {
       ],
       spec({ timeBucket: "week", aggregate: "sum" }),
     );
-    expect(points.map((datum) => datum.x)).toEqual(["2026-11-16", "2026-11-09"]);
+    expect(success(points).map((datum) => datum.x)).toEqual(["2026-11-16", "2026-11-09"]);
   });
+  test("invalid timezones and impossible calendar days produce input errors", () => {
+    const rows = [{ date: "2026-02-29", value: 3 }];
+    expect(chartPoints(rows, spec({ timeBucket: "day" })).isErr()).toBe(true);
+    const invalidZone = spec({ timeBucket: "day", timezone: "Invalid/Timezone" });
+    const result = chartPoints([{ date: "2026-02-28", value: 3 }], invalidZone);
+    ok(Result.isError(result));
+    expect(result.error.subject).toBe("chart timezone");
+  });
+
+  test("mean and count include repeated categories, while scatter keeps each observation", () => {
+    const rows = [
+      { date: 1, value: 2 },
+      { date: 1, value: 6 },
+    ];
+    expect(success(chartPoints(rows, spec({ aggregate: "mean" })))[0]?.y).toBe(4);
+    expect(success(chartPoints(rows, spec({ aggregate: "count" })))[0]?.y).toBe(2);
+    expect(success(chartPoints(rows, spec({ type: "scatter" })))).toHaveLength(2);
+  });
+
   test("forbids sums of percentages and ambiguous data sources", () => {
     expect(
       chartInputSchema.safeParse({
@@ -73,22 +99,38 @@ describe("chart semantics", () => {
     expect(fieldValue({ metrics: [{ type: "reactions", value: 42 }] }, "metrics.reactions")).toBe(
       42,
     );
-    expect(chartCsv([{ name: '=HYPERLINK("malicious")', count: 5 }])).toContain(
-      "' =".replace(" ", ""),
-    );
+    expect(chartCsv([{ name: '=HYPERLINK("malicious")', count: 5 }])).toContain("'=");
   });
 });
 
 describe("chart rendering", () => {
+  test("bad axis values and duplicate heatmap cells fail validation", async () => {
+    const text = [{ date: "A", value: 1 }];
+    expect((await renderChart(text, spec({ type: "scatter" }))).isErr()).toBe(true);
+    expect((await renderChart(text, spec({ type: "histogram" }))).isErr()).toBe(true);
+    expect((await renderChart([{ date: "A" }], spec({ type: "donut" }))).isErr()).toBe(true);
+    const entry = { date: "A", value: "Morning", amount: 2 };
+    const heatmap = spec({ type: "heatmap", value: "amount" });
+    const duplicate = await renderChart([entry, entry], heatmap);
+    ok(Result.isError(duplicate));
+    expect(duplicate.error.message).toContain("duplicate heatmap");
+  });
+
   test("histograms bin large source tables and retain their series", async () => {
     const rows = Array.from({ length: 2000 }, (_, index) => ({
       date: index % 100,
       value: 1,
       group: index % 2 ? "Group A" : "Group B",
     }));
-    const output = await renderChart(rows, spec({ type: "histogram", series: "group" }));
+    const output = success(await renderChart(rows, spec({ type: "histogram", series: "group" })));
     expect(output.svg).toContain("Group A");
     expect(output.svg).toContain("Group B");
+  });
+  test("narrow histogram bins remain distinct after label formatting", async () => {
+    const rows = [{ date: 0 }, { date: 0.04 }];
+    const output = success(await renderChart(rows, spec({ type: "histogram", bins: 2 })));
+    expect(output.svg).toContain("0–0.02");
+    expect(output.svg).toContain("0.02–0.04");
   });
   for (const type of [
     "line",
@@ -111,9 +153,11 @@ describe("chart rendering", () => {
               { date: 1, value: 4 },
               { date: 2, value: 7 },
             ];
-      const rendered = await renderChart(
-        rows,
-        spec({ type, ...(type === "heatmap" ? { value: "amount" } : {}) }),
+      const rendered = success(
+        await renderChart(
+          rows,
+          type === "heatmap" ? spec({ type, value: "amount" }) : spec({ type }),
+        ),
       );
       expect(rendered.svg).toContain("<svg");
       expect(rendered.svg).toContain("Chart verification");
@@ -127,7 +171,7 @@ describe("chart rendering", () => {
       { date: "Another category", group: "Two" },
       { date: "Third category", value: 9, group: "Two" },
     ];
-    const output = await renderChart(rows, spec({ theme: "light", series: "group" }));
+    const output = success(await renderChart(rows, spec({ theme: "light", series: "group" })));
     expect(output.svg).toContain("#faf8f2");
   });
 });

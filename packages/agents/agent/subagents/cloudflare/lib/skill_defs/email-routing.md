@@ -18,8 +18,8 @@ Use when the user asks where mail to an address goes, wants to forward a new add
 </orientation>
 
 <forwarding>
-- A rule can only forward to a destination address that already exists and is verified. Check `list_destination_addresses({ verified_only: true })` first; if the address is missing, create it and tell the user to click the confirmation link before the rule will deliver.
-- `update_routing_rule` replaces the rule wholesale, so pass the full intended match and destination list.
+- A forward action requires exactly one verified destination address. Check `list_destination_addresses({ verified_only: true })` first. If the address is missing, create it and ask the user to click the confirmation link.
+- `update_routing_rule` replaces the rule wholesale, so pass the full intended match and destination.
 </forwarding>
 
 <danger>

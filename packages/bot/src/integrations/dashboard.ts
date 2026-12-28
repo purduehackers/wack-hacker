@@ -1,24 +1,14 @@
 /**
- * Writes the hack night version to the dashboard's Vercel Global Config.
+ * @fileoverview Publish the Hack Night version to the dashboard's Global Config.
  *
- * The dashboard reads `version` from Global Config at request time, so this is
- * how `/hack-night start` changes what the site shows.
- *
- * Uses the REST endpoint directly rather than `@vercel/sdk`. The prior code
- * called `vercel.edgeConfig.patchEdgeConfigItems(...)`, but that accessor no
- * longer exists: as of `@vercel/sdk` 1.28 those operations moved under
- * `globalConfig` and the item-*write* methods were dropped entirely, leaving
- * only reads. This is the same HTTP call the SDK used to make, without
- * depending on a large SDK for one request.
- *
- * Kept behind the `DashboardWriter` interface the command depends on, so this
- * file is the only thing that knows Global Config exists.
+ * The dashboard reads `version` at request time. The bot uses the REST endpoint
+ * directly because it only needs one idempotent upsert.
  */
 
 import { messageOf, Transient, UpstreamError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
-import { upstreamRetry } from "@repo/shared/result/retry";
+import { retryResult, upstreamRetry } from "@repo/shared/result/retry";
 import { parseConnectionString } from "@vercel/global-config";
+import { Result } from "better-result";
 
 import type { DashboardWriter, HackNightError } from "../commands/hack-night.ts";
 
@@ -30,17 +20,7 @@ export interface DashboardDeps {
   readonly connectionString: string;
 }
 
-/**
- * Extracts the Global Config id from its connection string.
- *
- * Ids still carry the `ecfg_` prefix and Vercel still emits
- * `edge-config.vercel.com` connection strings; `parseConnectionString` accepts
- * both those and the newer `global-config` forms.
- *
- * Resolved once at construction rather than per call, so a malformed connection
- * string fails at startup instead of the first time an organizer runs the
- * command during a hack night.
- */
+/** Vercel accepts both legacy Edge Config and current Global Config connection strings. */
 function globalConfigIdFrom(connectionString: string): Result<string, UpstreamError> {
   const connection = parseConnectionString(connectionString);
   if (!connection) {
@@ -55,6 +35,43 @@ function globalConfigIdFrom(connectionString: string): Result<string, UpstreamEr
   return Result.ok(connection.id);
 }
 
+function upsertError(cause: unknown): Transient | UpstreamError {
+  if (Transient.is(cause) || UpstreamError.is(cause)) return cause;
+  return new Transient({ operation: "global config upsert", detail: messageOf(cause) });
+}
+
+async function upsertVersion(
+  url: string,
+  token: string,
+  version: string,
+): Promise<Result<undefined, HackNightError>> {
+  const sent = await Result.tryPromise({
+    try: () =>
+      fetch(url, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ items: [{ operation: "upsert", key: "version", value: version }] }),
+      }),
+    catch: upsertError,
+  });
+  if (Result.isError(sent)) return sent;
+  const response = sent.value;
+  if (response.ok) return Result.ok(undefined);
+
+  // A failed body read must preserve the HTTP status for the retry policy.
+  const body = await Result.tryPromise({ try: () => response.text(), catch: upsertError });
+  const detail = Result.isOk(body) ? body.value.slice(0, 200) : "";
+  return Result.err(
+    response.status < 500
+      ? new UpstreamError({ service: "vercel-global-config", status: response.status, detail })
+      : new Transient({ operation: "global config upsert", detail }),
+  );
+}
+
+/** Validate configuration at startup so a bad connection string fails before Hack Night. */
 export function createDashboardWriter(deps: DashboardDeps): Result<DashboardWriter, UpstreamError> {
   const globalConfigId = globalConfigIdFrom(deps.connectionString);
   if (Result.isError(globalConfigId)) return globalConfigId;
@@ -62,45 +79,7 @@ export function createDashboardWriter(deps: DashboardDeps): Result<DashboardWrit
   const url = `${VERCEL_API}/v1/global-config/${globalConfigId.value}/items`;
 
   return Result.ok({
-    setVersion: async (version: string): Promise<Result<undefined, HackNightError>> =>
-      Result.tryPromise(
-        {
-          try: async () => {
-            const response = await fetch(url, {
-              method: "PATCH",
-              headers: {
-                Authorization: `Bearer ${deps.vercelToken}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                items: [{ operation: "upsert", key: "version", value: version }],
-              }),
-            });
-
-            if (!response.ok) {
-              const detail = (await response.text().catch(() => "")).slice(0, 200);
-              // A 4xx means the token or id is wrong and retrying cannot help;
-              // a 5xx is worth another attempt.
-              throw response.status < 500
-                ? new UpstreamError({
-                    service: "vercel-global-config",
-                    status: response.status,
-                    detail,
-                  })
-                : new Transient({ operation: "global config upsert", detail });
-            }
-
-            return undefined;
-          },
-          catch: (cause) =>
-            cause instanceof UpstreamError || cause instanceof Transient
-              ? cause
-              : new Transient({
-                  operation: "global config upsert",
-                  detail: messageOf(cause),
-                }),
-        },
-        upstreamRetry,
-      ),
+    setVersion: (version: string) =>
+      retryResult(() => upsertVersion(url, deps.vercelToken, version), upstreamRetry),
   });
 }

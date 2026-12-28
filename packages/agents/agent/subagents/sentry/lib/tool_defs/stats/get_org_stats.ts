@@ -1,8 +1,9 @@
-import { retrieveEventCountsForAnOrganizationV2, unwrapResult } from "@sentry/api";
+import type { ListOrganizationStatsV2Data } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg, sentryProjectId } from "../../client.ts";
 
 export const get_org_stats = defineTool({
   description:
@@ -28,18 +29,24 @@ export const get_org_stats = defineTool({
     project_slug: z.string().optional().describe("Filter to a specific project slug"),
   }),
   execute: async ({ group, field, stat_period, interval, project_slug }) => {
-    const result = await retrieveEventCountsForAnOrganizationV2({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      query: {
-        groupBy: group ? [group] : ["outcome"],
-        field: field ?? "sum(quantity)",
-        statsPeriod: stat_period ?? "24h",
-        interval: interval ?? "1h",
-        ...(project_slug === undefined ? {} : { project: [project_slug] }),
-      },
-    });
-    const { data } = unwrapResult(result, "getOrgStats");
-    return JSON.stringify(data);
+    const params: NonNullable<ListOrganizationStatsV2Data["query"]> = {
+      groupBy: [group ?? "outcome"],
+      field: field ?? "sum(quantity)",
+      statsPeriod: stat_period ?? "24h",
+      interval: interval ?? "1h",
+    };
+    if (project_slug !== undefined) {
+      const project = await sentryProjectId(project_slug);
+      if (Result.isError(project)) return Result.err(project.error);
+      params.project = [project.value];
+    }
+    const result = await sentryCall(
+      "getOrgStats",
+      sentry.listOrganizationStatsV2({
+        path: { organization_id_or_slug: sentryOrg() },
+        query: params,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

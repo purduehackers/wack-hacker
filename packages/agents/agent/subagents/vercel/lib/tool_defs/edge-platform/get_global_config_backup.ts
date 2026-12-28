@@ -12,7 +12,7 @@ export const get_global_config_backup = defineTool({
     backup_version_id: z.string(),
   }),
   execute: async ({ global_config_id, backup_version_id }) => {
-    const result = await vercel().edgeConfig.getEdgeConfigBackup({
+    const result = await vercel().globalConfig.getEdgeConfigBackup({
       ...TEAM,
       edgeConfigId: global_config_id,
       edgeConfigBackupVersionId: backup_version_id,

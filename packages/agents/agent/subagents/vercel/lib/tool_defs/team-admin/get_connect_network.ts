@@ -9,7 +9,7 @@ export const get_connect_network = defineTool({
   access: { risk: "read" },
   input: z.strictObject({ network_id: z.string() }),
   execute: async ({ network_id }) => {
-    const result = await vercel().connect.readNetwork({
+    const result = await vercel().networking.readNetwork({
       ...TEAM,
       networkId: network_id,
     });

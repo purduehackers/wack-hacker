@@ -4,37 +4,39 @@
   "type": "module",
   "module": "src/index.ts",
   "scripts": {
+    "check:agent-routing": "bun scripts/check-agent-routing.ts",
     "dev": "bun run --watch --preload ./src/instrument.ts src/index.ts",
     "start": "bun run --preload ./src/instrument.ts src/index.ts",
     "register-commands": "bun scripts/register-commands.ts"
   },
   "dependencies": {
-    "@ai-sdk/groq": "^4.0.24",
-    "@discordjs/rest": "^2.6.2",
-    "@opentelemetry/api": "1.9.0",
-    "@purduehackers/discord-markdown-utils": "^0.0.4",
+    "@ai-sdk/groq": "^4.0.102",
+    "@discordjs/rest": "^2.6.3",
+    "@opentelemetry/api": "1.10.0",
+    "@purduehackers/discord-markdown-utils": "^0.0.5",
     "@purduehackers/time": "^0.7.0",
     "@repo/shared": "workspace:*",
-    "@sentry/bun": "10.69.0",
+    "@sentry/bun": "11.29.0",
     "@t3-oss/env-core": "^0.13.11",
-    "@vercel/blob": "^2.8.0",
+    "@vercel/blob": "^3.0.1",
     "@vercel/global-config": "^1.5.1",
-    "ai": "^7.0.173",
+    "ai": "^7.1.21",
+    "better-result": "^3.0.1",
     "codec-parser": "^2.5.0",
-    "croner": "^10.0.1",
-    "discord-api-types": "^0.38.49",
-    "discord.js": "^14.27.0",
+    "croner": "^11.2.1",
+    "discord-api-types": "^0.38.65",
+    "discord.js": "^14.29.0",
     "emojibase-data": "18.0.0",
-    "eve": "0.31.3",
+    "eve": "1.30.0",
     "rehype-stringify": "^10.0.1",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
     "rss-parser": "^3.13.0",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "unified": "^11.0.5",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "1.3.14"
+    "@types/bun": "1.5.0"
   }
 }

@@ -1,40 +1,36 @@
-/**
- * JSON at the Redis boundary.
- *
- * Upstash returns a value either as JSON text or already deserialized,
- * depending on how it was written and which client wrote it, so both shapes
- * have to decode. A codec keeps the two directions in one declaration:
- * `stored(schema)` reads either form, and `z.encode(jsonCodec(schema), value)`
- * produces exactly the text that reads back — the encode half is validated
- * against the same schema, so a record can no longer be written in a shape its
- * own reader rejects.
- */
-
+/** @fileoverview Redis readers must support both raw JSON text and previously decoded values. */
+import { panic, Result } from "better-result";
 import { z } from "zod";
 
-/** JSON text ⇄ a value of `schema`. */
-export function jsonCodec<S extends z.ZodType>(schema: S): z.ZodCodec<z.ZodString, S> {
-  return z.codec(z.string(), schema, {
-    decode: (text, payload): z.input<S> => {
-      try {
-        return JSON.parse(text);
-      } catch (cause) {
-        payload.issues.push({
-          code: "invalid_format",
-          format: "json",
-          input: text,
-          message: cause instanceof Error ? cause.message : "value was not valid JSON",
-        });
-        return z.NEVER;
-      }
-    },
-    encode: (value) => JSON.stringify(value),
-  });
+import values from "./wire-values.json" with { type: "json" };
+
+/** An explicit JSON null clears a field in APIs that treat omission as no change. */
+export const wireNull = values.absent;
+
+/** Decode transport text before the domain schema checks fields and types. */
+export function jsonCodec<S extends z.ZodType>(schema: S) {
+  return z.preprocess((text, ctx) => {
+    const input = z.string().safeParse(text);
+    if (input.success) {
+      const parsed = Result.try((): unknown => JSON.parse(input.data));
+      if (Result.isOk(parsed)) return parsed.value;
+    }
+    ctx.addIssue({ code: "custom", message: "Invalid JSON text" });
+    return z.NEVER;
+  }, schema);
 }
 
-/** A record read back from Redis: JSON text, or the value itself. */
-export function stored<S extends z.ZodType>(
-  schema: S,
-): z.ZodUnion<[z.ZodCodec<z.ZodString, S>, S]> {
+/** Support older clients that already decoded a Redis value. */
+export function stored<S extends z.ZodType>(schema: S) {
   return z.union([jsonCodec(schema), schema]);
+}
+
+/** A writer must never persist an invalid internal record that its reader cannot recover. */
+export function encodeStored<S extends z.ZodType>(schema: S, record: z.output<S>): string {
+  const encoded = schema.safeEncode(record);
+  if (!encoded.success) return panic("Invalid internal storage record", encoded.error);
+  const text = Result.try(() => JSON.stringify(encoded.data));
+  if (Result.isError(text) || text.value === undefined)
+    return panic("Internal storage record cannot be serialized");
+  return text.value;
 }

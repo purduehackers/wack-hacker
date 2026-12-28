@@ -1,9 +1,10 @@
-import type { PostWebhookRequestBody, WebhookV2 } from "@figma/rest-api-spec";
+import type { PostWebhookRequestBody } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
-import { summarizeWebhook, webhookEventSchema } from "../../constants.ts";
+import { webhookEventSchema } from "../../constants.ts";
+import { webhookDetails } from "../../responses.ts";
 
 export const create_webhook = defineTool({
   description:
@@ -15,7 +16,7 @@ export const create_webhook = defineTool({
     passcode: z.string().describe("Passcode for verifying webhook payloads"),
     description: z.string().optional().describe("Description of the webhook"),
   }),
-  execute: async ({ event_type, endpoint, passcode, description }) => {
+  execute: ({ event_type, endpoint, passcode, description }) => {
     const body: PostWebhookRequestBody = {
       event_type,
       context: "team",
@@ -24,7 +25,6 @@ export const create_webhook = defineTool({
       passcode,
     };
     if (description) body.description = description;
-    const result = await figma.post<WebhookV2>("/v2/webhooks", body);
-    return summarizeWebhook(result);
+    return figma.request("POST", "/v2/webhooks", webhookDetails, body);
   },
 });

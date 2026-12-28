@@ -1,3 +1,7 @@
+/** @fileoverview Render dithered Commit Overflow avatars and reversible Santa hat adjustments. */
+
+import { UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 import sharp, { type Sharp } from "sharp";
 import { z } from "zod";
 
@@ -34,7 +38,7 @@ function isWideIcon(
 
 function silhouette(pixels: Buffer) {
   // Estimate each row's background from its edges so a smooth gradient
-  // doesn't look like a head. Transparent avatars use alpha alone.
+  // does not look like a head. Transparent avatars use alpha alone.
   const transparent = pixels.readUInt8(3) < 96;
   const background = (x: number, y: number) => {
     const row = y * side * 4;
@@ -198,8 +202,7 @@ async function prepareHat(source: Sharp, base: Sharp): Promise<HatEdit> {
   };
 }
 
-// Always transform the saved original. Repeatedly scaling an edited PNG
-// would blur the pixel art and make a reset lossy.
+/** Transform the saved original so repeated edits and resets preserve the pixel art. */
 async function transformSticker(edit: HatEdit, rotation: number, requestedScale: number) {
   const original = Buffer.from(edit.sticker, "base64");
   if (rotation === 0 && requestedScale === 1) {
@@ -223,7 +226,7 @@ async function transformSticker(edit: HatEdit, rotation: number, requestedScale:
   return { input, width: targetWidth, height: targetHeight, scale };
 }
 
-export async function moveHat(edit: HatEdit, options: HatOptions) {
+async function compositeHat(edit: HatEdit, options: HatOptions) {
   const resetPosition = options.resetHat || options.resetHatPosition;
   const horizontal = resetPosition ? 0 : edit.horizontal + (options.hatOffsetX ?? 0);
   const vertical = resetPosition ? 0 : edit.vertical + (options.hatOffsetY ?? 0);
@@ -262,9 +265,23 @@ export async function moveHat(edit: HatEdit, options: HatOptions) {
   };
 }
 
-export async function renderPfp(bytes: Buffer, options: HatOptions) {
-  const source = sharp(bytes, { limitInputPixels: 24_000_000, failOn: "error" }).rotate();
-  if ((await source.metadata()).format !== "png") throw new Error("Expected a Discord PNG");
+function invalidPicture() {
+  return new UpstreamError({
+    service: "Discord avatar",
+    status: 502,
+    detail: "Expected a valid PNG",
+  });
+}
+
+/** Apply a relative adjustment to the saved image and sticker layers. */
+export function moveHat(edit: HatEdit, options: HatOptions) {
+  return Result.tryPromise({
+    try: () => compositeHat(edit, options),
+    catch: invalidPicture,
+  });
+}
+
+async function dither(source: Sharp, options: HatOptions) {
   const gray = await source
     .clone()
     .resize(grid, grid, { fit: "cover" })
@@ -274,10 +291,25 @@ export async function renderPfp(bytes: Buffer, options: HatOptions) {
     .raw()
     .toBuffer();
   const base = sharp(atkinson(gray), { raw: { width: grid, height: grid, channels: 3 } });
-  if (options.santaHat) return moveHat(await prepareHat(source, base), options);
+  if (options.santaHat) return compositeHat(await prepareHat(source, base), options);
   const body = await base
     .resize(512, 512, { kernel: sharp.kernel.nearest })
     .png({ palette: true })
     .toBuffer();
   return { body, edit: undefined, hatOffsetX: undefined, hatOffsetY: undefined };
+}
+
+export type RenderedPfp = Awaited<ReturnType<typeof dither>>;
+
+/** Decode a Discord PNG and render a 512-pixel avatar, optionally with editable layers. */
+export async function renderPfp(bytes: Buffer, options: HatOptions) {
+  const result = await Result.tryPromise({
+    try: async () => {
+      const source = sharp(bytes, { limitInputPixels: 24_000_000, failOn: "error" }).rotate();
+      if ((await source.metadata()).format !== "png") return Result.err(invalidPicture());
+      return Result.ok(await dither(source, options));
+    },
+    catch: invalidPicture,
+  });
+  return Result.flatten(result);
 }

@@ -11,10 +11,10 @@ export const list_destination_addresses = defineTool({
     verified_only: z.boolean().default(false),
   }),
   execute: async ({ verified_only }) => {
-    const page = await cloudflare().emailRouting.addresses.list({
-      account_id: accountId(),
-      ...(verified_only ? { verified: true } : {}),
-    });
+    const account_id = accountId();
+    const page = await cloudflare().emailRouting.addresses.list(
+      verified_only ? { account_id, verified: true } : { account_id },
+    );
     return JSON.stringify(page.result);
   },
 });

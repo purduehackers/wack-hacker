@@ -1,26 +1,23 @@
 import {
+  InvalidBotActiveGeneration,
   readActiveBotGeneration,
   type ActiveBotGenerationReader,
+  type BotSupervisorCoordinationFailed,
 } from "@repo/shared/bot/generation";
+import { Result } from "better-result";
 
-/**
- * Resolve the fenced live Sandbox domain. A static host remains the fallback
- * for non-Sandbox deployments; malformed, unreadable, or expired active state
- * fails closed rather than routing work to a stale generation.
- */
+/** Use the static host only when Redis has no active bot generation. */
 export async function resolveBotBaseUrl(
   redis: ActiveBotGenerationReader,
   fallback: string,
-): Promise<string> {
-  const now = Date.now();
+): Promise<Result<string, BotSupervisorCoordinationFailed | InvalidBotActiveGeneration>> {
   const active = await readActiveBotGeneration(redis);
-  if (active === undefined) return fallback;
-  if (Date.parse(active.expiresAt) <= now) {
-    throw new Error("active bot Sandbox generation has expired");
+  if (Result.isError(active)) return active;
+  if (active.value === undefined) return Result.ok(fallback);
+  if (Date.parse(active.value.expiresAt) <= Date.now()) {
+    return Result.err(new InvalidBotActiveGeneration("active bot Sandbox generation has expired"));
   }
-  const base = new URL(active.healthUrl);
-  base.pathname = "/";
-  base.search = "";
-  base.hash = "";
-  return base.toString();
+  const base = URL.parse(active.value.healthUrl);
+  if (!base) return Result.err(new InvalidBotActiveGeneration("invalid health URL"));
+  return Result.ok(`${base.origin}/`);
 }

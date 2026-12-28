@@ -1,4 +1,6 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
@@ -93,51 +95,29 @@ const exaResponseSchema = z.strictObject({
     .optional(),
 });
 
-export async function searchWeb(input: z.output<typeof webSearchInputSchema>) {
-  if (env.EXA_API_KEY === undefined) {
-    throw new UpstreamError({
-      service: "Exa",
-      status: 503,
-      detail: "integration is not configured",
-    });
-  }
-
-  const response = await fetch(EXA_SEARCH_URL, {
-    method: "POST",
-    headers: { "x-api-key": env.EXA_API_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      query: input.query,
-      numResults: input.numResults,
-      type: input.type,
-      ...(input.category ? { category: input.category } : {}),
-      ...(input.startPublishedDate ? { startPublishedDate: input.startPublishedDate } : {}),
-      ...(input.endPublishedDate ? { endPublishedDate: input.endPublishedDate } : {}),
-      ...(input.includeDomains?.length ? { includeDomains: input.includeDomains } : {}),
-      ...(input.excludeDomains?.length ? { excludeDomains: input.excludeDomains } : {}),
-      ...(input.includeText ? { includeText: [input.includeText] } : {}),
-      ...(input.excludeText ? { excludeText: [input.excludeText] } : {}),
-      contents: {
-        livecrawl: input.livecrawl,
-        summary: { query: input.query },
-        highlights: { numSentences: 3, highlightsPerUrl: 2 },
-      },
-    }),
+function searchBody(input: z.output<typeof webSearchInputSchema>) {
+  return JSON.stringify({
+    query: input.query,
+    numResults: input.numResults,
+    type: input.type,
+    category: input.category,
+    startPublishedDate: input.startPublishedDate,
+    endPublishedDate: input.endPublishedDate,
+    includeDomains: input.includeDomains?.length ? input.includeDomains : undefined,
+    excludeDomains: input.excludeDomains?.length ? input.excludeDomains : undefined,
+    includeText: input.includeText ? [input.includeText] : undefined,
+    excludeText: input.excludeText ? [input.excludeText] : undefined,
+    contents: {
+      livecrawl: input.livecrawl,
+      summary: { query: input.query },
+      highlights: { numSentences: 3, highlightsPerUrl: 2 },
+    },
   });
-  if (!response.ok) {
-    throw new UpstreamError({ service: "Exa", status: response.status, detail: "search failed" });
-  }
+}
 
-  const parsed = exaResponseSchema.safeParse(await response.json());
-  if (!parsed.success) {
-    throw new UpstreamError({
-      service: "Exa",
-      status: 502,
-      detail: `search response was invalid: ${z.prettifyError(parsed.error)}`,
-    });
-  }
-  if (parsed.data.results.length === 0) return "No results found.";
-
-  return parsed.data.results
+function formatResults({ results }: z.output<typeof exaResponseSchema>) {
+  if (results.length === 0) return "No results found.";
+  return results
     .map((result, index) => {
       const date = result.publishedDate ? ` (${result.publishedDate.slice(0, 10)})` : "";
       const author = result.author ? ` — ${result.author}` : "";
@@ -150,26 +130,53 @@ export async function searchWeb(input: z.output<typeof webSearchInputSchema>) {
     .join("\n\n");
 }
 
-export default defineDynamic({
-  events: {
-    "turn.started": (_event, ctx) => {
-      if (!isCoreToolVisible("web_search", ctx.session.auth.current)) return undefined;
-      return defineTool({
-        description:
-          "Search the web using Exa. Use for public events, external documentation, and real-time information. Never submit private Discord history or internal questions to web search. Prefer 'neural' type for conceptual queries, 'keyword' for exact lookups.",
-        inputSchema: webSearchInputSchema,
-        execute: async (input, toolCtx) => {
-          return guardToolExecution(async () => {
-            const authorization = await authorizeCoreTool("web_search", toolCtx);
-            if (!authorization.allowed) return authorization.output;
-            try {
-              return await searchWeb(input);
-            } catch (cause) {
-              return coreToolFailure("Exa", cause);
-            }
-          });
-        },
+/** Return only formatted results so provider metadata stays outside the model context. */
+export async function searchWeb(input: z.output<typeof webSearchInputSchema>, signal: AbortSignal) {
+  const key = env.EXA_API_KEY;
+  if (key === undefined) {
+    return Result.err(
+      new UpstreamError({ service: "Exa", status: 503, detail: "integration is not configured" }),
+    );
+  }
+  const search = await Result.tryPromise({
+    try: async () => {
+      const response = await fetch(EXA_SEARCH_URL, {
+        method: "POST",
+        headers: { "x-api-key": key, "Content-Type": "application/json" },
+        body: searchBody(input),
+        signal,
       });
+      if (!response.ok) {
+        return Result.err(
+          new UpstreamError({ service: "Exa", status: response.status, detail: "search failed" }),
+        );
+      }
+      const parsed = exaResponseSchema.safeParse(await response.json());
+      if (!parsed.success) {
+        return Result.err(
+          new UpstreamError({ service: "Exa", status: 502, detail: "invalid response" }),
+        );
+      }
+      return Result.ok(formatResults(parsed.data));
     },
-  },
+    catch: () =>
+      new UpstreamError({ service: "Exa", status: 502, detail: "could not read search results" }),
+  });
+  return Result.flatten(search);
+}
+
+export default defineDynamic((ctx) => {
+  if (!isCoreToolVisible("web_search", ctx.session.auth.current)) return wireNull;
+  return defineTool({
+    description:
+      "Search the web using Exa. Use for public events, external documentation, and real-time information. Never submit private Discord history or internal questions to web search. Prefer 'neural' type for conceptual queries, 'keyword' for exact lookups.",
+    inputSchema: webSearchInputSchema,
+    execute: async (input, toolCtx) =>
+      guardToolExecution(async () => {
+        const authorization = await authorizeCoreTool("web_search", toolCtx);
+        if (!authorization.allowed) return authorization.output;
+        const search = await searchWeb(input, toolCtx.abortSignal);
+        return Result.isError(search) ? coreToolFailure("Exa", search.error) : search.value;
+      }),
+  });
 });

@@ -41,20 +41,20 @@ independent rate-limit buckets on the same channel routes; both honour
 
 Reachable without loading a skill.
 
-| Tool              | Risk | Role   | What it does                                                                                                    |
-| ----------------- | ---- | ------ | --------------------------------------------------------------------------------------------------------------- |
-| `get_server_info` | read | public | Get Discord server overview: name, member count, channel count, role count, and basic settings.                 |
-| `list_channels`   | read | public | List all channels in the Discord server, organized by category.                                                 |
-| `list_roles`      | read | public | List all roles in the Discord server with their colors, positions, and whether they are hoisted or mentionable. |
-| `search_members`  | read | public | Search for server members by name, nickname, or user ID.                                                        |
+| Tool              | Risk | Role      | What it does                                                                                                    |
+| ----------------- | ---- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `get_server_info` | read | organizer | Get Discord server overview: name, member count, channel count, role count, and basic settings.                 |
+| `list_channels`   | read | organizer | List all channels in the Discord server, organized by category.                                                 |
+| `list_roles`      | read | organizer | List all roles in the Discord server with their colors, positions, and whether they are hoisted or mentionable. |
+| `search_members`  | read | organizer | Search for server members by name, nickname, or user ID.                                                        |
 
 ## `audit-log`
 
 View the Discord server audit log — who performed admin actions.
 
-| Tool            | Risk | Role   | What it does                        |
-| --------------- | ---- | ------ | ----------------------------------- |
-| `get_audit_log` | read | public | Get the Discord server's audit log. |
+| Tool            | Risk | Role      | What it does                        |
+| --------------- | ---- | --------- | ----------------------------------- |
+| `get_audit_log` | read | organizer | Get the Discord server's audit log. |
 
 ## `auto-moderation`
 
@@ -64,8 +64,8 @@ Manage Discord auto-moderation rules — keyword filters, spam detection, mentio
 | ---------------------- | ----------- | --------- | --------------------------------------------------------------------------- |
 | `create_auto_mod_rule` | destructive | organizer | Create an auto-moderation rule.                                             |
 | `delete_auto_mod_rule` | destructive | organizer | Delete an auto-moderation rule.                                             |
-| `get_auto_mod_rule`    | read        | public    | Get full details for a single auto-moderation rule by ID.                   |
-| `list_auto_mod_rules`  | read        | public    | List all auto-moderation rules in the Discord server.                       |
+| `get_auto_mod_rule`    | read        | organizer | Get full details for a single auto-moderation rule by ID.                   |
+| `list_auto_mod_rules`  | read        | organizer | List all auto-moderation rules in the Discord server.                       |
 | `update_auto_mod_rule` | destructive | organizer | Update an auto-moderation rule's name, trigger, actions, or enabled status. |
 
 ## `channels`
@@ -78,7 +78,7 @@ Create, edit, and delete channels and categories.
 | `delete_channel`              | destructive | organizer | Delete a channel from the server.                                                                                      |
 | `edit_channel`                | write       | organizer | Edit an existing channel's settings such as name, topic, slowmode, position, NSFW flag, parent category, and voice-sp… |
 | `follow_announcement_channel` | destructive | organizer | Follow an announcement channel — its messages will be auto-crossposted to the target channel in this server.           |
-| `get_channel`                 | read        | public    | Get a single channel's details by ID.                                                                                  |
+| `get_channel`                 | read        | organizer | Get a single channel's details by ID.                                                                                  |
 
 ## `emojis`
 
@@ -92,8 +92,8 @@ Manage custom emojis and stickers — list, create, edit, and delete.
 | `delete_sticker` | destructive | organizer | Delete a custom sticker.                           |
 | `edit_emoji`     | write       | organizer | Edit a custom emoji's name or role restrictions.   |
 | `edit_sticker`   | write       | organizer | Edit a custom sticker's name, description, or tag. |
-| `list_emojis`    | read        | public    | List all custom emojis in the server.              |
-| `list_stickers`  | read        | public    | List all custom stickers in the Discord server.    |
+| `list_emojis`    | read        | organizer | List all custom emojis in the server.              |
+| `list_stickers`  | read        | organizer | List all custom stickers in the Discord server.    |
 
 ## `events`
 
@@ -104,17 +104,17 @@ List, create, edit, and delete scheduled events.
 | `create_event` | write       | organizer | Create a scheduled event in the server.                                                 |
 | `delete_event` | destructive | organizer | Delete a scheduled event.                                                               |
 | `edit_event`   | write       | organizer | Edit a scheduled event's name, description, times, location, image, status, or channel. |
-| `list_events`  | read        | public    | List all scheduled events in the server.                                                |
+| `list_events`  | read        | organizer | List all scheduled events in the server.                                                |
 
 ## `guild`
 
 View and update server-level settings (admin only for updates).
 
-| Tool                | Risk        | Role   | What it does                                                                                                           |
-| ------------------- | ----------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `get_guild_preview` | read        | public | Get public preview info for the Discord server — approximate member count, online count, description, features, and s… |
-| `get_vanity_url`    | read        | public | Get the Discord server's vanity invite URL (e.g.                                                                       |
-| `update_guild`      | destructive | admin  | Update core Discord server settings — name, description, icon, banner, afk channel, verification level, etc.           |
+| Tool                | Risk        | Role      | What it does                                                                                                           |
+| ------------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `get_guild_preview` | read        | organizer | Get public preview info for the Discord server — approximate member count, online count, description, features, and s… |
+| `get_vanity_url`    | read        | organizer | Get the Discord server's vanity invite URL (e.g.                                                                       |
+| `update_guild`      | destructive | admin     | Update core Discord server settings — name, description, icon, banner, afk channel, verification level, etc.           |
 
 ## `invites`
 
@@ -145,7 +145,7 @@ View detailed member info and manage nicknames.
 
 | Tool           | Risk  | Role      | What it does                                                                                                         |
 | -------------- | ----- | --------- | -------------------------------------------------------------------------------------------------------------------- |
-| `get_member`   | read  | public    | Get detailed information about a server member including their roles, join date, nickname, avatar, and boost status. |
+| `get_member`   | read  | organizer | Get detailed information about a server member including their roles, join date, nickname, avatar, and boost status. |
 | `set_nickname` | write | organizer | Set or clear a member's server nickname.                                                                             |
 
 ## `membership`
@@ -168,8 +168,8 @@ Send, delete, pin/unpin messages, add reactions, and fetch message history.
 | `crosspost_message`    | destructive | organizer | Publish (crosspost) a message in an announcement channel so it's sent to following channels. |
 | `delete_message`       | destructive | organizer | Delete a message from a channel.                                                             |
 | `edit_message`         | destructive | organizer | Edit a message the bot sent.                                                                 |
-| `fetch_messages`       | read        | public    | Fetch recent messages from a channel.                                                        |
-| `get_message`          | read        | public    | Get a single message by channel ID and message ID.                                           |
+| `fetch_messages`       | read        | organizer | Fetch recent messages from a channel.                                                        |
+| `get_message`          | read        | organizer | Get a single message by channel ID and message ID.                                           |
 | `pin_message`          | write       | organizer | Pin a message in a channel.                                                                  |
 | `remove_all_reactions` | destructive | organizer | Remove every reaction from a message.                                                        |
 | `remove_reaction`      | destructive | organizer | Remove a specific user's reaction from a message.                                            |
@@ -197,7 +197,7 @@ List, create, edit, and delete threads in channels.
 | `create_thread` | write       | organizer | Create a new thread in a channel.                                                                                  |
 | `delete_thread` | destructive | organizer | Delete a thread.                                                                                                   |
 | `edit_thread`   | write       | organizer | Edit a thread's settings including name, archived/locked state, auto-archive duration, slowmode, and invitability. |
-| `list_threads`  | read        | public    | List active threads in the server or archived threads in a specific channel.                                       |
+| `list_threads`  | read        | organizer | List active threads in the server or archived threads in a specific channel.                                       |
 
 ## `webhooks`
 
@@ -208,4 +208,4 @@ List, create, edit, and delete webhooks.
 | `create_webhook` | destructive | organizer | Create a webhook in a channel.                                    |
 | `delete_webhook` | destructive | organizer | Delete a webhook.                                                 |
 | `edit_webhook`   | destructive | organizer | Edit a webhook's name, avatar, or move it to a different channel. |
-| `list_webhooks`  | read        | public    | List webhooks in the server or a specific channel.                |
+| `list_webhooks`  | read        | organizer | List webhooks in the server or a specific channel.                |

@@ -12,7 +12,7 @@ export const create_project_item = defineTool({
     content_id: z.string().describe("Node ID of the issue or pull request to add"),
   }),
   execute: async ({ project_id, content_id }) => {
-    const { addProjectV2ItemById } = decodeGraphql(
+    const created = decodeGraphql(
       createProjectItemResponseSchema,
       await octokit().graphql(
         `mutation($projectId: ID!, $contentId: ID!) {
@@ -23,6 +23,8 @@ export const create_project_item = defineTool({
         { projectId: project_id, contentId: content_id },
       ),
     );
-    return JSON.stringify({ item_id: addProjectV2ItemById.item.id });
+    return created.map(({ addProjectV2ItemById }) =>
+      JSON.stringify({ item_id: addProjectV2ItemById.item.id }),
+    );
   },
 });

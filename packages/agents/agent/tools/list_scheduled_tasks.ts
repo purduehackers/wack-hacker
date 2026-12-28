@@ -1,6 +1,9 @@
+import { serializeError } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import { coreToolFailure } from "../lib/policy/core-tools.ts";
 import { requireScheduleOwner } from "../lib/schedule/owner.ts";
 import { getScheduleStore } from "../lib/schedule/store.ts";
 import { guardToolExecution } from "../lib/serialization.ts";
@@ -10,9 +13,12 @@ export default defineTool({
   inputSchema: z.strictObject({}),
   async execute(_input, ctx) {
     return guardToolExecution(async () => {
-      const scheduleStore = await getScheduleStore();
-      const tasks = await scheduleStore.list(requireScheduleOwner(ctx));
-      return tasks.unwrap("list scheduled tasks");
+      const owner = requireScheduleOwner(ctx);
+      if (Result.isError(owner)) return { ok: false, error: serializeError(owner.error) };
+      const store = await getScheduleStore();
+      if (Result.isError(store)) return coreToolFailure("Scheduler", store.error);
+      const tasks = await store.value.list(owner.value);
+      return Result.isError(tasks) ? coreToolFailure("Scheduler", tasks.error) : tasks.value;
     });
   },
 });

@@ -13,7 +13,7 @@ export const list_org_projects = defineTool({
     after: z.string().optional().describe("Cursor for pagination"),
   }),
   execute: async ({ first, after }) => {
-    const { organization } = decodeGraphql(
+    const projects = decodeGraphql(
       listOrgProjectsResponseSchema,
       await octokit().graphql(
         `query($org: String!, $first: Int!, $after: String) {
@@ -27,9 +27,11 @@ export const list_org_projects = defineTool({
         { org: env.GITHUB_ORG, first: first ?? 20, after },
       ),
     );
-    return JSON.stringify({
-      projects: organization.projectsV2.nodes,
-      pageInfo: organization.projectsV2.pageInfo,
-    });
+    return projects.map(({ organization }) =>
+      JSON.stringify({
+        projects: organization.projectsV2.nodes,
+        pageInfo: organization.projectsV2.pageInfo,
+      }),
+    );
   },
 });

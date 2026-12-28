@@ -1,9 +1,28 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { Result } from "@repo/shared/result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { cloudflare } from "../../client.ts";
-import { routingRuleListSchema, zoneId } from "../../constants.ts";
+import { zoneId } from "../../constants.ts";
+
+/** The SDK marks the matchers and actions optional, but a routing report needs both. */
+const rulesSchema = z.array(
+  z.looseObject({
+    id: z.string(),
+    matchers: z.array(
+      z.looseObject({
+        type: z.string(),
+        field: z.string().optional(),
+        value: z.string().optional(),
+      }),
+    ),
+    actions: z.array(z.looseObject({ type: z.string(), value: z.array(z.string()).optional() })),
+    priority: z.number().optional(),
+    name: z.string().optional(),
+    enabled: z.boolean().optional(),
+  }),
+);
 
 export const list_routing_rules = defineTool({
   description:
@@ -11,18 +30,19 @@ export const list_routing_rules = defineTool({
   access: { risk: "read" },
   input: z.strictObject({ zone_id: zoneId }),
   execute: async ({ zone_id }) => {
-    // The SDK maps create/get/update/delete for rules but not list, so this one
-    // goes through the generic request method and is parsed here rather than
-    // being trusted as whatever the caller declares it to be.
-    const raw = await cloudflare().get(`/zones/${zone_id}/email/routing/rules`);
-    const parsed = routingRuleListSchema.safeParse(raw);
+    const rules = await Array.fromAsync(cloudflare().emailRouting.rules.list({ zone_id }));
+    const parsed = rulesSchema.safeParse(rules);
     if (!parsed.success) {
-      throw new UpstreamError({
-        service: "Cloudflare",
-        status: 502,
-        detail: `unexpected rules response: ${z.prettifyError(parsed.error)}`,
-      });
+      return Result.err(
+        new UpstreamError({
+          service: "Cloudflare",
+          status: 502,
+          detail: `unexpected rules response: ${z.prettifyError(parsed.error)}`,
+        }),
+      );
     }
-    return JSON.stringify(parsed.data.result);
+    return Result.ok(
+      JSON.stringify(parsed.data.toSorted((a, b) => (a.priority ?? 0) - (b.priority ?? 0))),
+    );
   },
 });

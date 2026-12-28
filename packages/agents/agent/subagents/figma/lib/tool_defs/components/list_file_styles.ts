@@ -1,9 +1,9 @@
-import type { GetFileStylesResponse } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
-import { fileKey, summarizeStyle } from "../../constants.ts";
+import { fileKey } from "../../constants.ts";
+import { fileStyles } from "../../responses.ts";
 
 export const list_file_styles = defineTool({
   description: "List styles in a specific Figma file.",
@@ -12,9 +12,7 @@ export const list_file_styles = defineTool({
     file_key: fileKey,
   }),
   execute: async ({ file_key }) => {
-    const data = await figma.get<GetFileStylesResponse>(`/v1/files/${file_key}/styles`);
-    return {
-      styles: data.meta.styles.map(summarizeStyle),
-    };
+    const result = await figma.request("GET", `/v1/files/${file_key}/styles`, fileStyles);
+    return result.map((data) => data.meta);
   },
 });

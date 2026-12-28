@@ -36,15 +36,15 @@ The CRM's property names and select options are live workspace state, so
 
 Reachable without loading a skill.
 
-| Tool                  | Risk | Role   | What it does                                                                          |
-| --------------------- | ---- | ------ | ------------------------------------------------------------------------------------- |
-| `get_company`         | read | public | Retrieve a single Company page by its Notion page ID.                                 |
-| `get_contact`         | read | public | Retrieve a single Contact page by its Notion page ID.                                 |
-| `get_deal`            | read | public | Retrieve a single Deal page by its Notion page ID.                                    |
-| `list_companies`      | read | public | List Company pages in the CRM.                                                        |
-| `list_contacts`       | read | public | List Contact pages in the CRM.                                                        |
-| `list_deals`          | read | public | List Deal pages in the CRM.                                                           |
-| `retrieve_crm_schema` | read | public | Retrieve the live schema for all three CRM data sources (Companies, Contacts, Deals). |
+| Tool                  | Risk | Role      | What it does                                                                          |
+| --------------------- | ---- | --------- | ------------------------------------------------------------------------------------- |
+| `get_company`         | read | organizer | Retrieve a single Company page by its Notion page ID.                                 |
+| `get_contact`         | read | organizer | Retrieve a single Contact page by its Notion page ID.                                 |
+| `get_deal`            | read | organizer | Retrieve a single Deal page by its Notion page ID.                                    |
+| `list_companies`      | read | organizer | List Company pages in the CRM.                                                        |
+| `list_contacts`       | read | organizer | List Contact pages in the CRM.                                                        |
+| `list_deals`          | read | organizer | List Deal pages in the CRM.                                                           |
+| `retrieve_crm_schema` | read | organizer | Retrieve the live schema for all three CRM data sources (Companies, Contacts, Deals). |
 
 ## `crm-writes`
 
@@ -76,10 +76,10 @@ Create and update Deal rows in the CRM.
 
 Find and verify email addresses via Hunter.io.
 
-| Tool                  | Risk | Role   | What it does                                           |
-| --------------------- | ---- | ------ | ------------------------------------------------------ |
-| `find_email_for_lead` | read | public | Look up an email address via Hunter.                   |
-| `verify_email`        | read | public | Verify an email address via Hunter /v2/email-verifier. |
+| Tool                  | Risk | Role      | What it does                                           |
+| --------------------- | ---- | --------- | ------------------------------------------------------ |
+| `find_email_for_lead` | read | organizer | Look up an email address via Hunter.                   |
+| `verify_email`        | read | organizer | Verify an email address via Hunter /v2/email-verifier. |
 
 ## `emails`
 
@@ -93,6 +93,6 @@ Send one outreach email to one person, from the CRM row that identifies them.
 
 Read the outreach tracking properties off a Company or Contact row.
 
-| Tool               | Risk | Role   | What it does                                                         |
-| ------------------ | ---- | ------ | -------------------------------------------------------------------- |
-| `get_email_status` | read | public | Read the outreach tracking properties off a Company or Contact page. |
+| Tool               | Risk | Role      | What it does                                                         |
+| ------------------ | ---- | --------- | -------------------------------------------------------------------- |
+| `get_email_status` | read | organizer | Read the outreach tracking properties off a Company or Contact page. |

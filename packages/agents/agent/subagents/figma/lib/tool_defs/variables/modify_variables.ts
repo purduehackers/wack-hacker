@@ -1,18 +1,11 @@
-import type { PostVariablesRequestBody, PostVariablesResponse } from "@figma/rest-api-spec";
+import type { PostVariablesRequestBody } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
 import { fileKey } from "../../constants.ts";
 
-/**
- * The mutation grammar Figma's variables endpoint speaks.
- *
- * One POST carries collection, mode and variable changes together, each entry
- * tagged with an action. The generated request types are wide unions, so these
- * schemas are declared against them with `satisfies` — the model gets a schema
- * rejection naming the supported fields rather than a 400 from Figma.
- */
+/** Validate action-specific fields before sending a bulk mutation. */
 
 type VariableCollectionChange = NonNullable<
   PostVariablesRequestBody["variableCollections"]
@@ -141,12 +134,16 @@ export const modify_variables = defineTool({
       .optional()
       .describe("Variable mutations (action + fields)"),
   }),
-  execute: async ({ file_key, variable_collections, variable_modes, variables }) => {
-    const body: PostVariablesRequestBody = {
-      ...(variable_collections === undefined ? {} : { variableCollections: variable_collections }),
-      ...(variable_modes === undefined ? {} : { variableModes: variable_modes }),
-      ...(variables === undefined ? {} : { variables }),
-    };
-    return await figma.post<PostVariablesResponse>(`/v1/files/${file_key}/variables`, body);
+  execute: ({ file_key, variable_collections, variable_modes, variables }) => {
+    const body: PostVariablesRequestBody = {};
+    if (variable_collections !== undefined) body.variableCollections = variable_collections;
+    if (variable_modes !== undefined) body.variableModes = variable_modes;
+    if (variables !== undefined) body.variables = variables;
+    return figma.request(
+      "POST",
+      `/v1/files/${file_key}/variables`,
+      z.looseObject({ meta: z.object({ tempIdToRealId: z.record(z.string(), z.string()) }) }),
+      body,
+    );
   },
 });

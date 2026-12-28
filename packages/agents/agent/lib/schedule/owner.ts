@@ -1,56 +1,61 @@
-/** Trusted schedule ownership and policy derived from Eve's current delivery. */
+/** @fileoverview Keep the request's Discord destination and recheck the responder's current roles. */
 
 import { UserRole } from "@repo/shared/discord";
-import type { InvariantViolated, Unauthenticated } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
-import type { SessionAuthContext, SessionContext } from "eve/context";
-import type { ApprovalContext, ApprovalStatus } from "eve/tools/approval";
+import { type Forbidden, Unauthenticated } from "@repo/shared/errors";
+import { Result } from "better-result";
+import type { SessionContext } from "eve/context";
+import type { ToolContext } from "eve/tools";
+import type { ApprovalConfiguration } from "eve/tools/approval";
 import { z } from "zod";
 
+import { authorizeApproval } from "../policy/approval.ts";
 import { decideCapability } from "../policy/engine.ts";
 import { requirePrincipal } from "../policy/principal.ts";
-import type { AuthAttribute } from "../policy/types.ts";
 import {
   CapabilityKind,
   Confirmation,
   RiskLevel,
-  type CapabilityDecision,
+  type AuthAttribute,
+  type CapabilityDescriptor,
 } from "../policy/types.ts";
 import { discordSnowflake } from "../schema.ts";
 import type { ScheduleOwner } from "./store.ts";
 
 type ScheduleMutationName = "schedule_task" | "cancel_task";
-/** At most one Discord role per position in the guild's role list. */
 const memberRolesSchema = z.array(discordSnowflake).max(64);
 
 function discordId(value: AuthAttribute | undefined): string | undefined {
   return discordSnowflake.safeParse(value).data;
 }
 
-function scheduleMutationDecision(
-  name: ScheduleMutationName,
-  current: SessionAuthContext | null | undefined,
-): Result<CapabilityDecision, Unauthenticated | InvariantViolated> {
-  const principal = requirePrincipal(current);
-  if (Result.isError(principal)) return principal;
-  return decideCapability(principal.value, {
+function memberRoles(value: AuthAttribute | undefined): Result<string[], Unauthenticated> {
+  const roles = memberRolesSchema.safeParse(value);
+  return roles.success
+    ? Result.ok(roles.data)
+    : Result.err(
+        new Unauthenticated({ reason: "scheduled tasks require current Discord role identifiers" }),
+      );
+}
+
+function mutationCapability(name: ScheduleMutationName): CapabilityDescriptor {
+  return {
     kind: CapabilityKind.Tool,
     name,
     minRole: UserRole.Organizer,
     risk: RiskLevel.Write,
     confirmation: Confirmation.Self,
-  });
+  };
 }
 
-export function requireScheduleOwner(ctx: SessionContext): ScheduleOwner {
+/** Only the current Discord user can list or manage their scheduled tasks. */
+export function requireScheduleOwner(ctx: SessionContext): Result<ScheduleOwner, Unauthenticated> {
   const auth = ctx.session.auth.current;
   if (
-    auth === null ||
-    auth.authenticator !== "discord" ||
+    auth?.authenticator !== "discord" ||
     auth.principalType !== "user" ||
     !discordSnowflake.safeParse(auth.principalId).success
   ) {
-    throw new Error("an authenticated Discord user is required to manage scheduled tasks");
+    return Result.err(new Unauthenticated({ reason: "scheduled tasks require a Discord user" }));
   }
 
   const attributes = auth.attributes;
@@ -59,44 +64,80 @@ export function requireScheduleOwner(ctx: SessionContext): ScheduleOwner {
     discordId(attributes["threadId"]) ??
     discordId(attributes["channelId"]);
   if (channelId === undefined) {
-    throw new Error("scheduled tasks require a Discord channel destination");
+    return Result.err(
+      new Unauthenticated({ reason: "scheduled tasks require a Discord channel destination" }),
+    );
   }
 
-  const memberRoles = memberRolesSchema.safeParse(attributes.memberRoles);
-  if (!memberRoles.success) {
-    throw new Error("scheduled tasks require current Discord role identifiers");
-  }
-
-  return { ownerId: auth.principalId, channelId, memberRoles: memberRoles.data };
+  return memberRoles(attributes.memberRoles).map((roles) => ({
+    ownerId: auth.principalId,
+    channelId,
+    memberRoles: roles,
+  }));
 }
 
-export function requireScheduleMutationOwner(
-  ctx: SessionContext,
+/** Eve preserves the original requester in session auth. Only the responder carries fresh roles. */
+export async function requireScheduleMutationOwner(
+  ctx: ToolContext,
   name: ScheduleMutationName,
-): ScheduleOwner {
-  const decision = scheduleMutationDecision(name, ctx.session.auth.current);
-  if (Result.isError(decision)) throw decision.error;
-  if (!decision.value.execute || decision.value.approve === "deny") {
-    throw new Error("current policy denies this schedule change");
+): Promise<Result<ScheduleOwner, Unauthenticated | Forbidden>> {
+  const owner = requireScheduleOwner(ctx);
+  if (Result.isError(owner)) return owner;
+  const responder = ctx.approval?.responder;
+  if (responder === undefined) {
+    return Result.err(
+      new Unauthenticated({ reason: "schedule changes require user confirmation" }),
+    );
   }
-  return requireScheduleOwner(ctx);
+  const authorized = await authorizeApproval({
+    capability: mutationCapability(name),
+    domain: "schedule",
+    sessionId: ctx.session.id,
+    callId: ctx.callId,
+    toolName: ctx.toolName,
+    requester: ctx.session.auth.current,
+    responder,
+  });
+  if (Result.isError(authorized)) return authorized;
+  return memberRoles(responder.attributes.memberRoles).map((roles) => ({
+    ...owner.value,
+    memberRoles: roles,
+  }));
 }
 
-/** Central policy adapter for owner-scoped scheduling mutations. */
-export function approveScheduleMutation(
-  name: ScheduleMutationName,
-  ctx: ApprovalContext,
-): ApprovalStatus {
-  const decision = scheduleMutationDecision(name, ctx.session.auth.current);
-  if (Result.isError(decision) || !decision.value.execute || decision.value.approve === "deny") {
-    return {
-      type: "denied",
-      reason: Result.isError(decision)
-        ? decision.error.message
-        : "Policy denied this schedule change.",
-    };
-  }
-  if (decision.value.approve === Confirmation.None) return "not-applicable";
-  if (decision.value.approve === Confirmation.Self) return "user-approval";
-  return { type: "denied", reason: "This schedule change requires second-party approval." };
+/** Only the requesting organizer can approve or deny a scheduled change. */
+export function scheduleMutationApproval(name: ScheduleMutationName): ApprovalConfiguration {
+  const capability = mutationCapability(name);
+  return {
+    request(ctx) {
+      const owner = requireScheduleOwner(ctx);
+      if (Result.isError(owner)) return { type: "denied", reason: owner.error.message };
+      const principal = requirePrincipal(ctx.session.auth.current);
+      if (Result.isError(principal)) return { type: "denied", reason: principal.error.message };
+      const decision = decideCapability(principal.value, capability);
+      if (Result.isError(decision)) return { type: "denied", reason: decision.error.message };
+      if (
+        ctx.toolName !== name ||
+        !decision.value.execute ||
+        decision.value.approve !== Confirmation.Self
+      ) {
+        return { type: "denied", reason: "Policy denied this schedule change." };
+      }
+      return "user-approval";
+    },
+    async response(ctx) {
+      const authorized = await authorizeApproval({
+        capability,
+        domain: "schedule",
+        sessionId: ctx.session.id,
+        callId: ctx.request.callId,
+        toolName: ctx.request.toolName,
+        requester: ctx.request.principal,
+        responder: ctx.response.principal,
+      });
+      return Result.isError(authorized)
+        ? { status: "rejected", reason: authorized.error.message }
+        : { status: "allowed" };
+    },
+  };
 }

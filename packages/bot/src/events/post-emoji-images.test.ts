@@ -58,13 +58,54 @@ describe("post images", () => {
     })
       .webp()
       .toBuffer();
-    const image = await preparePostImage(source);
+    const result = await preparePostImage(source);
+    expect(result.isOk()).toBe(true);
+    if (result.isErr()) return;
+    const image = result.value;
     const metadata = await sharp(image.data).metadata();
     expect(image.mediaType).toBe("image/jpeg");
     expect(metadata.format).toBe("jpeg");
     expect(metadata.width).toBe(1_024);
     expect(metadata.height).toBe(280);
     expect(metadata.hasAlpha).toBe(false);
+  });
+
+  test("rejects malformed or oversized image bytes", async () => {
+    for (const source of [new Uint8Array([1, 2]), new Uint8Array(12 * 1_024 * 1_024 + 1)]) {
+      const result = await preparePostImage(source);
+      expect(result).toMatchObject({ error: { _tag: "InvalidInput", subject: "post image" } });
+    }
+  });
+});
+
+describe("post image downloads", () => {
+  test("keeps a valid sibling when the CDN refuses a request or sends too much data", async () => {
+    const bytes = await sharp({
+      create: { width: 300, height: 300, channels: 3, background: "blue" },
+    })
+      .png()
+      .toBuffer();
+    const request = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("missing", { status: 404 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(12 * 1_024 * 1_024 + 1)))
+      .mockResolvedValue(new Response(bytes));
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const images = await loadPostImages(
+        post(
+          ["missing", "oversized", "valid"].map((name) =>
+            attachment(`https://cdn.discordapp.com/${name}.png`),
+          ),
+        ),
+      );
+      expect(images).toHaveLength(1);
+      expect(images[0]?.mediaType).toBe("image/jpeg");
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+      request.mockRestore();
+    }
   });
 
   test("downloads image bytes without auth and disallows redirects", async () => {

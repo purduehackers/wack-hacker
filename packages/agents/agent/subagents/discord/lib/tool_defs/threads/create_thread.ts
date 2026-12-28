@@ -1,3 +1,4 @@
+import { Result } from "better-result";
 import {
   ChannelType,
   Routes,
@@ -7,16 +8,14 @@ import {
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
+import { guildChannel, summarizeThread, threadSchema } from "../../channels.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
 import {
   autoArchiveDuration,
   AUTO_ARCHIVE_DURATIONS,
   channelId,
-  guildChannel,
   messageId,
   slowmode,
-  summarizeThread,
-  type ThreadResult,
 } from "../../constants.ts";
 
 export const create_thread = defineTool({
@@ -34,7 +33,8 @@ export const create_thread = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    await guildChannel(rest, input.channel_id);
+    const parent = await guildChannel(rest, input.channel_id);
+    if (Result.isError(parent)) return Result.err(parent.error);
     const body = compact<
       RESTPostAPIChannelThreadsJSONBody | RESTPostAPIChannelMessagesThreadsJSONBody
     >({
@@ -54,8 +54,10 @@ export const create_thread = defineTool({
         input.message_id === undefined && input.type === "private" ? input.invitable : undefined,
     });
     const path = Routes.threads(input.channel_id, input.message_id);
-    return summarizeThread(
-      discordObject<ThreadResult>(await rest.post(path, { body }), "create channel thread"),
-    );
+    return discordResponse(
+      threadSchema,
+      await rest.post(path, { body }),
+      "create channel thread",
+    ).map(summarizeThread);
   },
 });

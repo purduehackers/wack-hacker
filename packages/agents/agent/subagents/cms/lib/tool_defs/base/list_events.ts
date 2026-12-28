@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { paginationQuery, payload, wrapPayloadError } from "../../client.ts";
-import { paginationInputShape, projectEvent } from "../../constants.ts";
+import { paginationQuery, payload, projectPage } from "../../client.ts";
+import { paginationInputShape } from "../../constants.ts";
+import { projectEvent } from "../../projections.ts";
 
 export const list_events = defineTool({
   description:
@@ -16,20 +17,11 @@ export const list_events = defineTool({
       .describe("When true, return only events with published === true"),
   }),
   execute: async ({ published_only, ...input }) => {
-    try {
-      const res = await payload.find({
-        collection: "events",
-        ...paginationQuery(input),
-        ...(published_only ? { where: { published: { equals: true } } } : {}),
-      });
-      return JSON.stringify({
-        total_docs: res.totalDocs,
-        total_pages: res.totalPages,
-        page: res.page,
-        docs: res.docs.map(projectEvent),
-      });
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const res = await payload.find({
+      collection: "events",
+      ...paginationQuery(input),
+      ...(published_only && { where: { published: { equals: true } } }),
+    });
+    return res.map((page) => projectPage(page, projectEvent));
   },
 });

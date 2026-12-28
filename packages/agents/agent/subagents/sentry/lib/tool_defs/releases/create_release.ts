@@ -1,8 +1,8 @@
-import { createANewReleaseForAnOrganization, unwrapResult } from "@sentry/api";
+import type { CreateOrganizationReleaseData } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const create_release = defineTool({
   description:
@@ -18,17 +18,16 @@ export const create_release = defineTool({
       .describe("ISO 8601 release timestamp, e.g. 2024-05-01T18:30:00Z"),
   }),
   execute: async ({ version, projects, ref, date_released }) => {
-    const result = await createANewReleaseForAnOrganization({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      body: {
-        version,
-        projects,
-        ...(ref === undefined ? {} : { ref }),
-        ...(date_released === undefined ? {} : { dateReleased: date_released }),
-      },
-    });
-    const { data } = unwrapResult(result, "createRelease");
-    return JSON.stringify(data);
+    const body: NonNullable<CreateOrganizationReleaseData["body"]> = { version, projects };
+    if (ref !== undefined) body.ref = ref;
+    if (date_released !== undefined) body.dateReleased = date_released;
+    const result = await sentryCall(
+      "createRelease",
+      sentry.createOrganizationRelease({
+        path: { organization_id_or_slug: sentryOrg() },
+        body,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

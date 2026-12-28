@@ -1,18 +1,14 @@
+/**
+ * @fileoverview GitHub configuration and common tool inputs.
+ *
+ * The configured organization supplies the owner. A tool caller can select the
+ * repository only. Shared schemas keep validation and descriptions consistent.
+ */
 import { z } from "zod";
 
 import { env as runtimeEnv } from "../../../env.ts";
 
-/**
- * Configuration, plus every input field more than one tool declares.
- *
- * GitHub scopes almost everything to one organization and one repository, and
- * the owner half is never a tool input — it comes from `env.GITHUB_ORG`, so a
- * model only ever names the repo. Declaring the shared fields once is what
- * keeps the description a model reads identical in all 119 tools rather than
- * drifting per module.
- */
-
-/** Typed SDK configuration; execution is denied before these fallbacks can be used. */
+/** The runtime blocks calls with missing credentials before the SDK reads these values. */
 export const env = {
   GITHUB_APP_ID: runtimeEnv.GITHUB_APP_ID ?? "",
   GITHUB_APP_PRIVATE_KEY: runtimeEnv.GITHUB_APP_PRIVATE_KEY ?? "",
@@ -30,11 +26,7 @@ export const paginationInputShape = {
   page: pageField,
 };
 
-/**
- * A repository name inside the managed organization — the owner half is always
- * supplied from configuration, so the model only ever names the repo. GitHub
- * restricts these to ASCII letters, digits, `.`, `-` and `_`, up to 100 chars.
- */
+/** GitHub accepts up to 100 ASCII letters, digits, dots, dashes and underscores. */
 export const repoName = z.stringFormat("github-repo-name", /^[A-Za-z0-9._-]{1,100}$/u);
 
 export const repoField = repoName.describe("Repository name");
@@ -48,11 +40,7 @@ export const repoPaginatedInputShape = {
 /** A GitHub numeric resource id (issue, run, release, hook, …). */
 export const resourceId = z.int().positive();
 
-/**
- * A calendar date or a full timestamp. GitHub documents these fields as ISO
- * 8601 timestamps but accepts the date-only spelling too, so both decode and
- * neither reaches the API as an unvalidated string.
- */
+/** GitHub accepts a calendar date or an ISO 8601 timestamp with an offset. */
 export const isoDateOrDateTime = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
 
 // ---------------------------------------------------------------------------

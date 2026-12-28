@@ -8,7 +8,7 @@ also an ownership boundary; it is not just source organization.
 | Workspace         | Runtime                  |             Long-lived? | Owns                                                                                                                           | Must not own                                         |
 | ----------------- | ------------------------ | ----------------------: | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
 | `packages/bot`    | Bun + discord.js         |                     Yes | Discord gateway, HTTP callbacks, rendering the agent's replies, slash commands, community handlers, bot-local cron             | Eve state, Turso, provider-domain policy             |
-| `packages/agents` | Eve 0.31.3 application   | Session/server lifetime | Model sessions, channel state, subagents, tools, skills, policy, approvals, durable schedule dispatch, bot Sandbox supervision | discord.js, the gateway, rendering the agent replies |
+| `packages/agents` | Eve 1.30.0 application   | Session/server lifetime | Model sessions, channel state, subagents, tools, skills, policy, approvals, durable schedule dispatch, bot Sandbox supervision | discord.js, the gateway, rendering the agent replies |
 | `packages/shared` | Imported library/scripts |                      No | Cross-process validation contracts, Redis client and conversation transitions, Drizzle schema, shared error/result helpers     | Process composition or hidden ambient configuration  |
 
 The bot and Eve app can run on any reachable hosts. Bot Sandbox supervision is
@@ -51,9 +51,9 @@ all keys and Lua live in `packages/shared/src/conversations`.
 | Layer                   | Technology                                                     | How it is used                                                                                                                                        |
 | ----------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Runtime/package manager | Bun                                                            | Bot runtime, scripts, workspace install, formatting/lint/build entrypoints                                                                            |
-| Agent framework         | Eve 0.31.3                                                     | Sessions, custom channel, state, lifecycle events, dynamic subagents/skills/tools, approval hooks, schedules                                          |
-| Agent sandbox           | Eve `defaultBackend()` or pinned Vercel backend                | Per-session shell/filesystem for built-in tools; code subagent uses an explicit one-vCPU allowlisted Vercel Sandbox                                   |
-| Models                  | AI SDK through Vercel AI Gateway                               | The root agent and all 13 specialists share `meta/muse-ember-1.1` through `agent/lib/model.ts`                                                        |
+| Agent framework         | Eve 1.30.0                                                     | Sessions, custom channel, state, lifecycle events, dynamic subagents/skills/tools, approval hooks, schedules                                          |
+| Agent sandbox           | Eve                                                            | Owns per-session tool execution independently of the Discord bot host                                                                                 |
+| Models                  | AI SDK through Vercel AI Gateway                               | The root agent and all 14 specialists share `meta/muse-ember-1.1` through `agent/lib/model.ts`                                                        |
 | Discord                 | discord.js and `@discordjs/rest`                               | Gateway objects in the bot; `@discordjs/rest` for the bot's renderer and, separately, the agent's Discord domain tools                                |
 | Coordination            | Redis                                                          | Conversation aggregate, leases, receipts, budgets, approval records, event dedup, active bot generation                                               |
 | Relational data         | Turso/libSQL + Drizzle                                         | Schedules, application-append-only action audit, global shopping cart                                                                                 |
@@ -205,31 +205,11 @@ gateway REST token is still usable; Sentry flushes last.
 
 ## Eve application lifecycle
 
-`packages/agents/agent/agent.ts` defines the root agent:
+[The root agent](../../packages/agents/agent/agent.ts) shares `meta/muse-ember-1.1` with its specialists. It compacts at 80% of context, sets a two-hour session timeout and uses Eve's default token limits.
 
-- `meta/muse-ember-1.1` from the shared model configuration
-- compaction at 80% context;
-- two-hour session timeout;
-- No token limit. Eve's default applies: 40,000,000 provider-reported input
-  tokens for a root session, output uncapped. That default is also every
-  subagent's ceiling — a delegated child has no default of its own and receives
-  a share of the parent's remaining quota, so capping the root caps them all.
+Eve discovers the Discord and Eve channels, 14 specialists, tools, skills, hooks and schedules from the agent directory. The Discord channel uses the thread or channel ID for continuation. Approval handling checks the original requester and the responder separately.
 
-Eve discovers the custom Discord channel, root tools, 14 subagents, native
-skills/tools, hooks, and the schedule from filesystem conventions. The channel
-uses Discord `continuationKey` as Eve's continuation token. On each delivery Eve
-refreshes `session.auth.current`, while the session and channel state remain
-durable according to Eve's backend.
-
-Eve `defaultBackend()` remains the framework owner for ordinary session sandbox
-materialization. The default harness gives root and non-code agents sandbox
-`bash`/file/search tools plus app/provider web tools unless each slug is
-overridden or disabled; the project currently leaves that broad default surface
-in place. Sandbox app environment is not forwarded, but default network egress
-is `allow-all`. The code subagent instead pins an empty-env, one-vCPU Vercel
-Sandbox, an allowlisted network policy, and bounded replacements for the generic
-tools. The just-bash backend is a command-execution fallback inside Eve's
-sandbox lifecycle, not bot hosting or an independent lifecycle replacement.
+Each specialist opts into built-in tools through its own tools directory. The [capability inventory](../../packages/agents/capabilities/migration-baseline.json) records the minimum roles for provider operations. The bot supervisor independently maintains a digest-pinned container for the Discord gateway.
 
 ## Source-of-truth matrix
 

@@ -1,44 +1,70 @@
+/** @fileoverview Log model usage and charge each root session for its total spend. */
+
 import { serializeError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { getRedis } from "@repo/shared/redis";
+import { Result } from "better-result";
+import { runs } from "eve/events";
 import { defineHook } from "eve/hooks";
 
+import { env } from "../../env.ts";
+import { hookEventId, recordUsageTelemetry } from "../telemetry.ts";
 import { requirePrincipal } from "./principal.ts";
-import { BudgetStore, getBudgetStore } from "./stores.ts";
+import { type BudgetStore, getBudgetStore } from "./stores.ts";
 
-/**
- * One safe, structured usage event per provider call plus the durable daily
- * token charge. Eve owns pricing normalization, so this consumes its exported
- * usage contract rather than maintaining a second models.dev catalog.
- */
+/** Eve reports delegated spend to the parent. Charge each usage record only at the root. */
 export function defineUsageHook(budgets: BudgetStore) {
+  const redis = getRedis({ url: env.REDIS_URL });
   return defineHook({
     events: {
-      async "step.completed"(event, ctx) {
-        const usage = event.data.usage;
-        if (usage === undefined) return;
-
+      "model.settled"(event, ctx) {
+        if (event.data.generationId === undefined) return;
         console.info(
           JSON.stringify({
-            event: "ai.usage",
+            event: "ai.generation",
             agent: ctx.agent.name,
             sessionId: ctx.session.id,
-            turnId: event.data.turnId,
-            stepIndex: event.data.stepIndex,
-            finishReason: event.data.finishReason,
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            cacheReadTokens: usage.cacheReadTokens,
-            cacheWriteTokens: usage.cacheWriteTokens,
-            costUsd: usage.costUsd,
-            gatewayGenerationId: event.data.providerMetadata?.gateway.generationId,
+            runId: event.data.runId,
+            gatewayGenerationId: event.data.generationId,
           }),
         );
+      },
+      async "usage.recorded"(event, ctx) {
+        const { owner, usage } = event.data;
+        if (owner !== undefined && "runId" in owner) {
+          const turnId = event.scope?.turnId;
+          const run = runs(ctx.view, turnId === undefined ? {} : { turnId }).find(
+            (item) => item.runId === owner.runId,
+          );
+          console.info(
+            JSON.stringify({
+              event: "ai.usage",
+              agent: ctx.agent.name,
+              sessionId: ctx.session.id,
+              turnId,
+              runId: owner.runId,
+              stepIndex: run?.step,
+              finishReason: run?.finishReason,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              cacheReadTokens: usage.cacheReadTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+              costUsd: usage.costUsd,
+            }),
+          );
+        }
 
+        await recordUsageTelemetry(event, ctx, redis);
+        if (ctx.session.parent !== undefined) return;
         const principal = requirePrincipal(ctx.session.auth.current);
         if (Result.isError(principal)) return;
-        const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+        const tokens = usage.inputTokens + usage.outputTokens;
         if (tokens === 0) return;
-        const recorded = await budgets.add(principal.value.userId, tokens);
+        const recorded = await budgets.add(
+          principal.value.userId,
+          tokens,
+          hookEventId(ctx),
+          ctx.now,
+        );
         if (Result.isError(recorded)) {
           console.warn("AI usage budget write unavailable", serializeError(recorded.error));
         }
@@ -47,5 +73,4 @@ export function defineUsageHook(budgets: BudgetStore) {
   });
 }
 
-/** Every subagent re-exports this; the budget store is resolved once, here. */
 export default defineUsageHook(getBudgetStore());

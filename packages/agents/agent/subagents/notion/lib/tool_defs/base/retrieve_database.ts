@@ -1,3 +1,4 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
@@ -12,9 +13,9 @@ export const retrieve_database = defineTool({
   execute: async ({ database_id }) => {
     const db = await notion.databases.retrieve({ database_id });
     if (!("url" in db)) return { id: db.id };
-    const dataSource = await notion.dataSources.retrieve({
-      data_source_id: firstDataSourceId(db),
-    });
+    const source = firstDataSourceId(db);
+    if (Result.isError(source)) return source;
+    const dataSource = await notion.dataSources.retrieve({ data_source_id: source.value });
     return {
       id: db.id,
       title: richTextToPlain(db.title),

@@ -20,7 +20,7 @@ export const retrieve_page = defineTool({
       parent: page.parent,
       icon: page.icon,
       cover: page.cover,
-      archived: page.archived,
+      archived: page.in_trash,
       properties: page.properties,
     };
   },

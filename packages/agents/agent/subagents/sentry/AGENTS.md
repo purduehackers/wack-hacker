@@ -10,8 +10,7 @@ upstream API does and where it will surprise you.
 `SENTRY_AUTH_TOKEN` — that is the Vercel integration's release-upload token and
 carries only `project:read`/`project:releases`/`project:write`, so every tool
 here that reads an event or an issue gets a 403 from it. This one needs
-`event:read` and `org:read`. Calls return a
-wrapped result — `unwrapResult` before use.
+`event:read` and `org:read`. Use `sentryCall` to convert SDK failures to typed results.
 
 One of three domains wiring `provider-redaction`, with `redactInput: true` on
 its audit hook.

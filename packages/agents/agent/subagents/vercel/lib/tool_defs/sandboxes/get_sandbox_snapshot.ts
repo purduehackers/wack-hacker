@@ -9,7 +9,7 @@ export const get_sandbox_snapshot = defineTool({
   access: { risk: "read" },
   input: z.strictObject({ snapshot_id: z.string() }),
   execute: async ({ snapshot_id }) => {
-    const result = await vercel().sandboxes.getSnapshot({
+    const result = await vercel().sandboxes.getSessionSnapshot({
       ...TEAM,
       snapshotId: snapshot_id,
     });

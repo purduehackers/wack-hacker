@@ -1,8 +1,8 @@
-import { retrieveAnOrganizationMember, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 import { memberProjectionSchema } from "../../constants.ts";
 
 export const get_member = defineTool({
@@ -12,27 +12,29 @@ export const get_member = defineTool({
     member_id: z.string().describe("Member ID"),
   }),
   execute: async ({ member_id }) => {
-    const result = await retrieveAnOrganizationMember({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        member_id,
-      },
-    });
-    const { data } = unwrapResult(result, "getMember");
-    const d = data;
-    const projection = memberProjectionSchema.parse(data);
+    const result = await sentryCall(
+      "getMember",
+      sentry.getOrganizationMember({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          member_id,
+        },
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const d = result.value;
+    const projection = memberProjectionSchema.safeParse(d).data;
     return JSON.stringify({
       id: d.id,
       email: d.email,
       name: d.name,
-      role: projection.role,
-      roleName: projection.roleName,
+      role: d.orgRole,
+      roleName: projection?.roleName,
       pending: d.pending,
       expired: d.expired,
       dateCreated: d.dateCreated,
       user: d.user,
-      teams: projection.teams,
+      teams: d.teams,
     });
   },
 });

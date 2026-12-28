@@ -1,8 +1,7 @@
-import { removeAnIssue, unwrapResult } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
 export const delete_issue = defineTool({
@@ -12,14 +11,15 @@ export const delete_issue = defineTool({
     issue_id: sentryNumericId.describe("Sentry issue ID (numeric)"),
   }),
   execute: async ({ issue_id }) => {
-    const result = await removeAnIssue({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        issue_id,
-      },
-    });
-    unwrapResult(result, "deleteIssue");
-    return JSON.stringify({ deleted: true });
+    const result = await sentryCall(
+      "deleteIssue",
+      sentry.deleteOrganizationIssue({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          issue_id,
+        },
+      }),
+    );
+    return result.map(() => JSON.stringify({ deleted: true }));
   },
 });

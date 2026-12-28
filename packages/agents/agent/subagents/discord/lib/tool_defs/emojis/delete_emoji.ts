@@ -1,10 +1,12 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIGuildEmojiResult } from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordObject, discordRest } from "../../client.ts";
+import { discordResponse, discordRest } from "../../client.ts";
 import { discordSnowflakeSchema } from "../../constants.ts";
+import { emojiSchema } from "../../emojis.ts";
 
 export const delete_emoji = defineTool({
   access: { risk: "destructive" },
@@ -13,11 +15,13 @@ export const delete_emoji = defineTool({
   input: z.strictObject({ emoji_id: discordSnowflakeSchema }),
   execute: async (input) => {
     const rest = discordRest();
-    const emoji = discordObject<RESTGetAPIGuildEmojiResult>(
+    const emoji = discordResponse(
+      emojiSchema,
       await rest.get(Routes.guildEmoji(DISCORD_GUILD_ID, input.emoji_id)),
       "get guild emoji",
     );
+    if (Result.isError(emoji)) return emoji;
     await rest.delete(Routes.guildEmoji(DISCORD_GUILD_ID, input.emoji_id));
-    return { success: true, deleted: emoji.name ?? input.emoji_id };
+    return { success: true, deleted: emoji.value.name };
   },
 });

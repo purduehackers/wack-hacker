@@ -22,7 +22,7 @@ export const list_transactions = defineTool({
       .describe("Time range (e.g. '24h', '7d', '14d'). Defaults to '24h'."),
   }),
   execute: async ({ project_slug, fields, query, sort, per_page, stat_period }) => {
-    const data = await sentryGet(`/organizations/${sentryOrg()}/events/`, {
+    return sentryGet(`/organizations/${sentryOrg()}/events/`, {
       dataset: "discover",
       project: project_slug,
       statsPeriod: stat_period ?? "24h",
@@ -31,6 +31,5 @@ export const list_transactions = defineTool({
       sort,
       per_page,
     });
-    return JSON.stringify(data);
   },
 });

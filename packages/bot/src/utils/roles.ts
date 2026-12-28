@@ -1,15 +1,6 @@
 /**
- * Reading a caller's roles off an interaction.
- *
- * discord.js hands back one of two shapes depending on whether the guild member
- * was resolvable from cache: a `GuildMember`, whose `roles` is a manager with a
- * `cache` collection keyed by role id, or a raw `APIInteractionGuildMember`,
- * whose `roles` is already a `string[]`. Both occur in practice, so both are
- * handled here rather than at every call site.
- *
- * Roles are read fresh from the interaction every time. That is what makes a
- * follow-up from a different person evaluate with *their* permissions, and it is
- * why there is no caching layer here to go stale.
+ * Discord provides raw role IDs or a cached guild member with a role manager.
+ * Read roles from each interaction because a different member can answer a follow-up.
  */
 
 import { UserRole, roleFromMemberRoles } from "@repo/shared/discord";

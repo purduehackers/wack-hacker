@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { documentId, payload, wrapPayloadError } from "../../client.ts";
-import { projectSession, richTextParagraph, sessionFields } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { sessionFields } from "../../constants.ts";
+import { documentId, richTextParagraph } from "../../documents.ts";
+import { projectSession } from "../../projections.ts";
 
 export const update_hack_night_session = defineTool({
   description:
@@ -20,23 +22,19 @@ export const update_hack_night_session = defineTool({
       },
     ),
   execute: async ({ id, host_preferred_name, host_discord_id, description, ...rest }) => {
-    try {
-      const data = {
-        ...rest,
-        ...(host_preferred_name !== undefined &&
-          host_discord_id !== undefined && {
-            host: { preferred_name: host_preferred_name, discord_id: host_discord_id },
-          }),
-        ...(description !== undefined && { description: richTextParagraph(description) }),
-      };
-      const doc = await payload.update({
-        collection: "hack-night-sessions",
-        id,
-        data,
-      });
-      return JSON.stringify(projectSession(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const data = {
+      ...rest,
+      ...(host_preferred_name !== undefined &&
+        host_discord_id !== undefined && {
+          host: { preferred_name: host_preferred_name, discord_id: host_discord_id },
+        }),
+      ...(description !== undefined && { description: richTextParagraph(description) }),
+    };
+    const result = await payload.update({
+      collection: "hack-night-sessions",
+      id,
+      data,
+    });
+    return result.map((doc) => JSON.stringify(projectSession(doc)));
   },
 });

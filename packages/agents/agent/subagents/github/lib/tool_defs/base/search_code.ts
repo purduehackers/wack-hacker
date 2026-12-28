@@ -1,4 +1,5 @@
-import { UpstreamError } from "@repo/shared/errors";
+import { Transient, UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
@@ -44,22 +45,35 @@ export const search_code = defineTool({
     else params.set("f.repo", `purduehackers`);
     if (path) params.set("f.path", path);
 
-    const response = await fetch(`https://grep.app/api/search?${params.toString()}`, {
-      signal: AbortSignal.timeout(15_000),
+    const request = await Result.tryPromise({
+      try: () =>
+        fetch(`https://grep.app/api/search?${params.toString()}`, {
+          signal: AbortSignal.timeout(15_000),
+        }),
+      catch: () => new Transient({ operation: "search grep.app", detail: "request failed" }),
     });
+    if (Result.isError(request)) return request;
+    const response = request.value;
 
     if (!response.ok) {
       if (response.status === 429) return "Code search rate limited. Try again in a moment.";
       return `Code search failed (${response.status}).`;
     }
 
-    const parsed = grepAppResponseSchema.safeParse(await response.json());
+    const payload = await Result.tryPromise({
+      try: () => response.json(),
+      catch: () => new UpstreamError({ service: "grep.app", status: 502, detail: "invalid JSON" }),
+    });
+    if (Result.isError(payload)) return payload;
+    const parsed = grepAppResponseSchema.safeParse(payload.value);
     if (!parsed.success) {
-      throw new UpstreamError({
-        service: "grep.app",
-        status: 502,
-        detail: `invalid response: ${z.prettifyError(parsed.error)}`,
-      });
+      return Result.err(
+        new UpstreamError({
+          service: "grep.app",
+          status: 502,
+          detail: `invalid response: ${z.prettifyError(parsed.error)}`,
+        }),
+      );
     }
     const data = parsed.data;
 

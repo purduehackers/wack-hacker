@@ -40,13 +40,13 @@ opaque and come from a list call rather than being constructed.
 
 Reachable without loading a skill.
 
-| Tool                       | Risk | Role   | What it does                                 |
-| -------------------------- | ---- | ------ | -------------------------------------------- |
-| `list_events`              | read | public | List events from the CMS.                    |
-| `list_hack_night_sessions` | read | public | List hack night session records.             |
-| `list_media`               | read | public | List media assets uploaded to Payload CMS.   |
-| `list_shelter_projects`    | read | public | List shelter wall project showcase entries.  |
-| `list_ugrants`             | read | public | List microgrant ("ugrant") showcase entries. |
+| Tool                       | Risk | Role      | What it does                                 |
+| -------------------------- | ---- | --------- | -------------------------------------------- |
+| `list_events`              | read | organizer | List events from the CMS.                    |
+| `list_hack_night_sessions` | read | organizer | List hack night session records.             |
+| `list_media`               | read | organizer | List media assets uploaded to Payload CMS.   |
+| `list_shelter_projects`    | read | organizer | List shelter wall project showcase entries.  |
+| `list_ugrants`             | read | organizer | List microgrant ("ugrant") showcase entries. |
 
 ## `events`
 
@@ -60,12 +60,12 @@ Manage events, RSVPs, and email blasts on cms.purduehackers.com
 | `delete_email`    | destructive | organizer | Delete an email draft record permanently.                                                                              |
 | `delete_event`    | destructive | organizer | Delete an event permanently.                                                                                           |
 | `delete_rsvp`     | destructive | organizer | Delete an RSVP permanently.                                                                                            |
-| `get_email`       | read        | public    | Fetch a single email blast record by ID.                                                                               |
-| `get_event`       | read        | public    | Fetch a single event by ID.                                                                                            |
-| `get_rsvp`        | read        | public    | Fetch a single RSVP by ID.                                                                                             |
-| `list_emails`     | read        | public    | List email blast records.                                                                                              |
-| `list_events`     | read        | public    | List events from the CMS.                                                                                              |
-| `list_rsvps`      | read        | public    | List RSVPs across events.                                                                                              |
+| `get_email`       | read        | organizer | Fetch a single email blast record by ID.                                                                               |
+| `get_event`       | read        | organizer | Fetch a single event by ID.                                                                                            |
+| `get_rsvp`        | read        | organizer | Fetch a single RSVP by ID.                                                                                             |
+| `list_emails`     | read        | organizer | List email blast records.                                                                                              |
+| `list_events`     | read        | organizer | List events from the CMS.                                                                                              |
+| `list_rsvps`      | read        | organizer | List RSVPs across events.                                                                                              |
 | `publish_event`   | destructive | organizer | Mark an event as published (visible on the website).                                                                   |
 | `send_blast`      | destructive | organizer | Fire the email blast for this event to all active RSVPs (sets `send: true`).                                           |
 | `send_email`      | destructive | organizer | Fire the email blast (flips `send: true`, Payload's afterChange hook dispatches the real emails via Cloudflare, then … |
@@ -82,8 +82,8 @@ Create, update, and publish hack night session records on cms.purduehackers.com
 | ------------------------------ | ----------- | --------- | ---------------------------------------------------------------------------- |
 | `create_hack_night_session`    | write       | organizer | Create a new hack night session entry.                                       |
 | `delete_hack_night_session`    | destructive | organizer | Delete a hack night session record permanently.                              |
-| `get_hack_night_session`       | read        | public    | Fetch a single hack night session by ID.                                     |
-| `list_hack_night_sessions`     | read        | public    | List hack night session records.                                             |
+| `get_hack_night_session`       | read        | organizer | Fetch a single hack night session by ID.                                     |
+| `list_hack_night_sessions`     | read        | organizer | List hack night session records.                                             |
 | `publish_hack_night_session`   | destructive | organizer | Publish a hack night session (makes it visible on the hack night dashboard). |
 | `unpublish_hack_night_session` | destructive | organizer | Unpublish a hack night session.                                              |
 | `update_hack_night_session`    | write       | organizer | Update a hack night session.                                                 |
@@ -95,8 +95,8 @@ List, fetch, upload, and delete image/file assets in the CMS media library
 | Tool           | Risk        | Role      | What it does                                                |
 | -------------- | ----------- | --------- | ----------------------------------------------------------- |
 | `delete_media` | destructive | organizer | Delete a media asset permanently.                           |
-| `get_media`    | read        | public    | Fetch a single media asset by ID.                           |
-| `list_media`   | read        | public    | List media assets uploaded to Payload CMS.                  |
+| `get_media`    | read        | organizer | Fetch a single media asset by ID.                           |
+| `list_media`   | read        | organizer | List media assets uploaded to Payload CMS.                  |
 | `upload_media` | write       | organizer | Upload an image from a public URL to the CMS media library. |
 
 ## `service-accounts`
@@ -107,8 +107,8 @@ Manage service-account (API-key-only) identities in the CMS — bots and integra
 | ------------------------ | ----------- | --------- | ---------------------------------------------------------------------------------- |
 | `create_service_account` | destructive | organizer | Create a new service account.                                                      |
 | `delete_service_account` | destructive | organizer | Delete a service account permanently.                                              |
-| `get_service_account`    | read        | public    | Fetch a single service account by ID.                                              |
-| `list_service_accounts`  | read        | public    | List service accounts (API-key-only CMS identities used by bots and integrations). |
+| `get_service_account`    | read        | organizer | Fetch a single service account by ID.                                              |
+| `list_service_accounts`  | read        | organizer | List service accounts (API-key-only CMS identities used by bots and integrations). |
 | `update_service_account` | destructive | organizer | Update a service account.                                                          |
 
 ## `showcases`
@@ -121,10 +121,10 @@ Manage the ugrants (microgrants) and shelter-projects showcases on cms.purduehac
 | `create_ugrant`             | write       | organizer | Create a new ugrant showcase entry.                                    |
 | `delete_shelter_project`    | destructive | organizer | Delete a shelter project permanently.                                  |
 | `delete_ugrant`             | destructive | organizer | Delete a ugrant permanently.                                           |
-| `get_shelter_project`       | read        | public    | Fetch a single shelter project by ID.                                  |
-| `get_ugrant`                | read        | public    | Fetch a single ugrant by ID.                                           |
-| `list_shelter_projects`     | read        | public    | List shelter wall project showcase entries.                            |
-| `list_ugrants`              | read        | public    | List microgrant ("ugrant") showcase entries.                           |
+| `get_shelter_project`       | read        | organizer | Fetch a single shelter project by ID.                                  |
+| `get_ugrant`                | read        | organizer | Fetch a single ugrant by ID.                                           |
+| `list_shelter_projects`     | read        | organizer | List shelter wall project showcase entries.                            |
+| `list_ugrants`              | read        | organizer | List microgrant ("ugrant") showcase entries.                           |
 | `publish_shelter_project`   | destructive | organizer | Make a shelter project visible on the public showcase (visible: true). |
 | `publish_ugrant`            | destructive | organizer | Make a ugrant visible on the public showcase (visible: true).          |
 | `unpublish_shelter_project` | destructive | organizer | Hide a shelter project from the public showcase (visible: false).      |

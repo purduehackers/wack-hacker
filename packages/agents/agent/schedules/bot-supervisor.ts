@@ -1,30 +1,10 @@
 /**
- * Five-minute reconcile for the bot's Vercel Sandbox.
- *
- * The bot is one always-on container because it owns a Discord gateway, and
- * Vercel Sandbox caps a container at 24 hours. This schedule is what replaces
- * it before that deadline: it holds a Redis fencing lock, starts a
- * digest-pinned candidate, waits for the candidate's own `/health` to report a
- * connected gateway, publishes the new generation atomically, drains the
- * previous one, and sweeps orphans it can prove are its own.
- *
- * It lives here rather than in its own deployment because Eve already owns a
- * durable cron surface, and because this app is already the *reader* of the
- * generation record it writes (`lib/bot/endpoint.ts`). One deployment now owns
- * both sides of that record.
- *
- * The tick is deliberately quiet on the happy path: a healthy sandbox with
- * time left logs one line and does nothing else. Reconciliation is idempotent
- * and fenced, so a missed tick costs at most five minutes and a concurrent one
- * loses the Redis mutex race harmlessly.
- *
- * Not to be confused with the other two Sandbox surfaces in this app: Eve's
- * own code-subagent sandboxes and the Vercel provider tools that inspect team
- * sandboxes. This one manages exactly one workload, identified by its tags.
+ * Reconcile the Discord gateway sandbox every five minutes.
+ * The supervisor holds a Redis lease during rotation and publishes only a healthy replacement.
  */
 
 import { getRedis } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import { defineSchedule } from "eve/schedules";
 
 import { env } from "../env.ts";
@@ -32,37 +12,12 @@ import { botSupervisionConfig } from "../lib/bot/supervisor-config.ts";
 import { createBotSandboxSupervisor } from "../lib/bot/supervisor.ts";
 import { countAgentEvent, logAgentEvent } from "../lib/telemetry.ts";
 
-const redis = getRedis({
-  url: env.REDIS_URL,
-});
-
 async function reconcileBotSandbox(): Promise<void> {
-  if (!env.BOT_SANDBOX_ENABLED) return;
-
-  // Configuration is assembled per tick rather than at module scope so a
-  // missing bot credential fails this schedule alone. Reasoning, tools, and
-  // the channel routes must keep serving a deployment whose supervision is
-  // misconfigured.
-  const result = await Result.tryPromise({
-    try: async () => {
-      const config = botSupervisionConfig(env);
-      const supervisor = createBotSandboxSupervisor({ redis, ...config });
-      return await supervisor.ensure();
-    },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  // Check credentials here so a missing bot secret only affects this schedule.
+  const outcome = await botSupervisionConfig(env).andThenAsync((config) => {
+    const redis = getRedis({ url: env.REDIS_URL });
+    return createBotSandboxSupervisor({ redis, ...config }).ensure();
   });
-
-  if (Result.isError(result)) {
-    countAgentEvent("agent.bot_sandbox.ensure", { status: "failed" });
-    logAgentEvent(
-      "bot.sandbox.ensure",
-      { status: "failed", error: result.error.name, message: result.error.message },
-      "error",
-    );
-    return;
-  }
-
-  const outcome = result.value;
   if (Result.isError(outcome)) {
     countAgentEvent("agent.bot_sandbox.ensure", { status: "failed" });
     logAgentEvent(
@@ -87,6 +42,6 @@ async function reconcileBotSandbox(): Promise<void> {
 export default defineSchedule({
   cron: "*/5 * * * *",
   run({ waitUntil }) {
-    waitUntil(reconcileBotSandbox());
+    if (env.BOT_SANDBOX_ENABLED) waitUntil(reconcileBotSandbox());
   },
 });

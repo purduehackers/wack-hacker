@@ -1,9 +1,12 @@
-import { Routes, type RESTGetAPIChannelMessageResult } from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordObject, discordRest } from "../../client.ts";
-import { channelId, guildChannel, messageId, summarizeMessage } from "../../constants.ts";
+import { guildChannel } from "../../channels.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { channelId, messageId } from "../../constants.ts";
+import { messageSchema, summarizeMessage } from "../../messages.ts";
 
 export const get_message = defineTool({
   access: { risk: "read" },
@@ -12,12 +15,12 @@ export const get_message = defineTool({
   input: z.strictObject({ channel_id: channelId, message_id: messageId }),
   execute: async (input) => {
     const rest = discordRest();
-    await guildChannel(rest, input.channel_id);
-    return summarizeMessage(
-      discordObject<RESTGetAPIChannelMessageResult>(
-        await rest.get(Routes.channelMessage(input.channel_id, input.message_id)),
-        "get channel message",
-      ),
-    );
+    const channel = await guildChannel(rest, input.channel_id);
+    if (Result.isError(channel)) return channel;
+    return discordResponse(
+      messageSchema,
+      await rest.get(Routes.channelMessage(input.channel_id, input.message_id)),
+      "get channel message",
+    ).map(summarizeMessage);
   },
 });

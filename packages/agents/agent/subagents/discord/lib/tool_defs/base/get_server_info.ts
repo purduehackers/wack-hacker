@@ -1,16 +1,13 @@
-/* oxlint-disable unicorn/no-null -- Discord's JSON API uses null for explicit absence/field clearing. */
-
 import { makeURLSearchParams } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import {
-  Routes,
-  type RESTGetAPIGuildQuery,
-  type RESTGetAPIGuildResult,
-} from "discord-api-types/v10";
+import { wireNull } from "@repo/shared/json";
+import { Routes, type RESTGetAPIGuildQuery } from "discord-api-types/v10";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordObject, discordRest } from "../../client.ts";
-import { empty, responseString } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { empty } from "../../constants.ts";
+import { serverInfoSchema } from "../../guild.ts";
+import { snowflakeCreatedAt } from "../../response.ts";
 
 export const get_server_info = defineTool({
   access: { risk: "read" },
@@ -19,33 +16,29 @@ export const get_server_info = defineTool({
   input: empty,
   execute: async () => {
     const rest = discordRest();
-    const guild = discordObject<RESTGetAPIGuildResult>(
+    return discordResponse(
+      serverInfoSchema,
       await rest.get(Routes.guild(DISCORD_GUILD_ID), {
         query: makeURLSearchParams<RESTGetAPIGuildQuery>({ with_counts: true }),
       }),
       "get guild",
-    );
-    const icon = responseString.safeParse(guild.icon).data;
-    const banner = responseString.safeParse(guild.banner).data;
-    return {
+    ).map((guild) => ({
       id: guild.id,
       name: guild.name,
       memberCount: guild.approximate_member_count,
       presenceCount: guild.approximate_presence_count,
       ownerId: guild.owner_id,
-      description: guild.description ?? null,
-      icon:
-        icon === undefined
-          ? null
-          : `https://cdn.discordapp.com/icons/${DISCORD_GUILD_ID}/${icon}.png`,
-      banner:
-        banner === undefined
-          ? null
-          : `https://cdn.discordapp.com/banners/${DISCORD_GUILD_ID}/${banner}.png`,
+      description: guild.description,
+      icon: guild.icon
+        ? `https://cdn.discordapp.com/icons/${guild.id}/${guild.icon}.png`
+        : wireNull,
+      banner: guild.banner
+        ? `https://cdn.discordapp.com/banners/${guild.id}/${guild.banner}.png`
+        : wireNull,
       boostLevel: guild.premium_tier,
       boostCount: guild.premium_subscription_count,
       verificationLevel: guild.verification_level,
-      createdAt: guild.id,
-    };
+      createdAt: snowflakeCreatedAt(guild.id),
+    }));
   },
 });
