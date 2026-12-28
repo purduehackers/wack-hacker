@@ -1,188 +1,297 @@
 /**
- * Cross-channel spam detection.
- *
- * The signal is one person posting the *same* thing in several channels within
- * a couple of minutes — the shape a compromised account takes when it fires a
- * scam link at every channel it can see. Repetition inside a single channel is
- * exempt on purpose: that is someone being annoying, not an attack.
- *
- * Anything else the author says inside the window ends the run, so a member
- * cross-posting a link while also talking is never flagged. That bias is
- * deliberate — the alert names a member to the organizers and asks them to act,
- * so the detector would rather miss a spree than invent one.
- *
- * One alert per spree, edited as further copies land. A spammer reaching twenty
- * channels must not become twenty pings in the organizer channel.
+ * @fileoverview Four identical posts in distinct channels suggest a compromised account.
+ * Organizers can review ambiguous matches. Automatic removal needs fresh
+ * confirmation of the author and exact text for each copy.
  */
 
-import { DISCORD_IDS } from "@repo/shared/discord";
-import { messageOf, Transient } from "@repo/shared/errors";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
+import { messageOf, NotFound, Transient } from "@repo/shared/errors";
 import { Result } from "@repo/shared/result";
-import type { Client, Message } from "discord.js";
+import { MessageFlags, MessageType, RESTJSONErrorCodes, Routes } from "discord-api-types/v10";
+import { DiscordAPIError, type Attachment, type Client, type Message } from "discord.js";
+import { z } from "zod";
 
 import { defineEvent } from "../framework/events.ts";
 
-/** How long a message keeps counting towards its author's run. */
-const SPAM_WINDOW_MS = 120_000;
+const WINDOW_MS = 120_000;
+const MIN_CHANNELS = 4;
+const ALERT_CHANNEL = DISCORD_IDS.channels.COMMUNITY;
+const NOTICE =
+  "I removed repeated messages from your account in the Purdue Hackers server because they looked like spam. If this was a mistake, please contact an organizer.";
 
-/** A spree is the same content in more distinct channels than this. */
-const SPAM_CHANNEL_LIMIT = 3;
+type Rest = Pick<Client["rest"], "get" | "delete" | "post" | "patch">;
+type Post = Pick<
+  Message,
+  "id" | "channelId" | "guildId" | "type" | "createdTimestamp" | "content"
+> & {
+  readonly author: { id: string; send: (text: string) => Promise<unknown> };
+  readonly client: { rest: Rest };
+  readonly attachments: ReadonlyMap<string, Pick<Attachment, "name" | "size" | "contentType">>;
+  readonly messageSnapshots: { size: number };
+  readonly stickers: { size: number };
+  readonly embeds: { length: number };
+  readonly components: { length: number };
+  readonly flags: { bitfield: number };
+  readonly editedTimestamp?: Message["editedTimestamp"];
+  readonly poll?: Message["poll"];
+  readonly reference?: Message["reference"];
+  readonly webhookId?: Message["webhookId"];
+};
 
-/** Both maps expire by timestamp on read; this only frees the slots. */
-const SWEEP_INTERVAL_MS = 300_000;
-
-/**
- * What the detector reasons about, and nothing from discord.js — the decision
- * is the part worth testing, and it should not need a gateway to exercise.
- */
-export interface SpamMessage {
-  readonly authorId: string;
+interface Copy {
+  readonly id: string;
   readonly channelId: string;
-  readonly content: string;
-  readonly createdAt: Date;
-  readonly url: string;
-  readonly attachments: readonly {
-    readonly name: string;
-    readonly size: number;
-    readonly contentType: string | undefined;
-  }[];
-}
-
-interface Seen {
-  readonly signature: bigint;
-  readonly channelId: string;
-  readonly url: string;
   readonly at: number;
+  readonly signature: bigint;
+  readonly direct: boolean;
+  state: "pending" | "gone" | "removed";
 }
 
-/**
- * Hashed rather than kept whole, so a window of long messages cannot pin its
- * own text in memory. Attachments count towards identity because the spam that
- * matters here is often an image with a one-word caption.
- */
-function signatureOf(message: SpamMessage): bigint {
-  const parts = message.attachments.map(
-    (file) => `${file.contentType ?? ""}${file.name}${file.size}`,
-  );
-  return Bun.hash.wyhash(message.content + parts.join(""));
+interface Spree {
+  recent: Copy[];
+  work: Promise<Result<void, Transient>>;
+  alertId?: string;
+  lastMatch: number;
+  notified: boolean;
 }
 
-function alertBody(copies: readonly string[]): string {
-  const links = copies.map((url) => `- ${url}`).join("\n");
-  return `# Likely spammer\n${links}\n\n-# False alarm? Please ping Kian to let him know.`;
-}
-
-/**
- * Per-author message history, and the verdict on each new message.
- *
- * A factory rather than a module singleton so a test gets its own state, for
- * the same reason the registries build their dependencies explicitly.
- */
-export function createSpamDetector() {
-  const recent = new Map<string, Seen[]>();
-
-  const fresh = (authorId: string): Seen[] => {
-    const cutoff = Date.now() - SPAM_WINDOW_MS;
-    return (recent.get(authorId) ?? []).filter((seen) => seen.at >= cutoff);
-  };
-
+/** Metadata can suggest a repeat for review, but cannot prove that two files match. */
+function snapshot(message: Post): Copy {
+  const files = Array.from(message.attachments.values(), (attachment) => [
+    attachment.name,
+    attachment.size,
+    attachment.contentType,
+  ]);
   return {
-    /** The alert body when this message tips its author over the line. */
-    observe: (message: SpamMessage): string | undefined => {
-      const signature = signatureOf(message);
-      const seen = fresh(message.authorId);
-      seen.push({
-        signature,
-        channelId: message.channelId,
-        url: message.url,
-        at: message.createdAt.getTime(),
-      });
-      recent.set(message.authorId, seen);
+    id: message.id,
+    channelId: message.channelId,
+    at: message.createdTimestamp,
+    signature: Bun.hash.wyhash(JSON.stringify([message.content, files])),
+    direct:
+      message.type === MessageType.Default &&
+      message.content.trim().length > 0 &&
+      !message.editedTimestamp &&
+      !message.reference &&
+      !message.webhookId &&
+      !message.poll &&
+      !(message.flags.bitfield & MessageFlags.HasSnapshot) &&
+      message.messageSnapshots.size === 0 &&
+      files.length === 0 &&
+      message.stickers.size === 0 &&
+      message.embeds.length === 0 &&
+      message.components.length === 0,
+    state: "pending",
+  };
+}
 
-      if (seen.some((prior) => prior.signature !== signature)) return undefined;
-      if (new Set(seen.map((prior) => prior.channelId)).size <= SPAM_CHANNEL_LIMIT)
-        return undefined;
-      return alertBody(seen.map((prior) => prior.url));
+function distinctChannels(copies: readonly Copy[]) {
+  return new Set(copies.map((copy) => copy.channelId));
+}
+
+const empty = z.tuple([]);
+const plainText = z.object({
+  id: z.string(),
+  channel_id: z.string(),
+  author: z.object({ id: z.string() }),
+  content: z.string(),
+  type: z.literal(MessageType.Default),
+  edited_timestamp: z.null(),
+  attachments: empty,
+  embeds: empty,
+  sticker_items: empty.optional(),
+  stickers: empty.optional(),
+  components: empty.optional(),
+  message_snapshots: empty.optional(),
+  flags: z.int().optional(),
+  message_reference: z.never().optional(),
+  webhook_id: z.never().optional(),
+  poll: z.never().optional(),
+});
+
+/** A concurrent deletion is final but cannot justify a DM claiming we removed it. */
+function discordFailure(cause: unknown, copy: Copy) {
+  if (cause instanceof DiscordAPIError && cause.code === RESTJSONErrorCodes.UnknownMessage) {
+    copy.state = "gone";
+    return new NotFound({ kind: "message", id: copy.id });
+  }
+  return new Transient({ operation: `moderate message ${copy.id}`, detail: messageOf(cause) });
+}
+
+async function verify(message: Post, copy: Copy) {
+  const current = await Result.tryPromise({
+    try: () => message.client.rest.get(Routes.channelMessage(copy.channelId, copy.id)),
+    catch: (cause) => discordFailure(cause, copy),
+  });
+  if (Result.isError(current)) return current;
+  const fresh = plainText.safeParse(current.value).data;
+  return Result.ok(
+    fresh !== undefined &&
+      fresh.id === copy.id &&
+      fresh.channel_id === copy.channelId &&
+      fresh.author.id === message.author.id &&
+      fresh.content === message.content &&
+      !((fresh.flags ?? 0) & MessageFlags.HasSnapshot),
+  );
+}
+
+async function removeCopy(rest: Rest, copy: Copy) {
+  const deleted = await Result.tryPromise({
+    try: () => rest.delete(Routes.channelMessage(copy.channelId, copy.id)),
+    catch: (cause) => discordFailure(cause, copy),
+  });
+  if (Result.isOk(deleted)) copy.state = "removed";
+  return deleted;
+}
+
+/** Count prior removals so the fifth copy cannot outlive the first four. */
+async function removeCopies(message: Post, spree: Spree, copies: readonly Copy[]) {
+  if (copies.some((copy) => !copy.direct)) return [];
+  const pending = copies.filter((copy) => copy.state === "pending");
+  const [checked, errors] = Result.partition(
+    await Promise.all(pending.map((copy) => verify(message, copy))),
+  );
+  const failures = errors.filter((error) => Transient.is(error));
+  const mixed = spree.recent.some(
+    (copy) => copy.signature !== copies[0]?.signature || !copy.direct,
+  );
+  const stale = copies.some((copy) => copy.at < Date.now() - WINDOW_MS);
+  if (mixed || stale || failures.length || checked.includes(false)) return failures;
+  const confirmed = copies.filter((copy) => copy.state !== "gone");
+  if (distinctChannels(confirmed).size < MIN_CHANNELS) return failures;
+
+  const [, rejected] = Result.partition(
+    await Promise.all(
+      pending
+        .filter((copy) => copy.state === "pending")
+        .map((copy) => removeCopy(message.client.rest, copy)),
+    ),
+  );
+  return rejected.filter((error) => Transient.is(error));
+}
+
+function alertBody(author: string, copies: readonly Copy[], errors: number): string {
+  const channels = [...distinctChannels(copies)];
+  const removed = copies.filter((copy) => copy.state === "removed").length;
+  const summary =
+    removed > 0
+      ? `Removed ${removed} of ${copies.length} messages.`
+      : "No automatic removals. Please review any remaining messages.";
+  // Link surviving copies so organizers can review ambiguous posts. Keep room for the summary.
+  const surviving = new Map(
+    copies.filter((copy) => copy.state === "pending").map((copy) => [copy.channelId, copy.id]),
+  );
+  const lines = channels.slice(0, 15).map((id) => {
+    const post = surviving.get(id);
+    return post ? `- https://discord.com/channels/${DISCORD_GUILD_ID}/${id}/${post}` : `- <#${id}>`;
+  });
+  if (channels.length > lines.length)
+    lines.push(`…and ${channels.length - lines.length} more channels.`);
+  if (errors) lines.push(`${errors} moderation requests failed.`);
+  return [`# Repeated posts from <@${author}>`, summary, ...lines].join("\n");
+}
+
+async function alertOrganizers(rest: Rest, spree: Spree, content: string) {
+  const body = { content, allowed_mentions: { parse: [] } };
+  const sent = await Result.tryPromise({
+    try: () =>
+      spree.alertId
+        ? rest.patch(Routes.channelMessage(ALERT_CHANNEL, spree.alertId), { body })
+        : rest.post(Routes.channelMessages(ALERT_CHANNEL), { body }),
+    catch: (cause) => new Transient({ operation: "report spam", detail: messageOf(cause) }),
+  });
+  if (Result.isError(sent)) return sent;
+  const alert = z.object({ id: z.string() }).safeParse(sent.value);
+  if (!alert.success)
+    return Result.err(
+      new Transient({ operation: "report spam", detail: "Discord omitted the alert ID" }),
+    );
+  spree.alertId = alert.data.id;
+  return Result.ok(undefined);
+}
+
+async function moderate(message: Post, spree: Spree, copies: readonly Copy[]) {
+  const failures = await removeCopies(message, spree, copies);
+  const report = await alertOrganizers(
+    message.client.rest,
+    spree,
+    alertBody(message.author.id, copies, failures.length),
+  );
+  if (Result.isError(report)) failures.push(report.error);
+  if (!spree.notified && copies.some((copy) => copy.state === "removed")) {
+    spree.notified = true;
+    const notice = await Result.tryPromise({
+      try: () => message.author.send(NOTICE),
+      catch: (cause) =>
+        new Transient({ operation: "notify spam author", detail: messageOf(cause) }),
+    });
+    if (Result.isError(notice)) failures.push(notice.error);
+  }
+  if (failures.length === 0) return Result.ok(undefined);
+  return Result.err(
+    new Transient({
+      operation: "moderate repeated posts",
+      detail: failures.map(messageOf).join(", "),
+    }),
+  );
+}
+
+/** Keep each author's ordered moderation queue local to its gateway. */
+export function createSpamDetector() {
+  const sprees = new Map<string, Spree>();
+  return {
+    observe: async (message: Post): Promise<Result<void, Transient>> => {
+      const now = Date.now();
+      const cutoff = now - WINDOW_MS;
+      if (
+        message.guildId !== DISCORD_GUILD_ID ||
+        message.createdTimestamp < cutoff ||
+        message.createdTimestamp > now
+      )
+        return Result.ok(undefined);
+      const id = message.author.id;
+      const previous = sprees.get(id);
+      const recent = previous?.recent.filter((copy) => copy.at >= cutoff) ?? [];
+      if (recent.some((copy) => copy.id === message.id)) return Result.ok(undefined);
+      const spree: Spree =
+        previous && recent.length && previous.lastMatch >= cutoff
+          ? previous
+          : {
+              recent: [],
+              work: previous?.work ?? Promise.resolve(Result.ok(undefined)),
+              lastMatch: now,
+              notified: false,
+            };
+      const copy = snapshot(message);
+      const copies = [...recent, copy];
+      spree.recent = copies;
+      sprees.set(id, spree);
+      if (
+        distinctChannels(copies).size < MIN_CHANNELS ||
+        recent.some((entry) => entry.signature !== copy.signature)
+      )
+        return Result.ok(undefined);
+      // Queue before any await so concurrent copies share the alert and removal history.
+      spree.lastMatch = now;
+      spree.work = spree.work.then(() => moderate(message, spree, copies));
+      return spree.work;
     },
-
-    /** Forgets authors whose runs have fully aged out. */
-    sweep: (): void => {
-      for (const authorId of recent.keys()) {
-        if (fresh(authorId).length === 0) recent.delete(authorId);
+    sweep: () => {
+      const cutoff = Date.now() - WINDOW_MS;
+      for (const [id, spree] of sprees) {
+        if (spree.recent.every((copy) => copy.at < cutoff)) sprees.delete(id);
       }
     },
   };
 }
 
-async function postAlert(client: Client, body: string): Promise<Message> {
-  const channel = await client.channels.fetch(DISCORD_IDS.channels.COMMUNITY);
-  if (!channel?.isTextBased() || channel.isDMBased()) {
-    throw new Error("spam alert channel is not a guild text channel");
-  }
-  return channel.send(body);
-}
-
+/** The event router filters bots and deduplicates Discord gateway replays. */
 export function antiSpam() {
   const detector = createSpamDetector();
-
-  /**
-   * The open alert per author. The promise rather than the message is stored,
-   * and stored before it settles, so two copies landing at once cannot both
-   * post — the second one edits what the first is still sending.
-   */
-  const alerts = new Map<
-    string,
-    { readonly at: number; readonly message: Promise<Message | undefined> }
-  >();
-
-  setInterval(() => {
-    detector.sweep();
-    const cutoff = Date.now() - SPAM_WINDOW_MS;
-    for (const [authorId, open] of alerts) if (open.at < cutoff) alerts.delete(authorId);
-  }, SWEEP_INTERVAL_MS).unref();
-
+  setInterval(detector.sweep, WINDOW_MS).unref();
   return defineEvent({
     name: "anti-spam",
     kind: "message",
-    // A RESUME replay must not count one message towards a run twice.
     dedupKey: (message) => message.id,
-    handle: async (message) => {
-      const body = detector.observe({
-        authorId: message.author.id,
-        channelId: message.channelId,
-        content: message.content,
-        createdAt: message.createdAt,
-        url: message.url,
-        attachments: message.attachments.map((file) => ({
-          name: file.name,
-          size: file.size,
-          contentType: file.contentType ?? undefined,
-        })),
-      });
-      if (body === undefined) return Result.ok(undefined);
-
-      return Result.tryPromise({
-        try: async () => {
-          const open = alerts.get(message.author.id);
-          // A run that aged out earns its own alert; editing the previous one
-          // would graft a fresh spree onto a stale list of links.
-          const posting =
-            open && Date.now() - open.at < SPAM_WINDOW_MS
-              ? open.message.then((alert) => alert?.edit(body) ?? postAlert(message.client, body))
-              : postAlert(message.client, body);
-          alerts.set(message.author.id, {
-            at: Date.now(),
-            message: posting.catch(() => undefined),
-          });
-          await posting;
-          return undefined;
-        },
-        catch: (cause) =>
-          new Transient({
-            operation: "post spam alert",
-            detail: messageOf(cause),
-          }),
-      });
-    },
+    handle: detector.observe,
   });
 }
