@@ -70,7 +70,7 @@ WORKDIR /app
 # published fix (3.5.7-r0). Upgrading just these two keeps the digest pin
 # meaningful while clearing the gate; a base bump replaces this when upstream
 # rebuilds.
-RUN apk --no-cache upgrade libcrypto3 libssl3
+RUN apk --no-cache upgrade libcrypto3 libssl3 && apk --no-cache add ffmpeg
 
 ENV NODE_ENV=production \
     OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT=65536
