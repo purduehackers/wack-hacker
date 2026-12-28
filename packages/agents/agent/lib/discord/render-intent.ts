@@ -13,15 +13,17 @@ export interface FooterInput {
   readonly durationMs?: number;
   readonly tokens?: number;
   readonly toolCalls?: number;
+  readonly alexandria?: boolean;
 }
 
 export function renderFooter(input: FooterInput): string {
   const parts: string[] = [];
   if (input.referenceId !== undefined) parts.push(`\`${input.referenceId}\``);
+  if (input.alexandria) parts.push("Alexandria");
   if (input.durationMs !== undefined) parts.push(`${(input.durationMs / 1_000).toFixed(1)}s`);
   if (input.tokens !== undefined) parts.push(`${input.tokens.toLocaleString("en-US")} tokens`);
   if (input.toolCalls !== undefined && input.toolCalls > 0) {
-    parts.push(`${input.toolCalls} tool call${input.toolCalls === 1 ? "" : "s"}`);
+    parts.push(`${input.toolCalls} root action${input.toolCalls === 1 ? "" : "s"}`);
   }
   return parts.join(" · ");
 }

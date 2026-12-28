@@ -29,10 +29,10 @@ export const CORE_TOOL_DESCRIPTORS = {
     risk: RiskLevel.Write,
     confirmation: Confirmation.None,
   },
-  documentation: {
+  alexandria: {
     kind: CapabilityKind.Tool,
-    name: "documentation",
-    minRole: UserRole.Public,
+    name: "alexandria",
+    minRole: UserRole.Organizer,
     risk: RiskLevel.Read,
     confirmation: Confirmation.None,
   },

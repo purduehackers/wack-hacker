@@ -17,22 +17,22 @@ bot supervision adds container-management credentials to the agent deployment.
 The [conversation engine](conversation-engine.md) catalogs its 20 private key
 families. Adjacent owners use these additional families:
 
-| Key                                      | Owner                  | Retention/meaning                                                    |
-| ---------------------------------------- | ---------------------- | -------------------------------------------------------------------- |
-| `dedup:<handler>:<eventKey>`             | bot gateway router     | Five-minute handler-scoped event claim                               |
-| `bot:interaction:<interactionId>`        | slash dispatcher       | 24-hour command interaction claim                                    |
-| `bot:schedule:<name>:<IndianaMinute>`    | bot local scheduler    | 14-day nominal occurrence claim                                      |
-| `image-drop:<threadId>`                  | image drops/hack night | 30-day drop record: batch, source, linked CMS event                  |
-| `cms:events:v1`                          | event directory        | Ten-minute CMS event list backing the `event` option's autocomplete  |
-| `image-drop:attach-notice:<threadId>`    | image drop uploads     | 30-day claim; one "cannot write the event" notice per thread         |
-| `hack-night-thread:<threadId>`           | image drops (legacy)   | Pre-drop seven-day slug string; read as an unlinked hack night drop  |
-| `turn-message:<messageId>`               | bot renderer           | Seven-day terminal agent-reply index for reset/feedback              |
-| `agent:turn-tokens:<sessionId>:<turnId>` | Eve telemetry          | 24-hour token total; adjacent event-ID set deduplicates usage events |
-| `policy:approval:<sessionId>:<callId>`   | policy runtime         | 15-minute second-party authority record                              |
-| `budget:tokens:<UTC date>:<userId>`      | usage/policy runtime   | 48-hour counter retention; public daily threshold 250,000            |
-| `wack:bot-sandbox:active:v1`             | bot-supervisor sched.  | Validated/canonical current bot generation record                    |
-| `wack:bot-sandbox:supervisor:v1`         | bot-supervisor sched.  | Owner/generation mutex, ten-minute renewable TTL                     |
-| `wack:bot-sandbox:fence:v1`              | bot-supervisor sched.  | Monotonic generation counter                                         |
+| Key                                      | Owner                  | Retention/meaning                                                         |
+| ---------------------------------------- | ---------------------- | ------------------------------------------------------------------------- |
+| `dedup:<handler>:<eventKey>`             | bot gateway router     | Five-minute handler-scoped event claim                                    |
+| `bot:interaction:<interactionId>`        | slash dispatcher       | 24-hour command interaction claim                                         |
+| `bot:schedule:<name>:<IndianaMinute>`    | bot local scheduler    | 14-day nominal occurrence claim                                           |
+| `image-drop:<threadId>`                  | image drops/hack night | 30-day drop record: batch, source, linked CMS event                       |
+| `cms:events:v1`                          | event directory        | Ten-minute CMS event list backing the `event` option's autocomplete       |
+| `image-drop:attach-notice:<threadId>`    | image drop uploads     | 30-day claim; one "cannot write the event" notice per thread              |
+| `hack-night-thread:<threadId>`           | image drops (legacy)   | Pre-drop seven-day slug string; read as an unlinked hack night drop       |
+| `turn-message:<messageId>`               | bot renderer           | Seven-day terminal agent-reply index for reset/feedback                   |
+| `agent:turn-tokens:<sessionId>:<turnId>` | Eve telemetry          | 24-hour total of root generations and delegated calls, deduplicated by ID |
+| `policy:approval:<sessionId>:<callId>`   | policy runtime         | 15-minute second-party authority record                                   |
+| `budget:tokens:<UTC date>:<userId>`      | usage/policy runtime   | 48-hour counter retention; public daily threshold 250,000                 |
+| `wack:bot-sandbox:active:v1`             | bot-supervisor sched.  | Validated/canonical current bot generation record                         |
+| `wack:bot-sandbox:supervisor:v1`         | bot-supervisor sched.  | Owner/generation mutex, ten-minute renewable TTL                          |
+| `wack:bot-sandbox:fence:v1`              | bot-supervisor sched.  | Monotonic generation counter                                              |
 
 No runtime uses `KEYS *` for recovery. Durable sets and narrow known keys are
 read through their owner APIs.

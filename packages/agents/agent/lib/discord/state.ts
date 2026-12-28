@@ -27,6 +27,7 @@ export interface DiscordChannelState {
   activity: string;
   turnStartedAt?: number;
   toolCalls: number;
+  alexandria?: "requested" | "read";
   /**
    * The last assistant block appended, so a replayed `message.completed` is
    * recognised by what it says rather than by where it claimed to be.
@@ -164,6 +165,8 @@ export function beginDiscordTurn(
   state.text = "";
   state.lastCompletedMessage = "";
   state.toolCalls = 0;
+  if (attributes.alexandriaRequested === "1") state.alexandria = "requested";
+  else delete state.alexandria;
   state.activity = "thinking…";
   state.pendingInputRequestIds = [];
   state.answeredInputRequestIds = [];
@@ -191,17 +194,26 @@ export function appendStreamingMessage(
   state: DiscordChannelState,
   input: { readonly messageSoFar: string },
 ): void {
+  // Wait for the finish reason before showing any archive answer.
+  if (state.alexandria) return;
   // Naturally idempotent: `messageSoFar` is cumulative, so a replayed delta
   // replaces the in-progress text with the same value rather than doubling it.
   state.streamingText = input.messageSoFar;
   state.text = appendBlock(state.completedText, state.streamingText);
 }
 
-/** Preserves preliminary assistant text across tool-call model steps, replay-safely. */
+/** For archive turns, only the answer after the last tool call belongs in Discord. */
 export function completeStreamingMessage(
   state: DiscordChannelState,
-  input: { readonly message: string | null },
+  input: { readonly message: string | null; readonly finishReason?: string },
 ): void {
+  if (state.alexandria === "requested") return;
+  if (state.alexandria === "read") {
+    if (input.finishReason === "tool-calls") return;
+    state.text = input.message ?? "";
+    state.completedText = state.text;
+    return;
+  }
   // Framework boundary: Eve uses null when a step emitted no assistant message.
   if (input.message !== null && input.message !== state.lastCompletedMessage) {
     state.completedText = appendBlock(state.completedText, input.message);

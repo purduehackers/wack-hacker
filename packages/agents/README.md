@@ -15,7 +15,7 @@ agent/
   env.ts              validated environment
   instrumentation.ts  OpenTelemetry + Sentry wiring
   channels/           discord.ts — the single ingress/egress with the bot
-  tools/              root tools: scheduling, audit, docs, web search, organizers
+  tools/              root tools: scheduling, audit, web search, organizers
   schedules/          dispatch.ts (durable occurrences), bot-supervisor.ts
   hooks/              cross-cutting session hooks
   subagents/<domain>/ one directory per provider domain
@@ -27,7 +27,7 @@ scripts/              check-capabilities, check-serialization-boundaries, sandbo
 
 ## Subagents
 
-Fourteen native provider domains plus the auxiliary `code` capability — **726 tools across 118 skills**.
+Fourteen native provider domains with **726 tools across 118 skills**.
 
 | Domain  | Tools | Skills |     | Domain          | Tools | Skills |
 | ------- | ----: | -----: | --- | --------------- | ----: | -----: |
@@ -38,6 +38,8 @@ Fourteen native provider domains plus the auxiliary `code` capability — **726 
 | linear  |    64 |     16 |     | finance         |    16 |      6 |
 | cms     |    54 |      6 |     | shopping        |     6 |      1 |
 | buffer  |    50 |     10 |     | commit-overflow |     6 |      2 |
+
+[Alexandria](agent/lib/alexandria/alexandria.md) is a read-only root tool with nine on-demand skills. It requires the requesting member’s Organizers role in a live Purdue Hackers chat. Replies are visible to everyone who can read the destination. Set `ALEXANDRIA_WACK_TOKEN` on both services and configure the Alexandria reader.
 
 Buffer includes all 49 public API operations and one local history query. The root `render_chart` tool produces PNG/SVG/CSV from any authorized dataset or supplied table; `publish_artifact` provides stable public media URLs when requested. See [setup and rollout](../../docs/operations/buffer-and-charts.md).
 

@@ -12,8 +12,8 @@ import { RiskLevel } from "../lib/policy/types.ts";
 import type { JsonValue } from "../lib/serialization.ts";
 
 const risks = {
+  alexandria: CORE_TOOL_DESCRIPTORS.alexandria.risk,
   commit_overflow_pfp: CORE_TOOL_DESCRIPTORS.commit_overflow_pfp.risk,
-  documentation: CORE_TOOL_DESCRIPTORS.documentation.risk,
   web_search: CORE_TOOL_DESCRIPTORS.web_search.risk,
   resolve_organizer: CORE_TOOL_DESCRIPTORS.resolve_organizer.risk,
   create_phack_link: CORE_TOOL_DESCRIPTORS.create_phack_link.risk,
@@ -102,6 +102,7 @@ function describeInput(input: JsonValue | ToolResultAudit): string | undefined {
 
 /** A destination URL can carry access tokens in its query, so only audit the slug. */
 function protectInput(tool: AuditedTool, input: JsonValue | ToolResultAudit) {
+  if (tool === "alexandria") return "[redacted]";
   if (tool !== "create_phack_link" || toolResultAuditSchema.safeParse(input).success) return input;
   const parsed = z.looseObject({ slug: z.string().optional() }).safeParse(input);
   return parsed.success

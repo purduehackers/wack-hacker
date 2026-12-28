@@ -215,7 +215,7 @@ gateway REST token is still usable; Sentry flushes last.
   subagent's ceiling — a delegated child has no default of its own and receives
   a share of the parent's remaining quota, so capping the root caps them all.
 
-Eve discovers the custom Discord channel, root tools, 13 subagents, native
+Eve discovers the custom Discord channel, root tools, 14 subagents, native
 skills/tools, hooks, and the schedule from filesystem conventions. The channel
 uses Discord `continuationKey` as Eve's continuation token. On each delivery Eve
 refreshes `session.auth.current`, while the session and channel state remain
