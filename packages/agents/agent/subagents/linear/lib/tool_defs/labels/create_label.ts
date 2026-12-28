@@ -15,10 +15,9 @@ export const create_label = defineTool({
     team_id: z.string().exactOptional().describe("Team UUID to scope the label to"),
   }),
   execute: async ({ team_id, ...rest }) => {
-    const payload = await linear.createIssueLabel({
-      ...rest,
-      ...(team_id === undefined ? {} : { teamId: team_id }),
-    });
+    const input: Parameters<typeof linear.createIssueLabel>[0] = rest;
+    if (team_id !== undefined) input.teamId = team_id;
+    const payload = await linear.createIssueLabel(input);
     const label = await payload.issueLabel;
     if (!label) return JSON.stringify({ error: "Failed to create label" });
     return JSON.stringify({ id: label.id, name: label.name, color: label.color });

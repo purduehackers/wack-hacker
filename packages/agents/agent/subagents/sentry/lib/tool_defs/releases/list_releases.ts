@@ -1,8 +1,9 @@
-import { listAnOrganization_sReleases, unwrapResult } from "@sentry/api";
+import type { ListOrganizationReleasesData } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg, sentryProjectId } from "../../client.ts";
 
 export const list_releases = defineTool({
   description:
@@ -14,16 +15,23 @@ export const list_releases = defineTool({
     cursor: z.string().optional().describe("Pagination cursor"),
   }),
   execute: async ({ project_slug, query, cursor }) => {
-    const releaseQuery = project_slug ? `${query ?? ""} project:${project_slug}`.trim() : query;
-    const result = await listAnOrganization_sReleases({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      query: {
-        ...(releaseQuery === undefined ? {} : { query: releaseQuery }),
-        ...(cursor === undefined ? {} : { cursor }),
-      },
-    });
-    const { data } = unwrapResult(result, "listReleases");
+    const params: NonNullable<ListOrganizationReleasesData["query"]> = {};
+    if (query !== undefined) params.query = query;
+    if (cursor !== undefined) params.cursor = cursor;
+    if (project_slug !== undefined) {
+      const project = await sentryProjectId(project_slug);
+      if (Result.isError(project)) return Result.err(project.error);
+      params.project = [project.value];
+    }
+    const result = await sentryCall(
+      "listReleases",
+      sentry.listOrganizationReleases({
+        path: { organization_id_or_slug: sentryOrg() },
+        query: params,
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const data = result.value;
     return JSON.stringify(
       data.map((r) => ({
         version: r.version,

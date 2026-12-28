@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { documentId, payload, wrapPayloadError } from "../../client.ts";
-import { projectEvent } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { documentId } from "../../documents.ts";
+import { projectEvent } from "../../projections.ts";
 
 export const send_blast = defineTool({
   description:
@@ -10,15 +11,11 @@ export const send_blast = defineTool({
   access: { risk: "destructive" },
   input: z.strictObject({ id: documentId }),
   execute: async ({ id }) => {
-    try {
-      const doc = await payload.update({
-        collection: "events",
-        id,
-        data: { send: true },
-      });
-      return JSON.stringify({ triggered: true, ...projectEvent(doc) });
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const result = await payload.update({
+      collection: "events",
+      id,
+      data: { send: true },
+    });
+    return result.map((doc) => JSON.stringify({ triggered: true, ...projectEvent(doc) }));
   },
 });

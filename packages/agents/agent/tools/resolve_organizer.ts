@@ -1,4 +1,6 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
@@ -36,19 +38,23 @@ export const resolveOrganizerInputSchema = z.strictObject({
     .describe("If set, returns just that platform's ID; otherwise returns all known IDs."),
 });
 
-async function findOrganizer(query: string) {
-  const trimmed = query.trim();
-  if (!trimmed) return undefined;
+/** Resolve a Discord ID first, then look up handles and aliases without regard to case. */
+export async function resolveOrganizer(input: z.output<typeof resolveOrganizerInputSchema>) {
+  const trimmed = input.name.trim();
+  if (!trimmed) return Result.ok({ found: false } as const);
   if (env.GLOBAL_CONFIG === undefined) {
-    throw new UpstreamError({
-      service: "Global Config",
-      status: 503,
-      detail: "organizer roster is not configured",
-    });
+    return Result.err(
+      new UpstreamError({
+        service: "Global Config",
+        status: 503,
+        detail: "organizer roster is not configured",
+      }),
+    );
   }
 
   const items = await readGlobalConfigItems(env.GLOBAL_CONFIG);
-  const organizerEntries = Object.entries(items).flatMap(([key, value]) => {
+  if (Result.isError(items)) return Result.err(items.error);
+  const organizerEntries = Object.entries(items.value).flatMap(([key, value]) => {
     if (!key.startsWith(ORGANIZER_KEY_PREFIX)) return [];
     const parsed = organizerSchema.safeParse(value);
     return parsed.success
@@ -56,66 +62,41 @@ async function findOrganizer(query: string) {
       : [];
   });
 
-  const byDiscordId = organizerEntries.find((entry) => entry.discord === trimmed);
-  if (byDiscordId !== undefined) return byDiscordId;
-
   const lower = trimmed.toLowerCase();
-  return organizerEntries.find(
-    (entry) =>
-      entry.slug.toLowerCase() === lower ||
-      entry.name.toLowerCase() === lower ||
-      Boolean(entry.aliases?.some((alias) => alias.toLowerCase() === lower)),
-  );
-}
-
-export async function resolveOrganizer(input: z.output<typeof resolveOrganizerInputSchema>) {
-  const organizer = await findOrganizer(input.name);
-  if (organizer === undefined) return { found: false } as const;
+  const organizer =
+    organizerEntries.find((entry) => entry.discord === trimmed) ??
+    organizerEntries.find(
+      (entry) =>
+        entry.slug.toLowerCase() === lower ||
+        entry.name.toLowerCase() === lower ||
+        Boolean(entry.aliases?.some((alias) => alias.toLowerCase() === lower)),
+    );
+  if (organizer === undefined) return Result.ok({ found: false } as const);
 
   if (input.platform !== undefined) {
-    return {
+    return Result.ok({
       found: true,
       name: organizer.name,
       platform: input.platform,
-      // oxlint-disable-next-line unicorn/no-null -- legacy API uses null for a known organizer without this platform ID
-      id: organizer[input.platform] ?? null,
-    } as const;
+      id: organizer[input.platform] ?? wireNull,
+    } as const);
   }
 
-  return {
-    found: true,
-    name: organizer.name,
-    slug: organizer.slug,
-    ...(organizer.aliases === undefined ? {} : { aliases: organizer.aliases }),
-    discord: organizer.discord,
-    ...(organizer.linear === undefined ? {} : { linear: organizer.linear }),
-    ...(organizer.notion === undefined ? {} : { notion: organizer.notion }),
-    ...(organizer.sentry === undefined ? {} : { sentry: organizer.sentry }),
-    ...(organizer.github === undefined ? {} : { github: organizer.github }),
-    ...(organizer.figma === undefined ? {} : { figma: organizer.figma }),
-  } as const;
+  return Result.ok({ found: true, ...organizer } as const);
 }
 
-export default defineDynamic({
-  events: {
-    "turn.started": (_event, ctx) => {
-      if (!isCoreToolVisible("resolve_organizer", ctx.session.auth.current)) return undefined;
-      return defineTool({
-        description:
-          "Resolve a Purdue Hackers organizer by name or alias to their authoritative platform user IDs (Discord, Linear, Notion, Sentry, GitHub, Figma). Call this before any platform-specific user search whenever the user refers to someone by name. Returns found:false if no organizer matches.",
-        inputSchema: resolveOrganizerInputSchema,
-        execute: async (input, toolCtx) => {
-          return guardToolExecution(async () => {
-            const authorization = await authorizeCoreTool("resolve_organizer", toolCtx);
-            if (!authorization.allowed) return authorization.output;
-            try {
-              return await resolveOrganizer(input);
-            } catch (cause) {
-              return coreToolFailure("Global Config", cause);
-            }
-          });
-        },
-      });
-    },
-  },
+export default defineDynamic((ctx) => {
+  if (!isCoreToolVisible("resolve_organizer", ctx.session.auth.current)) return wireNull;
+  return defineTool({
+    description:
+      "Resolve a Purdue Hackers organizer by name or alias to their authoritative platform user IDs (Discord, Linear, Notion, Sentry, GitHub, Figma). Call this before any platform-specific user search whenever the user refers to someone by name. Returns found:false if no organizer matches.",
+    inputSchema: resolveOrganizerInputSchema,
+    execute: async (input, toolCtx) =>
+      guardToolExecution(async () => {
+        const authorization = await authorizeCoreTool("resolve_organizer", toolCtx);
+        if (!authorization.allowed) return authorization.output;
+        const result = await resolveOrganizer(input);
+        return result.isErr() ? coreToolFailure("Global Config", result.error) : result.value;
+      }),
+  });
 });

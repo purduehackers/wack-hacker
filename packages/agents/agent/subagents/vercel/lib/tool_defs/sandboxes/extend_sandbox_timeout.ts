@@ -13,10 +13,10 @@ export const extend_sandbox_timeout = defineTool({
     duration: z.int().positive().describe("Additional runtime in seconds"),
   }),
   execute: async ({ sandbox_id, duration }) => {
-    const result = await vercel().sandboxes.extendSandboxTimeout({
+    const result = await vercel().sandboxes.extendSessionTimeout({
       ...TEAM,
-      sandboxId: sandbox_id,
-      requestBody: { duration },
+      sessionId: sandbox_id,
+      requestBody: { duration: duration * 1000 },
     });
     return JSON.stringify(result);
   },

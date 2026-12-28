@@ -1,3 +1,8 @@
+import type { KnownError } from "@repo/shared/errors";
+import { RecoveryRequired, Transient } from "@repo/shared/errors";
+import { jsonCodec } from "@repo/shared/json";
+import { Result } from "better-result";
+
 import { bufferResultSchema } from "./results.ts";
 import type { BufferResult } from "./results.ts";
 
@@ -12,22 +17,54 @@ export interface MutationJournal {
   readonly finish: (result: BufferResult) => Promise<void>;
 }
 
-/** Persist intent before network I/O. A crash or lost response never silently repeats a write. */
+const receipt = jsonCodec(bufferResultSchema);
+
+function uncertainWrite(detail: string) {
+  return new RecoveryRequired({
+    operation: "Buffer write",
+    detail,
+    remediation:
+      "Re-fetch affected resources before taking another action. Do not replay this call.",
+  });
+}
+
+/** Persist intent before network I/O so a crash or lost response never repeats a write. */
 export async function executeOnce(
   inputHash: string,
   journal: MutationJournal,
-  run: () => Promise<BufferResult>,
-) {
-  if (!(await journal.start())) {
-    const previous = await journal.previous();
-    if (previous?.inputHash !== inputHash) throw new Error("Buffer replay input changed");
-    if (previous.status === "completed" && previous.result !== null)
-      return bufferResultSchema.parse(JSON.parse(previous.result));
-    throw new Error(
-      "Previous Buffer write has an uncertain outcome. Re-fetch affected resources before taking another action; this call will not be replayed.",
-    );
+  run: () => Promise<Result<BufferResult, KnownError>>,
+): Promise<Result<BufferResult, KnownError>> {
+  const start = await Result.tryPromise({
+    try: journal.start,
+    catch: () => new Transient({ operation: "Buffer journal", detail: "Could not record intent" }),
+  });
+  if (Result.isError(start)) return Result.err(start.error);
+  if (!start.value) {
+    const prior = await Result.tryPromise({
+      try: journal.previous,
+      catch: () => uncertainWrite("Could not load the previous receipt"),
+    });
+    if (Result.isError(prior)) return Result.err(prior.error);
+    const previous = prior.value;
+    if (previous && previous.inputHash !== inputHash)
+      return Result.err(uncertainWrite("Buffer replay input changed"));
+    if (previous?.status !== "completed")
+      return Result.err(uncertainWrite("Previous Buffer write has an uncertain outcome"));
+    const saved = receipt.safeParse(previous.result);
+    if (!saved.success) return Result.err(uncertainWrite("Invalid Buffer receipt"));
+    return Result.ok(saved.data);
   }
   const result = await run();
-  await journal.finish(result);
+  if (Result.isError(result)) {
+    // A timeout after Buffer accepts a mutation makes an automatic retry unsafe.
+    if (Transient.is(result.error))
+      return Result.err(uncertainWrite(`Uncertain outcome. ${result.error.detail}`));
+    return result;
+  }
+  const saved = await Result.tryPromise({
+    try: () => journal.finish(result.value),
+    catch: () => uncertainWrite("Could not save the Buffer receipt"),
+  });
+  if (Result.isError(saved)) return Result.err(saved.error);
   return result;
 }

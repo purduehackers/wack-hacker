@@ -1,9 +1,10 @@
-import { deprecatedCreateAnIssueAlertRuleForAProject, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { toolJsonObject } from "../../../../../lib/schema.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { issueAlertActionMatch, issueAlertPath, issueAlertResponse } from "../../alerts.ts";
+import { sentryRequest, sentryResponse } from "../../client.ts";
 
 export const create_alert_rule = defineTool({
   description:
@@ -16,8 +17,7 @@ export const create_alert_rule = defineTool({
       .array(toolJsonObject)
       .describe("Array of condition objects (e.g. new issue, event frequency)"),
     actions: z.array(toolJsonObject).describe("Array of action objects (e.g. send notification)"),
-    action_match: z
-      .enum(["all", "any", "none"])
+    action_match: issueAlertActionMatch
       .optional()
       .describe("How conditions are combined (default: 'all')"),
     frequency: z.int().min(1).optional().describe("Minimum minutes between alerts (default: 30)"),
@@ -32,22 +32,19 @@ export const create_alert_rule = defineTool({
     frequency,
     environment,
   }) => {
-    const result = await deprecatedCreateAnIssueAlertRuleForAProject({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        project_id_or_slug: project_slug,
-      },
-      body: {
-        name,
-        conditions,
-        actions,
-        actionMatch: action_match ?? "all",
-        frequency: frequency ?? 30,
-        ...(environment === undefined ? {} : { environment }),
-      },
+    const body = {
+      name,
+      conditions,
+      actions,
+      actionMatch: action_match ?? "all",
+      frequency: frequency ?? 30,
+    };
+    const result = await sentryRequest(issueAlertPath(project_slug), {
+      method: "POST",
+      body: environment === undefined ? body : { ...body, environment },
     });
-    const { data } = unwrapResult(result, "createAlertRule");
-    return JSON.stringify(data);
+    if (Result.isError(result)) return result;
+    const rule = sentryResponse(issueAlertResponse, result.value);
+    return Result.isError(rule) ? rule : JSON.stringify(rule.value);
   },
 });

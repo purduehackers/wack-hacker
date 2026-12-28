@@ -1,8 +1,9 @@
-import { queryExploreEventsInTableFormat, unwrapResult } from "@sentry/api";
+import type { ListOrganizationEventsData } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg, sentryProjectId } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg, sentryProjectId } from "../../client.ts";
 import { perPageField } from "../../constants.ts";
 
 export const list_spans = defineTool({
@@ -26,22 +27,26 @@ export const list_spans = defineTool({
     stat_period: z.string().optional().describe("Time range (e.g. '24h', '7d')"),
   }),
   execute: async ({ project_slug, fields, query, sort, per_page, stat_period }) => {
-    const projectId = await sentryProjectId(project_slug);
+    const project = await sentryProjectId(project_slug);
+    if (Result.isError(project)) return Result.err(project.error);
+    const projectId = project.value;
     const defaultFields = ["span.op", "span.description", "avg(span.duration)", "count()"];
-    const result = await queryExploreEventsInTableFormat({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      query: {
-        dataset: "spans",
-        field: fields ?? defaultFields,
-        ...(project_slug === undefined ? {} : { project: [projectId] }),
-        statsPeriod: stat_period ?? "24h",
-        ...(query === undefined ? {} : { query }),
-        ...(sort === undefined ? {} : { sort }),
-        ...(per_page === undefined ? {} : { per_page }),
-      },
-    });
-    const { data } = unwrapResult(result, "listSpans");
-    return JSON.stringify(data);
+    const params: NonNullable<ListOrganizationEventsData["query"]> = {
+      dataset: "spans",
+      field: fields ?? defaultFields,
+      project: [projectId],
+      statsPeriod: stat_period ?? "24h",
+    };
+    if (query !== undefined) params.query = query;
+    if (sort !== undefined) params.sort = sort;
+    if (per_page !== undefined) params.per_page = per_page;
+    const result = await sentryCall(
+      "listSpans",
+      sentry.listOrganizationEvents({
+        path: { organization_id_or_slug: sentryOrg() },
+        query: params,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

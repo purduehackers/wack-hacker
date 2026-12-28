@@ -1,8 +1,7 @@
-import { retrieveEventCountsForAProject, unwrapResult } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const get_project_stats = defineTool({
   description:
@@ -16,6 +15,7 @@ export const get_project_stats = defineTool({
       .describe("Stat category. Defaults to 'received'."),
     stat_period: z
       .string()
+      .regex(/^[1-9]\d*[hd]$/u)
       .optional()
       .describe("Time range (e.g. '24h', '7d'). Defaults to '24h'."),
   }),
@@ -24,19 +24,20 @@ export const get_project_stats = defineTool({
     const hours = period.endsWith("d")
       ? Number(period.slice(0, -1)) * 24
       : Number(period.slice(0, -1));
-    const since = String(Math.floor(Date.now() / 1000) - hours * 3600);
-    const result = await retrieveEventCountsForAProject({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        project_id_or_slug: project_slug,
-      },
-      query: {
-        stat: stat ?? "received",
-        since,
-      },
-    });
-    const { data } = unwrapResult(result, "getProjectStats");
-    return JSON.stringify(data);
+    const since = Math.floor(Date.now() / 1000) - hours * 3600;
+    const result = await sentryCall(
+      "getProjectStats",
+      sentry.listProjectStats({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          project_id_or_slug: project_slug,
+        },
+        query: {
+          stat: stat ?? "received",
+          since,
+        },
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

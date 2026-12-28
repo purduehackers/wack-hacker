@@ -5,17 +5,14 @@ import { z } from "zod";
 import { LEASE_LUA, leaseSchema } from "../lease.ts";
 
 /**
- * Mirrors `DeliveryPhase` in `machines/delivery.ts`.
- *
- * Restated as a zod enum because this is the io boundary: the machine describes
- * what may happen, this decides what may be *read back* out of Redis. `queued`
- * is absent because a queued delivery is a list entry, not a record.
+ * Redis stores only these delivery phases in the active record.
+ * A queued delivery lives in the pending list until a worker claims it.
  */
 export const StoredPhase = z.enum(["claimed", "live", "parked", "recovery-required"]);
 
 export const deliveryRecordSchema = z.strictObject({
   phase: StoredPhase,
-  /** Identity every fence compares against; never re-derived. */
+  /** Every ownership check uses this original dispatch ID. */
   dispatchId: z.uuid(),
   messageId: z.string().min(1).max(32),
   /** Empty until eve acknowledges. Several transitions turn on that emptiness. */
@@ -44,11 +41,8 @@ export const deliveryRecordSchema = z.strictObject({
 export type DeliveryRecord = z.output<typeof deliveryRecordSchema>;
 
 /**
- * Fence, then write. Prepended to every script that touches this record.
- *
- * `writeRecord` carries `KEEPTTL`, because a bare `SET` clears a Redis expiry —
- * the mistake that once made conversations immortal moments after `claim` had
- * bounded them.
+ * Every delivery script checks ownership before it writes the record.
+ * A plain Redis SET clears the expiry, so KEEPTTL preserves the limit from the original claim.
  */
 export const DELIVERY_RECORD_LUA = `
 ${LEASE_LUA}

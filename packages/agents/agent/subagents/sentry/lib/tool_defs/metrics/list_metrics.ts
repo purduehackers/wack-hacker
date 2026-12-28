@@ -11,9 +11,8 @@ export const list_metrics = defineTool({
     project_slug: z.string().optional().describe("Filter by project slug"),
   }),
   execute: async ({ project_slug }) => {
-    const data = await sentryGet(`/organizations/${sentryOrg()}/metrics/meta/`, {
+    return sentryGet(`/organizations/${sentryOrg()}/metrics/meta/`, {
       project: project_slug,
     });
-    return JSON.stringify(data);
   },
 });

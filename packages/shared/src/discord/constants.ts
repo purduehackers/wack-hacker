@@ -1,24 +1,19 @@
 /**
  * Discord snowflakes for the Purdue Hackers guild.
  *
- * The bot serves exactly one guild, so these are compile-time constants rather
- * than configuration. If a role or channel is recreated upstream, change it
- * here — there is no runtime lookup to fall back on.
- *
- * Deliberately *not* carried over from the prior implementation: the
- * `WELCOMERS` role, the `LOUNGE` and `INTRO` channels, and the `SIGHORSE`
- * category. All four were unreferenced there — vestiges of removed features —
- * and porting them would imply behaviour that does not exist.
+ * The bot serves one guild and uses these IDs directly. Update the ID here
+ * whenever an organizer replaces a role or channel.
  */
 export const DISCORD_GUILD_ID = "772576325897945119";
 
 export const DISCORD_IDS = {
   roles: {
     ADMIN: "1344066433172373656",
+    BADGER: "1417971030428877011",
     HACK_BISHOP: "1468459091604279450",
     COMMIT_OVERFLOW: "1581168372442206311",
     ORGANIZER: "1012751663322382438",
-    /** Granted by `praise`; unlocks ship and checkpoint celebration replies. */
+    /** The `praise` command grants this role to unlock ship and checkpoint celebrations. */
     WACKY: "1419119560627458129",
     /** Pinged by the weekly hack-night announcement. */
     HACK_NIGHT_PING: "1348025087894355979",
@@ -30,7 +25,7 @@ export const DISCORD_IDS = {
     /** New public YouTube, blog, and Instagram posts. */
     SOCIALS: "1416915165609463888",
     CHECKPOINTS: "1052236377338683514",
-    /** Every audited agent action is mirrored here, one embed per decision. */
+    /** The bot posts one embed per agent decision in the audit channel. */
     AGENT_AUDIT: "1537154519182344302",
     HACK_NIGHT: "1020777328172859412",
     /**
@@ -41,9 +36,8 @@ export const DISCORD_IDS = {
   },
   categories: {
     /**
-     * Messages under these categories are never mirrored to the public
-     * dashboard. A `Set` because the dashboard handler tests membership on
-     * every message.
+     * The dashboard checks this set for each message and skips all
+     * channels in these categories.
      */
     INTERNAL: new Set([
       "809620177347411998",

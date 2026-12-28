@@ -1,9 +1,10 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIGuildStickersResult } from "discord-api-types/v10";
+import { Routes } from "discord-api-types/v10";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordRest } from "../../client.ts";
-import { empty, summarizeSticker } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { empty } from "../../constants.ts";
+import { stickerSchema, summarizeSticker } from "../../emojis.ts";
 
 export const list_stickers = defineTool({
   access: { risk: "read" },
@@ -12,9 +13,10 @@ export const list_stickers = defineTool({
   input: empty,
   execute: async () => {
     const rest = discordRest();
-    return discordArray<RESTGetAPIGuildStickersResult>(
+    return discordResponse(
+      stickerSchema.array(),
       await rest.get(Routes.guildStickers(DISCORD_GUILD_ID)),
       "list guild stickers",
-    ).map(summarizeSticker);
+    ).map((items) => items.map(summarizeSticker));
   },
 });

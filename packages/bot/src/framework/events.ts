@@ -1,32 +1,17 @@
 /**
- * Gateway event authoring and routing.
+ * @fileoverview Route gateway events to independent handlers.
  *
- * Far smaller than the prior equivalent because events are handled in-process.
- * — a discord.js object goes straight to a handler. What survives from that
- * design is the part that was load-bearing rather than incidental:
+ * Handlers claim event IDs to prevent duplicate effects during replays.
+ * Mention handlers finish first so message handlers can yield to an active conversation.
+ * Discord does not await listeners, so the router reports unexpected failures.
  *
- * 1. **Deduplication.** At-least-once queue delivery is gone, but duplicates are
- *    not: a gateway `RESUME` replays events, and two deployments briefly overlap
- *    during a handoff. Dedup is what keeps a handler's side effects from firing
- *    twice, so it stays.
- * 2. **Mention-before-message ordering.** A mention also satisfies the plain
- *    `message` kind. Mention handlers therefore run to completion first, and
- *    message handlers can short-circuit on `ctx.isBotMention` rather than racing
- *    to decide who owns the message.
- * 3. **Guarded listeners.** discord.js does not await listeners, so an
- *    unhandled rejection inside one is silently lost — the event just vanishes.
- *    Every dispatch is wrapped.
- *
- * Reactions are *not* force-fetched when partial. The prior gateway published
- * straight off the partial so a reaction on a just-deleted message still
- * relayed; a REST fetch here would throw instead. Handlers that need more data
- * fetch it themselves and handle failure.
+ * Forward partial reactions as they arrive. A forced fetch can fail after message deletion.
  */
 
 import type { KnownError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
 import { instrument } from "@repo/shared/result/observe";
 import type { Reporter } from "@repo/shared/result/observe";
+import { Result } from "better-result";
 import { Events } from "discord.js";
 import type { Client, ClientEvents } from "discord.js";
 
@@ -34,9 +19,8 @@ import { isBotMention, isReplyToBot } from "../utils/mention.ts";
 import { traceOperation } from "./observability.ts";
 
 /**
- * `mention` is derived rather than a real gateway event: it is a `MESSAGE_CREATE`
- * addressed to the bot. Keeping it a separate kind is what lets the router order
- * the two groups.
+ * The router gives messages that address the bot a separate `mention` group
+ * to control handler order.
  */
 type EventKind =
   | "mention"
@@ -84,15 +68,8 @@ interface EventPayloads {
 }
 
 /**
- * The payload-independent part of an event handler.
- *
- * `EventHandler` below pins this to the payload of a single kind. The router's
- * internals stay parameterized on the payload alone, which is load-bearing:
- * `mention` and `message` are distinct kinds over the same payload, so
- * `runEventHandlerGroups` takes both buckets in one call. Keying those helpers
- * on `EventKind` instead would demand `EventHandler<"mention" | "message">`,
- * which neither bucket satisfies — each declares the narrower `kind` literal —
- * and only a cast would bridge that.
+ * Routing depends on the payload type so one call can accept both
+ * mention and message handlers. Each handler keeps its own kind.
  */
 interface RoutedEventHandler<P> {
   /** Used in logs and metric dimensions. */
@@ -113,11 +90,8 @@ interface EventHandler<K extends EventKind = EventKind> extends RoutedEventHandl
 }
 
 /**
- * A handler of any kind, as a discriminated union on `kind`.
- *
- * Distributed over `EventKind` rather than written as `EventHandler<EventKind>`,
- * because only a real union narrows: switching on `kind` then gives TypeScript
- * the matching payload type with no cast.
+ * Map each kind to its own handler so TypeScript can narrow the payload
+ * when the registry checks the kind.
  */
 export type AnyEventHandler = { [K in EventKind]: EventHandler<K> }[EventKind];
 
@@ -196,10 +170,7 @@ function buildRegistry(declared: readonly AnyEventHandler[]): Registry {
 }
 
 /**
- * Runs one handler, deduplicated and instrumented. Never rejects.
- *
- * Failures are reported and swallowed on purpose: one handler failing must not
- * prevent its siblings from running, and there is no caller to propagate to.
+ * Report handler failures here so one failure cannot block sibling handlers.
  */
 async function runHandler<P>(
   handler: RoutedEventHandler<P>,
@@ -221,7 +192,7 @@ async function runHandler<P>(
         Result.tryPromise({
           try: () => handler.handle(payload, context),
           catch: (cause) => cause,
-        }).then((settled) => (Result.isError(settled) ? Result.err(settled.error) : settled.value)),
+        }).then(Result.flatten),
       ),
     { "discord.event.kind": handler.kind, "discord.handler": handler.name },
   );
@@ -247,28 +218,25 @@ async function runEventHandlerGroups<P>(
   for (const group of handlerGroups) await runAll(group, payload, context, deps);
 }
 
+/** Attach listeners after login so each handler can identify the bot and its replies. */
 export function attachEventRouter(client: Client<true>, deps: RouterDeps): void {
   const botUserId = client.user.id;
   const registry = buildRegistry(deps.handlers);
 
   const guard = (op: string, work: () => Promise<void>): void => {
-    void work().catch((cause: unknown) => {
-      // Reaching here means the router itself failed, not a handler.
-      deps.reporter.captureDefect(cause, { op });
+    void Result.tryPromise(work).then((outcome) => {
+      if (Result.isError(outcome)) deps.reporter.captureDefect(outcome.error.cause, { op });
     });
   };
 
   client.on(Events.MessageCreate, (message) => {
     guard("event.router.message", async () => {
-      // Bot messages are filtered at the edge, exactly as the prior gateway did:
-      // handlers never see them, so none of them need their own check.
+      // Ignore bot messages before any handler can trigger a reply loop.
       if (message.author.bot) return;
 
       const addressed = isBotMention(message, botUserId) || isReplyToBot(message, botUserId);
       const context: EventContext = { client, botUserId, isBotMention: addressed };
 
-      // Mention handlers first, to completion. They decide whether a
-      // conversation starts; message handlers then see that decision.
       await runEventHandlerGroups(
         addressed ? [registry.mention, registry.message] : [registry.message],
         message,
@@ -283,7 +251,14 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
     const receivedAt = Math.max(Date.now(), lastUpdateTime + 1);
     lastUpdateTime = receivedAt;
     guard("event.router.messageUpdate", async () => {
-      const message = updated.partial ? await updated.fetch() : updated;
+      const loaded = updated.partial
+        ? await Result.tryPromise(() => updated.fetch())
+        : Result.ok(updated);
+      if (Result.isError(loaded)) {
+        deps.reporter.captureDefect(loaded.error.cause, { op: "event.router.messageUpdate" });
+        return;
+      }
+      const message = loaded.value;
       if (message.author.bot) return;
       await runAll(
         registry.messageUpdate,
@@ -298,71 +273,43 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
     });
   });
 
+  const unaddressed: EventContext = { client, botUserId, isBotMention: false };
   client.on(Events.MessageDelete, (message) => {
-    guard("event.router.messageDelete", async () => {
-      await runAll(
-        registry.messageDelete,
-        message,
-        { client, botUserId, isBotMention: false },
-        deps,
-      );
-    });
+    guard("event.router.messageDelete", () =>
+      runAll(registry.messageDelete, message, unaddressed, deps),
+    );
   });
 
-  attachThreads(client, deps, registry, guard);
   client.on(Events.MessageReactionAdd, (reaction, user) => {
     guard("event.router.reactionAdd", async () => {
       if (user.bot) return;
-      await runAll(
-        registry.reactionAdd,
-        { reaction, user },
-        { client, botUserId, isBotMention: false },
-        deps,
-      );
+      await runAll(registry.reactionAdd, { reaction, user }, unaddressed, deps);
     });
   });
 
   client.on(Events.MessageReactionRemove, (reaction, user) => {
     guard("event.router.reactionRemove", async () => {
       if (user.bot) return;
-      await runAll(
-        registry.reactionRemove,
-        { reaction, user },
-        { client, botUserId, isBotMention: false },
-        deps,
-      );
+      await runAll(registry.reactionRemove, { reaction, user }, unaddressed, deps);
     });
   });
 
   client.on(Events.GuildScheduledEventUserAdd, (event, user) => {
     guard("event.router.scheduledEventUserAdd", async () => {
       if (user.bot) return;
-      await runAll(
-        registry.scheduledEventUserAdd,
-        { event, user },
-        { client, botUserId, isBotMention: false },
-        deps,
-      );
+      await runAll(registry.scheduledEventUserAdd, { event, user }, unaddressed, deps);
     });
   });
-}
 
-function attachThreads(
-  client: Client<true>,
-  deps: RouterDeps,
-  registry: Registry,
-  guard: (op: string, work: () => Promise<void>) => void,
-) {
-  const botUserId = client.user.id;
   client.on(Events.ThreadCreate, (thread, newlyCreated) => {
     if (!newlyCreated) return;
     guard("event.router.threadCreate", () =>
-      runAll(registry.threadCreate, thread, { client, botUserId, isBotMention: false }, deps),
+      runAll(registry.threadCreate, thread, unaddressed, deps),
     );
   });
   client.on(Events.ThreadDelete, (thread) => {
     guard("event.router.threadDelete", () =>
-      runAll(registry.threadDelete, thread, { client, botUserId, isBotMention: false }, deps),
+      runAll(registry.threadDelete, thread, unaddressed, deps),
     );
   });
 }

@@ -1,9 +1,9 @@
-/** A Discord event subscription still needs a registration on the event's RSVP site. */
+/** @fileoverview Direct Discord event subscribers to the event's RSVP site. */
 
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { messageOf, tagOf, Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
 import type { Reporter } from "@repo/shared/result/observe";
+import { Result } from "better-result";
 import { RESTJSONErrorCodes } from "discord-api-types/v10";
 import { DiscordAPIError } from "discord.js";
 
@@ -16,29 +16,21 @@ const URL_PATTERN = /https?:\/\/[^\s<>]+/giu;
 const TRAILING_PUNCTUATION = /[)\].,!?;]+$/u;
 const CMS_MARKER = /^#cms-event-(.+)$/iu;
 
-function cmsEventId(hash: string): string | undefined {
-  const encoded = CMS_MARKER.exec(hash)?.[1];
-  if (encoded === undefined) return undefined;
-  try {
-    return decodeURIComponent(encoded);
-  } catch {
-    return undefined;
-  }
-}
-
 /** Prefer the website sync's marked page over incidental description links. */
 function rsvpLinks(description: string | null, location: string | null | undefined) {
-  // The sync writes a marked URL on its own line. Keep the last such line when
-  // someone adds notes after the footer, without trimming a valid ID suffix.
+  // The sync writes a marked URL on its own line. Keep the last such line
+  // without trimming a valid ID suffix.
   let markedPage: URL | undefined;
   let markedId: string | undefined;
   for (const line of (description ?? "").split("\n")) {
     const url = URL.parse(line.trim());
     if (url?.origin !== EVENTS_ORIGIN || !url.pathname.startsWith("/events/")) continue;
-    const id = cmsEventId(url.hash);
-    if (id === undefined) continue;
+    const encoded = CMS_MARKER.exec(url.hash)?.[1];
+    if (encoded === undefined) continue;
+    const id = Result.try(() => decodeURIComponent(encoded));
+    if (Result.isError(id)) continue;
     markedPage = url;
-    markedId = id;
+    markedId = id.value;
   }
   if (markedPage !== undefined) {
     markedPage.hash = "";
@@ -84,6 +76,7 @@ function reminder(name: string, url: string, provider: "luma" | "website"): stri
   );
 }
 
+/** Send one RSVP reminder per event and user. Fall back to the website if the CMS fails. */
 export function rsvpReminder(deps: {
   readonly cms: Pick<CmsClient, "getEventLumaUrl">;
   readonly reporter: Reporter;
@@ -95,7 +88,7 @@ export function rsvpReminder(deps: {
     handle: async ({ event, user }) => {
       if (event.guildId !== DISCORD_GUILD_ID) return Result.ok(undefined);
 
-      return Result.tryPromise({
+      const content = await Result.tryPromise({
         try: async () => {
           const fullEvent = event.partial ? await event.fetch() : event;
           const links = rsvpLinks(fullEvent.description, fullEvent.entityMetadata?.location);
@@ -117,28 +110,30 @@ export function rsvpReminder(deps: {
 
           const target = luma ?? links.website ?? EVENTS_ORIGIN;
           const provider = luma === undefined ? "website" : "luma";
-          // Expected DM refusals must not make the gateway listener fail.
-          try {
-            await user.send({
-              content: reminder(fullEvent.name, target, provider),
-              allowedMentions: { parse: [] },
-            });
-          } catch (cause) {
-            if (
-              !(cause instanceof DiscordAPIError) ||
-              (cause.code !== RESTJSONErrorCodes.CannotSendMessagesToThisUser &&
-                cause.code !==
-                  RESTJSONErrorCodes.CannotSendMessagesToThisUserDueToHavingNoMutualGuilds)
-            ) {
-              throw cause;
-            }
-            console.info(`Discord refused an RSVP DM to ${user.id} for event ${fullEvent.id}`);
-          }
-          return undefined;
+          return reminder(fullEvent.name, target, provider);
         },
         catch: (cause) =>
-          new Transient({ operation: "send Discord RSVP reminder", detail: messageOf(cause) }),
+          new Transient({ operation: "prepare Discord RSVP reminder", detail: messageOf(cause) }),
       });
+      if (Result.isError(content)) return content;
+
+      const sent = await Result.tryPromise(() =>
+        user.send({ content: content.value, allowedMentions: { parse: [] } }),
+      );
+      if (Result.isOk(sent)) return Result.ok(undefined);
+
+      const { cause } = sent.error;
+      if (
+        cause instanceof DiscordAPIError &&
+        (cause.code === RESTJSONErrorCodes.CannotSendMessagesToThisUser ||
+          cause.code === RESTJSONErrorCodes.CannotSendMessagesToThisUserDueToHavingNoMutualGuilds)
+      ) {
+        console.info(`Discord refused an RSVP DM to ${user.id} for event ${event.id}`);
+        return Result.ok(undefined);
+      }
+      return Result.err(
+        new Transient({ operation: "send Discord RSVP reminder", detail: messageOf(cause) }),
+      );
     },
   });
 }

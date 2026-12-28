@@ -1,3 +1,9 @@
+/**
+ * @fileoverview Discord controls for pending input and authorization requests.
+ * Each control identifies the exact render revision that supplied its choices.
+ */
+
+import { InvalidInput } from "@repo/shared/errors";
 import { sliceText } from "@repo/shared/text";
 import type {
   RenderAuthorization,
@@ -5,6 +11,7 @@ import type {
   RenderInputRequest,
   RenderIntent,
 } from "@repo/shared/wire";
+import { Result } from "better-result";
 import type {
   APIActionRowComponent,
   APIButtonComponent,
@@ -33,24 +40,11 @@ export type HitlLocator =
     };
 
 interface HitlView {
-  readonly notice?: string;
-  /**
-   * Identity of the question being asked, stable across re-renders of it.
-   *
-   * The renderer posts a new message when this changes rather than editing the
-   * previous one, so a turn that asks twice leaves two records instead of one
-   * overwritten one.
-   */
-  readonly key?: string;
+  readonly notice: string | undefined;
+  /** The renderer posts a fresh message when the question changes. */
+  readonly key: string | undefined;
   readonly components: APIActionRowComponent<APIComponentInMessageActionRow>[];
-  /**
-   * Users the notice mentions and who should actually be notified.
-   *
-   * Every render message is posted with mentions suppressed, which is right for
-   * streamed assistant prose — it must never ping someone because the model
-   * wrote an `@`. An input request is the exception: it names one person and is
-   * useless if they are not told.
-   */
+  /** Only an explicit request recipient may receive a Discord ping. */
   readonly mentionUserIds: readonly string[];
 }
 
@@ -116,13 +110,15 @@ function inputRows(
             placeholder: sliceText(request.prompt.replace(/\s+/gu, " "), 150),
             min_values: 1,
             max_values: 1,
-            options: chunk.map((choice, chunkIndex) => ({
-              label: sliceText(choice.label, 100),
-              value: `o${offset + chunkIndex}`,
-              ...(choice.description === undefined || choice.description === ""
-                ? {}
-                : { description: sliceText(choice.description, 100) }),
-            })),
+            options: chunk.map((choice, chunkIndex) => {
+              const option = {
+                label: sliceText(choice.label, 100),
+                value: `o${offset + chunkIndex}`,
+              };
+              return choice.description
+                ? { ...option, description: sliceText(choice.description, 100) }
+                : option;
+            }),
           },
         ],
       });
@@ -145,15 +141,7 @@ function inputRows(
   return rows;
 }
 
-/**
- * Ask the person, then say what for.
- *
- * The request used to open with a bold banner and put the actual question
- * underneath, so the first line was the label rather than the ask. The mention
- * leads now — it is a direct address, and it is the line that pings — and the
- * question follows as a quote so it reads as the thing being asked rather than
- * more assistant prose. What is being approved is detail, and sits last.
- */
+/** Lead with the recipient, quote the question, then show any tool details. */
 function publicInputNotice(request: RenderInputRequest): string {
   const approving = request.kind === "tool-approval";
   const promptLength = approving ? 300 : 800;
@@ -184,6 +172,7 @@ function authorizationName(authorization: RenderAuthorization): string {
   return authorization.displayName ?? authorization.name;
 }
 
+/** Fit the active question and authorization buttons into Discord's five rows. */
 export function renderHitl(intent: RenderIntent): HitlView {
   const request = intent.inputRequests?.[0];
   const authorizations = intent.authorizations ?? [];
@@ -192,8 +181,7 @@ export function renderHitl(intent: RenderIntent): HitlView {
   const mentionUserIds: string[] = [];
 
   if (request !== undefined) {
-    // Second-party approval names a role, not a person, so there is nobody to
-    // ping — `publicInputNotice` renders no mention in that case either.
+    // A second-party approval can come from anyone who holds the required role.
     if (request.approvalMode !== "second-party") mentionUserIds.push(request.recipientUserId);
     notices.push(publicInputNotice(request));
     rows.push(...inputRows(intent, request, 0));
@@ -225,8 +213,7 @@ export function renderHitl(intent: RenderIntent): HitlView {
     }
   }
 
-  // Authorizations have no request id of their own, so they are keyed by what
-  // they are asking to connect — which is what changes when the ask changes.
+  // Keep the same message while the set of requested connections stays the same.
   const key =
     request?.requestId ??
     (authorizations.length === 0
@@ -234,74 +221,63 @@ export function renderHitl(intent: RenderIntent): HitlView {
       : `auth:${authorizations.map((entry) => entry.name).join(",")}`);
 
   return {
-    ...(notices.length === 0 ? {} : { notice: notices.join("\n\n") }),
-    ...(key === undefined ? {} : { key: sliceText(key, 128) }),
+    notice: notices.length === 0 ? undefined : notices.join("\n\n"),
+    key: key === undefined ? undefined : sliceText(key, 128),
     components: rows,
     mentionUserIds,
   };
 }
 
-/**
- * The same schema the wire contract declares `dispatchId` with, so a custom id
- * this bot minted is never rejected by a stricter local copy of the format.
- */
-const dispatchId = z.uuid();
+const unsigned = z.string().regex(/^\d+$/u).transform(Number).pipe(z.int().nonnegative());
+const revisionNumber = unsigned.refine((value) => value > 0);
+const control = z.union([
+  z.tuple([z.literal("eve-hitl"), z.literal("a"), z.uuid(), revisionNumber, unsigned]),
+  z.tuple([z.literal("eve-hitl"), z.literal("i"), z.uuid(), revisionNumber, unsigned, z.string()]),
+]);
 
-function isDispatchId(value: string | undefined): value is string {
-  return dispatchId.safeParse(value).success;
-}
-
-function parseInputCustomId(customId: string): HitlLocator | undefined {
-  const parts = customId.split(":");
-  if (parts.length !== 6 || parts[0] !== "eve-hitl" || parts[1] !== "i") return undefined;
-  const revision = Number(parts[3]);
-  const requestIndex = Number(parts[4]);
-  const encoded = parts[5];
-  if (!isDispatchId(parts[2]) || !Number.isSafeInteger(revision) || revision < 1) return undefined;
-  if (!Number.isSafeInteger(requestIndex) || requestIndex < 0) return undefined;
-
+/** Validate the dispatch, revision and indices before looking up a request. */
+export function parseLocator(customId: string): Result<HitlLocator, InvalidInput> {
+  const parsed = control.safeParse(customId.split(":"));
+  if (!parsed.success) {
+    return Result.err(
+      new InvalidInput({ subject: "agent control", issues: ["invalid dispatch or revision"] }),
+    );
+  }
+  const [, kind, dispatchId, revision, requestIndex, encoded] = parsed.data;
+  if (kind === "a") {
+    return Result.ok({
+      kind: "authorization",
+      dispatchId,
+      revision,
+      authorizationIndex: requestIndex,
+    });
+  }
   if (encoded === "f" || encoded === "m") {
-    return {
+    return Result.ok({
       kind: "input",
-      dispatchId: parts[2],
+      dispatchId,
       revision,
       requestIndex,
       action: encoded === "f" ? "freeform" : "modal",
-    };
+    });
   }
-  const match = /^([os])(\d+)$/u.exec(encoded ?? "");
-  if (match === null) return undefined;
-  const index = Number(match[2]);
-  if (!Number.isSafeInteger(index) || index < 0) return undefined;
-  return {
+  const index = unsigned.safeParse(encoded.slice(1));
+  if (!index.success || (encoded[0] !== "o" && encoded[0] !== "s")) {
+    return Result.err(
+      new InvalidInput({ subject: "agent control", issues: ["invalid option or select index"] }),
+    );
+  }
+  return Result.ok({
     kind: "input",
-    dispatchId: parts[2],
+    dispatchId,
     revision,
     requestIndex,
-    action: match[1] === "o" ? "option" : "select",
-    index,
-  };
+    action: encoded[0] === "o" ? "option" : "select",
+    index: index.data,
+  });
 }
 
-export function parseLocator(customId: string): HitlLocator | undefined {
-  return parseInputCustomId(customId) ?? parseAuthorizationCustomId(customId);
-}
-
-function parseAuthorizationCustomId(customId: string): HitlLocator | undefined {
-  const parts = customId.split(":");
-  if (parts.length !== 5 || parts[0] !== "eve-hitl" || parts[1] !== "a") return undefined;
-  const revision = Number(parts[3]);
-  const authorizationIndex = Number(parts[4]);
-  if (!isDispatchId(parts[2]) || !Number.isSafeInteger(revision) || revision < 1) return undefined;
-  if (!Number.isSafeInteger(authorizationIndex) || authorizationIndex < 0) return undefined;
-  return {
-    kind: "authorization",
-    dispatchId: parts[2],
-    revision,
-    authorizationIndex,
-  };
-}
-
+/** Retain the question and its revision when the user opens a text modal. */
 export function modalCustomId(locator: Extract<HitlLocator, { readonly kind: "input" }>): string {
   return inputCustomId(locator.dispatchId, locator.revision, locator.requestIndex, "m");
 }

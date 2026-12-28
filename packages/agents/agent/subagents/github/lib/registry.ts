@@ -1,14 +1,8 @@
 /**
- * Every tool and skill this domain declares.
+ * @fileoverview The GitHub registry connects tools to skills and their access policies.
  *
- * One registry rather than a tool map here and a skill catalog there: the two
- * are the same fact seen twice, and splitting them is how a domain this wide
- * grows tools no skill describes. `tool_defs/` mirrors the skill list exactly —
- * one directory per skill, one file per tool — and `check:capabilities` fails
- * if it stops doing so.
- *
- * Skill prose lives in `lib/skill_defs/<name>.md` and is imported as text, so the
- * markdown is a real document while policy stays here next to the tools.
+ * The capability check compares `tool_defs/` with the registry to catch missing
+ * references. Each skill imports its instructions from `lib/skill_defs/<name>.md`.
  */
 
 import type { DomainToolSpec } from "../../../lib/policy/domain-tools.ts";

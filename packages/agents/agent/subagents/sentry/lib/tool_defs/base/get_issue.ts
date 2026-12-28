@@ -1,11 +1,9 @@
-import { retrieveAnIssue, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
-
-const issueProjectionSchema = z.looseObject({ priority: z.string().nullish().catch(undefined) });
 
 export const get_issue = defineTool({
   description:
@@ -15,16 +13,17 @@ export const get_issue = defineTool({
     issue_id: sentryNumericId.describe("Sentry issue ID (numeric)"),
   }),
   execute: async ({ issue_id }) => {
-    const result = await retrieveAnIssue({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        issue_id,
-      },
-    });
-    const { data } = unwrapResult(result, "getIssue");
-    const d = data;
-    const projection = issueProjectionSchema.parse(data);
+    const result = await sentryCall(
+      "getIssue",
+      sentry.getOrganizationIssue({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          issue_id,
+        },
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const d = result.value;
     return JSON.stringify({
       id: d.id,
       shortId: d.shortId,
@@ -41,7 +40,7 @@ export const get_issue = defineTool({
       project: d.project?.slug,
       metadata: d.metadata,
       type: d.type,
-      priority: projection.priority,
+      priority: d.priority,
     });
   },
 });

@@ -1,9 +1,10 @@
-import type { PostDevResourcesRequestBody, PostDevResourcesResponse } from "@figma/rest-api-spec";
+import type { PostDevResourcesRequestBody } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
 import { fileKey } from "../../constants.ts";
+import { devResource } from "../../responses.ts";
 
 export const create_dev_resources = defineTool({
   description:
@@ -22,13 +23,18 @@ export const create_dev_resources = defineTool({
       .min(1)
       .describe("Dev resources to create"),
   }),
-  execute: async ({ file_key, dev_resources }) => {
+  execute: ({ file_key, dev_resources }) => {
     const body: PostDevResourcesRequestBody = {
       dev_resources: dev_resources.map((r) => ({
         ...r,
         file_key,
       })),
     };
-    return await figma.post<PostDevResourcesResponse>("/v1/dev_resources", body);
+    return figma.request(
+      "POST",
+      "/v1/dev_resources",
+      z.looseObject({ links_created: z.array(devResource) }),
+      body,
+    );
   },
 });

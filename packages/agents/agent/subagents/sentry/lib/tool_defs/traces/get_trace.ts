@@ -12,10 +12,9 @@ export const get_trace = defineTool({
     project_slug: z.string().optional().describe("Project slug to scope the trace lookup"),
   }),
   execute: async ({ trace_id, project_slug }) => {
-    const data = await sentryGet(
-      `/organizations/${sentryOrg()}/events-trace/${trace_id}/`,
-      project_slug ? { project: project_slug } : undefined,
+    return sentryGet(
+      `/organizations/${sentryOrg()}/events-trace/${encodeURIComponent(trace_id)}/`,
+      { project: project_slug },
     );
-    return JSON.stringify(data);
   },
 });

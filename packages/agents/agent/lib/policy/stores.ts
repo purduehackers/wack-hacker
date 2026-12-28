@@ -1,18 +1,33 @@
+/** @fileoverview Store daily token counts and approval policies in Redis, and audit decisions in Turso. */
+
 import { UserRole } from "@repo/shared/discord";
-import { serializeError } from "@repo/shared/errors";
-import { Transient } from "@repo/shared/errors";
+import { serializeError, Transient } from "@repo/shared/errors";
 import { getRedis, type RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
+import { z } from "zod";
 
 import { env, tursoConfig } from "../../env.ts";
+import { ADD_TOKENS_ONCE_SCRIPT, tokenChargeReceipt } from "../telemetry.ts";
+import { ApprovalPolicyStore } from "./approval-record.ts";
+import { AuditStore } from "./audit.ts";
+import type { BudgetState, PolicyEvaluationContext, PolicyPrincipal } from "./types.ts";
+
 const PUBLIC_DAILY_TOKEN_LIMIT = 250_000;
 const TTL_SECONDS = 48 * 60 * 60;
+const tokenCount = z.int().nonnegative();
 
 function budgetKey(userId: string, now: Date): string {
   return `budget:tokens:${now.toISOString().slice(0, 10)}:${userId}`;
 }
 
-/** Redis-backed token budget. Callers may fail open only when this store returns Err. */
+function budgetState(used: number | undefined, operation: string): Result<BudgetState, Transient> {
+  if (used === undefined) {
+    return Result.err(new Transient({ operation, detail: "budget counter is invalid" }));
+  }
+  return Result.ok({ used, limit: PUBLIC_DAILY_TOKEN_LIMIT });
+}
+
+/** Read or charge a user's daily budget. Redis failures let the caller apply its fallback policy. */
 export class BudgetStore {
   private readonly redis: RedisClient;
 
@@ -21,38 +36,36 @@ export class BudgetStore {
   }
 
   async read(userId: string): Promise<Result<BudgetState, Transient>> {
-    const now = new Date();
-    return Result.tryPromise({
-      try: async () => {
-        const raw: unknown = await this.redis.get(budgetKey(userId, now));
-        const used = raw === null || raw === undefined ? 0 : Number(raw);
-        if (!Number.isFinite(used) || used < 0) throw new Error("budget counter is invalid");
-        return { used, limit: PUBLIC_DAILY_TOKEN_LIMIT };
-      },
-      catch: (cause) => new Transient({ operation: "read AI token budget", detail: String(cause) }),
+    const operation = "read AI token budget";
+    const counter = await Result.tryPromise({
+      try: () => this.redis.get(budgetKey(userId, new Date())),
+      catch: (cause) => new Transient({ operation, detail: String(cause) }),
     });
+    if (Result.isError(counter)) return counter;
+    return budgetState(tokenCount.safeParse(counter.value ?? 0).data, operation);
   }
 
-  async add(userId: string, tokens: number): Promise<Result<BudgetState, Transient>> {
-    const now = new Date();
-    return Result.tryPromise({
-      try: async () => {
-        const increment = Math.max(0, Math.trunc(tokens));
-        const key = budgetKey(userId, now);
-        const used = Number(await this.redis.incrby(key, increment));
-        await this.redis.expire(key, TTL_SECONDS);
-        if (!Number.isFinite(used) || used < 0) throw new Error("budget counter is invalid");
-        return { used, limit: PUBLIC_DAILY_TOKEN_LIMIT };
-      },
-      catch: (cause) =>
-        new Transient({ operation: "record AI token usage", detail: String(cause) }),
+  async add(
+    userId: string,
+    tokens: number,
+    eventId: string,
+    at: Date,
+  ): Promise<Result<BudgetState, Transient>> {
+    const operation = "record AI token usage";
+    const key = budgetKey(userId, at);
+    const receipt = await Result.tryPromise({
+      try: () =>
+        this.redis.eval(
+          ADD_TOKENS_ONCE_SCRIPT,
+          [key, `${key}:events`],
+          [Math.max(0, Math.trunc(tokens)), TTL_SECONDS, eventId],
+        ),
+      catch: (cause) => new Transient({ operation, detail: String(cause) }),
     });
+    if (Result.isError(receipt)) return receipt;
+    return budgetState(tokenChargeReceipt.safeParse(receipt.value).data?.[0], operation);
   }
 }
-
-import { ApprovalPolicyStore } from "./approval-record.ts";
-import type { AuditStore } from "./audit.ts";
-import type { BudgetState, PolicyEvaluationContext, PolicyPrincipal } from "./types.ts";
 
 let redisStores:
   | {
@@ -60,13 +73,11 @@ let redisStores:
       readonly budget: BudgetStore;
     }
   | undefined;
-let auditStore: Promise<AuditStore> | undefined;
+let auditStore: AuditStore | undefined;
 
 function stores() {
   if (redisStores !== undefined) return redisStores;
-  const redis = getRedis({
-    url: env.REDIS_URL,
-  });
+  const redis = getRedis({ url: env.REDIS_URL });
   redisStores = {
     approval: new ApprovalPolicyStore(redis),
     budget: new BudgetStore(redis),
@@ -74,29 +85,23 @@ function stores() {
   return redisStores;
 }
 
+/** Share pending approvals across policy handlers. */
 export function getApprovalPolicyStore(): ApprovalPolicyStore {
   return stores().approval;
 }
 
+/** Use the same budget store for capability checks and usage reports. */
 export function getBudgetStore(): BudgetStore {
   return stores().budget;
 }
 
 /** Defer libSQL until an action needs an audit row. */
-export function getAuditStore(): Promise<AuditStore> {
-  auditStore ??= import("./audit.ts").then(({ AuditStore }) => new AuditStore(tursoConfig()));
+export function getAuditStore(): AuditStore {
+  auditStore ??= new AuditStore(tursoConfig());
   return auditStore;
 }
 
-/**
- * The budget half of a policy evaluation context, read fail-open.
- *
- * Two rules live here rather than at each call site. Only `public` principals
- * are budgeted, so a higher role skips the Redis round trip entirely — the
- * engine's `withinBudget` returns true for them regardless of what was read.
- * And the budget backend is the policy spine's sole fail-open dependency: an
- * unavailable store yields an empty context, never a denial.
- */
+/** Only public users have a daily limit. A Redis outage skips the budget check alone. */
 export async function readBudgetContext(
   principal: PolicyPrincipal,
   label: string,

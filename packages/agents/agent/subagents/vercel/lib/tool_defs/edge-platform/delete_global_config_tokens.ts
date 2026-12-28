@@ -12,7 +12,7 @@ export const delete_global_config_tokens = defineTool({
     tokens: z.array(z.string()).min(1),
   }),
   execute: async ({ global_config_id, tokens }) => {
-    await vercel().edgeConfig.deleteEdgeConfigTokens({
+    await vercel().globalConfig.deleteEdgeConfigTokens({
       ...TEAM,
       edgeConfigId: global_config_id,
       requestBody: { tokens },

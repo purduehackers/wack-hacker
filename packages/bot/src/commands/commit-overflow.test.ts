@@ -1,7 +1,7 @@
-/* oxlint-disable unicorn/no-null -- the site sends null for absent profile fields and projects. */
 import { describe, expect, test } from "bun:test";
 
 import { UserRole } from "@repo/shared/discord";
+import { jsonCodec, wireNull } from "@repo/shared/json";
 import { z } from "zod";
 
 import { notificationsReply, viewReply } from "./commit-overflow.ts";
@@ -17,12 +17,12 @@ const profile = {
   displayName: "Builder",
   title: "Terminal emulator",
   description: "Writing a terminal emulator.",
-  url: null,
+  url: wireNull,
   thread: "1300000000000000003",
   page: "https://commit.purduehackers.com/@builder",
   threadUrl: "https://discord.com/channels/1/2",
   avatar: "https://commit.purduehackers.com/api/avatar/builder.png",
-  cover: null,
+  cover: wireNull,
   coverDithered: false,
   created: 1,
   start: days[0],
@@ -35,12 +35,14 @@ const profile = {
   recent: [],
 };
 
+const requestSchema = jsonCodec(z.object({ action: z.string() }));
+
 function site(responses: Record<string, Response>) {
   const actions: string[] = [];
   const request = async (_url: string | URL | Request, init?: RequestInit) => {
-    const { action } = z
-      .object({ action: z.string() })
-      .parse(JSON.parse(z.string().parse(init?.body)));
+    const parsed = requestSchema.safeParse(init?.body);
+    if (!parsed.success) return new Response(undefined, { status: 400 });
+    const { action } = parsed.data;
     actions.push(action);
     return responses[action] ?? new Response(undefined, { status: 500 });
   };
@@ -65,7 +67,8 @@ describe("/commit-overflow view", () => {
     const { fetch: fetcher, actions } = site({ profile: json(profile) });
     const reply = await viewReply(me, owner(ME), deps(fetcher));
     expect(actions).toEqual(["profile"]);
-    expect("embeds" in reply && reply.embeds[0]).toMatchObject({
+    const embed = reply.status === "ok" && "embeds" in reply.value && reply.value.embeds[0];
+    expect(embed).toMatchObject({
       title: "Commit Overflow Profile",
       author: { name: "builder", icon_url: owner(ME).avatar },
       fields: [
@@ -78,30 +81,32 @@ describe("/commit-overflow view", () => {
       ],
       footer: { text: "🟩 Commit Overflow 2026" },
     });
-    expect("embeds" in reply && reply.embeds[0]?.footer?.text).not.toContain("America/");
+    expect(embed && embed.footer?.text).not.toContain("America/");
   });
 
   test("only admins can look up someone else", async () => {
     const { fetch: fetcher, actions } = site({ profile: json(profile) });
     const denied = await viewReply(me, owner(THEM), deps(fetcher));
-    expect("content" in denied && denied.content).toContain("Only admins");
+    expect(denied).toMatchObject({ value: { content: expect.stringContaining("Only admins") } });
     expect(actions).toEqual([]);
     const organizer = await viewReply(
       { id: ME, role: UserRole.Organizer },
       owner(THEM),
       deps(fetcher),
     );
-    expect("content" in organizer && organizer.content).toContain("Only admins");
+    expect(organizer).toMatchObject({ value: { content: expect.stringContaining("Only admins") } });
     const admin = await viewReply({ id: ME, role: UserRole.Admin }, owner(THEM), deps(fetcher));
-    expect("embeds" in admin).toBe(true);
+    expect(admin).toMatchObject({ value: { embeds: expect.any(Array) } });
   });
 
   test("respects opt-outs and missing projects", async () => {
-    const { fetch: fetcher } = site({ profile: Response.json(null) });
+    const { fetch: fetcher } = site({ profile: Response.json(wireNull) });
     const off = await viewReply(me, owner(ME), deps(fetcher, [ME]));
-    expect("content" in off && off.content).toContain("publishing is off");
+    expect(off).toMatchObject({ value: { content: expect.stringContaining("publishing is off") } });
     const none = await viewReply(me, owner(ME), deps(fetcher));
-    expect("content" in none && none.content).toContain("No public project yet");
+    expect(none).toMatchObject({
+      value: { content: expect.stringContaining("No public project yet") },
+    });
   });
 
   test("falls back to the text summary on a site without the profile read", async () => {
@@ -111,7 +116,22 @@ describe("/commit-overflow view", () => {
     });
     const reply = await viewReply(me, owner(ME), deps(fetcher));
     expect(actions).toEqual(["profile", "view"]);
-    expect("content" in reply && reply.content).toContain("7 more days to earn the badge.");
+    expect(reply).toMatchObject({
+      value: { content: expect.stringContaining("7 more days to earn the badge.") },
+    });
+  });
+
+  test("reports site and response errors without retrying the legacy action", async () => {
+    for (const response of [
+      new Response(undefined, { status: 503 }),
+      new Response("invalid"),
+      json({}),
+    ]) {
+      const { fetch: fetcher, actions } = site({ profile: response });
+      const reply = await viewReply(me, owner(ME), deps(fetcher));
+      expect(reply).toMatchObject({ status: "error", error: { _tag: "Transient" } });
+      expect(actions).toEqual(["profile"]);
+    }
   });
 });
 

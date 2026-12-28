@@ -1,36 +1,17 @@
+import { turn } from "eve/events";
 import { defineDynamic, defineInstructions } from "eve/instructions";
 
-/**
- * Tell the agent what time it is.
- *
- * `identity.md` says to interpret unqualified clock times in
- * `America/Indiana/Indianapolis`, but nothing ever told the model the current
- * time. Asked to schedule something "five minutes from now" it did the only
- * thing left: called `bash` to run `date -u`, which provisions a Vercel Sandbox
- * to read a clock the runtime already has.
- *
- * Resolved per turn rather than per session. A Discord conversation is one Eve
- * session that can stay open for hours, so a timestamp fixed at `session.started`
- * would be wrong by more than the granularity anything here schedules at. It
- * cannot be a static module either: a module-backed prompt is captured into the
- * compiled manifest at build time and never re-runs, so the whole deployment
- * would share the instant it was built.
- */
-export default defineDynamic({
-  events: {
-    "turn.started": () => {
-      const now = new Date();
-      return defineInstructions({
-        markdown: [
-          "# Now",
-          "",
-          `The current time is ${now.toISOString()}.`,
-          "",
-          "Use it directly for relative times like “in five minutes”. Do not shell",
-          "out to read the clock — that starts a sandbox to learn something you",
-          "already know.",
-        ].join("\n"),
-      });
-    },
-  },
+export default defineDynamic((ctx) => {
+  // Keep the reference time stable across the steps and replays of one request.
+  const startedAt = ctx.turn && turn(ctx.view, ctx.turn.id)?.startedAt;
+  return defineInstructions({
+    content: [
+      "# Now",
+      "",
+      `The current time is ${startedAt ?? ctx.now.toISOString()}.`,
+      "",
+      "Use this time for relative requests like “in five minutes”.",
+      "Do not start a sandbox to read the clock.",
+    ].join("\n"),
+  });
 });

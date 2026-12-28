@@ -1,21 +1,15 @@
 /**
- * What may happen to one dispatch's paint, declared once.
- *
- * A specification like its delivery counterpart; see `./delivery.ts` for why the
- * guards cannot move out of Lua.
- *
- * The lifecycle is short but its terminal states are load-bearing, because they
- * are what release the delivery. `applied` means Discord shows the final state;
- * `discarded` means it never can — a message deleted underneath us, or a 4xx that
- * will not improve on retry.
+ * @fileoverview The render model checks when a delivery can finish.
+ * Discord shows the final state on success. A permanent failure, such as
+ * a missing message, also lets the renderer release the delivery.
  */
 
 import { setup } from "xstate";
 
 export const RenderPhase = {
-  /** Desired state published, nothing holds the paint. */
+  /** A renderer can claim the latest intent. */
   Unclaimed: "unclaimed",
-  /** A renderer holds the lease and is writing to Discord. */
+  /** A renderer holds the lease for Discord writes. */
   Claimed: "claimed",
   Applied: "applied",
   Discarded: "discarded",
@@ -24,11 +18,7 @@ export const RenderPhase = {
 export type RenderPhase = (typeof RenderPhase)[keyof typeof RenderPhase];
 
 export interface RenderContext {
-  /**
-   * A paint that finishes behind the desired revision is not finished: the
-   * renderer goes back to unclaimed so the sweep drains the rest, which is the
-   * `"newer"` result the bot loops on.
-   */
+  /** A newer intent sends the dispatch back to the queue for another render. */
   readonly desiredRevision: number;
   readonly appliedRevision: number;
   /** Only a terminal intent produces a terminal paint. */
@@ -58,8 +48,7 @@ export const renderMachine = setup({
     [RenderPhase.Unclaimed]: {
       on: {
         CLAIM: RenderPhase.Claimed,
-        // A newer revision arrives while nothing holds the paint; still nothing
-        // to release, so this only moves the target.
+        // A new intent leaves the lease open for the next renderer.
         PUBLISH: RenderPhase.Unclaimed,
         DISCARD: RenderPhase.Discarded,
       },
@@ -68,17 +57,15 @@ export const renderMachine = setup({
       on: {
         SETTLE: [
           { target: RenderPhase.Applied, guard: "settled" },
-          // Caught up but not terminal, or overtaken mid-paint: drop the lease
-          // and let the sweep pick the dispatch up again.
+          // Release the lease so the sweep can pick up later revisions.
           { target: RenderPhase.Unclaimed },
         ],
         RELEASE: RenderPhase.Unclaimed,
         DISCARD: RenderPhase.Discarded,
       },
     },
-    // Both terminal states are re-enterable: publishing a newer revision clears
-    // the outcome and puts the dispatch back in play, which is what lets a turn
-    // park, resume, and paint again under one dispatch.
+    // A resumed turn can publish again under the same dispatch.
+    // The new revision clears either previous outcome.
     [RenderPhase.Applied]: {
       on: { PUBLISH: RenderPhase.Unclaimed, DISCARD: RenderPhase.Discarded },
     },

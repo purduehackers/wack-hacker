@@ -1,17 +1,12 @@
 /**
- * The bot's single reconciler for queueing, rendering, HITL, reset, and schedules.
- *
- * This file owns only the mutable lifecycle state — started/stopped, the two
- * pending sets, and the sweep scheduler. The work itself lives beside it:
- * `render.ts` paints a dispatch, `queue.ts` holds the inbound operations, and
- * `sweep.ts` is the recovery loop. They receive that state explicitly through
- * `FlowRuntime` rather than closing over it, which is what keeps them separable.
+ * @fileoverview Manage the lifecycle of the bot's conversation reconciler.
  */
 
-import type { Result } from "@repo/shared/result";
 import type { MessagePayload } from "@repo/shared/wire";
+import { Result } from "better-result";
 
 import type { AgentError } from "../../agent/client.ts";
+import { createCancellationQueue } from "./cancel.ts";
 import { admitScheduledFire, answerHitl, resetAndKick, submitMessage } from "./queue.ts";
 import { stopAllFollowers } from "./subagent-follower.ts";
 import { awaitSweepDrain, sweepOnce } from "./sweep.ts";
@@ -27,6 +22,7 @@ export type {
 
 const RECOVERY_INTERVAL_MS = 15_000;
 
+/** Combine incoming requests and periodic recovery into one sweep at a time. */
 export function createConversationFlow(deps: ConversationFlowDeps): ConversationFlow {
   const pendingDispatches = new Set<string>();
   const pendingContinuations = new Set<string>();
@@ -36,6 +32,7 @@ export function createConversationFlow(deps: ConversationFlowDeps): Conversation
   let sweepScheduled = false;
   let sweepRunning: Promise<void> | undefined;
   let recoveryTimer: ReturnType<typeof setInterval> | undefined;
+  const cancellations = createCancellationQueue(deps, () => stopped);
   const runtime: FlowRuntime = {
     deps,
     pendingDispatches,
@@ -48,6 +45,7 @@ export function createConversationFlow(deps: ConversationFlowDeps): Conversation
   }
 
   async function drainSweeps(): Promise<void> {
+    cancellations.wake();
     if (sweepRunning) return sweepRunning;
     sweepRunning = (async () => {
       do {
@@ -67,8 +65,10 @@ export function createConversationFlow(deps: ConversationFlowDeps): Conversation
     sweepScheduled = true;
     queueMicrotask(() => {
       sweepScheduled = false;
-      void drainSweeps().catch((cause: unknown) => {
-        deps.reporter.captureDefect(cause, { op: "agent.router.recovery" });
+      void Result.tryPromise(drainSweeps).then((outcome) => {
+        if (Result.isError(outcome)) {
+          deps.reporter.captureDefect(outcome.error.cause, { op: "agent.router.recovery" });
+        }
       });
     });
   }
@@ -77,6 +77,12 @@ export function createConversationFlow(deps: ConversationFlowDeps): Conversation
     submit,
     reset: (payload) => resetAndKick(runtime, payload),
     answer: (answer) => answerHitl(deps, answer),
+    supportsCancel: (target) => deps.eve.supportsCancel(target),
+    cancel: (payload) =>
+      cancellations.request(payload).finally(() => {
+        pendingDispatches.add(payload.dispatchId);
+        scheduleSweep();
+      }),
     admitSchedule: (payload) => admitScheduledFire(deps, payload, submit),
     wake: (hint = {}) => {
       if (stopped) return;
@@ -101,12 +107,12 @@ export function createConversationFlow(deps: ConversationFlowDeps): Conversation
     stop: async () => {
       if (stopped) return;
       stopped = true;
-      // Child streams are held open by this process; nothing else will drop
-      // them, and a half-read stream would keep a lease alive past shutdown.
+      // Close child streams so a half-read stream cannot renew its lease during shutdown.
       stopAllFollowers();
       if (recoveryTimer) clearInterval(recoveryTimer);
-      if (!sweepRunning) return;
-      await awaitSweepDrain(sweepRunning);
+      await awaitSweepDrain(
+        Promise.all([sweepRunning, cancellations.drain()]).then(() => undefined),
+      );
     },
   };
 }

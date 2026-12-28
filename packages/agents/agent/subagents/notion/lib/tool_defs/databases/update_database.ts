@@ -1,13 +1,10 @@
-import type {
-  UpdateDatabaseParameters,
-  UpdateDataSourceParameters,
-} from "@notionhq/client/build/src/api-endpoints";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { toolJsonObject } from "../../../../../lib/schema.ts";
-import { firstDataSourceId, notion, richTextToPlain } from "../../client.ts";
-import { isUpdateDataSourceProperties } from "../../notion-input.ts";
+import { notion, resolveDataSourceId, richTextToPlain } from "../../client.ts";
+import { invalidNotionInput, isUpdateDataSourceProperties } from "../../notion-input.ts";
 
 export const update_database = defineTool({
   description: `Update a database's title or property schema. To add a property, include it in properties. To rename, use the property ID as the key. To delete, set the property to null.`,
@@ -20,22 +17,19 @@ export const update_database = defineTool({
       .describe("Properties to add, update, or remove (set to null)"),
   }),
   execute: async ({ database_id, title, properties }) => {
-    if (properties !== undefined && !isUpdateDataSourceProperties(properties)) {
-      return { error: "Invalid Notion data-source property update" };
-    }
-    const current = await notion.databases.retrieve({ database_id });
     if (properties !== undefined) {
-      const dataSourceParams: UpdateDataSourceParameters = {
-        data_source_id: firstDataSourceId(current),
-        properties,
-      };
-      await notion.dataSources.update(dataSourceParams);
+      if (!isUpdateDataSourceProperties(properties)) {
+        return invalidNotionInput(
+          "Use a column definition, a rename or an explicit null for deletion",
+        );
+      }
+      const source = await resolveDataSourceId(database_id);
+      if (Result.isError(source)) return source;
+      await notion.dataSources.update({ data_source_id: source.value, properties });
     }
-    const databaseParams: UpdateDatabaseParameters = {
-      database_id,
-      ...(title === undefined ? {} : { title: [{ text: { content: title } }] }),
-    };
-    if (title !== undefined) await notion.databases.update(databaseParams);
+    if (title !== undefined) {
+      await notion.databases.update({ database_id, title: [{ text: { content: title } }] });
+    }
     const db = await notion.databases.retrieve({ database_id });
     return {
       id: db.id,

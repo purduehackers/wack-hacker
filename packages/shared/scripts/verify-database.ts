@@ -1,37 +1,70 @@
 #!/usr/bin/env bun
 
+/** @fileoverview Check database integrity, the applied migration and the columns the agent requires. */
+
 import { createClient } from "@libsql/client";
-import type { Row } from "@libsql/client";
-import { readMigrationFiles } from "drizzle-orm/migrator";
+import type { Client } from "@libsql/client";
+import { Result } from "better-result";
+import type { MigrationMeta } from "drizzle-orm/migrator";
 import { z } from "zod";
 
 import { tursoEnv } from "../src/env/scripts.ts";
+import { InvalidInput, messageOf } from "../src/errors.ts";
+import { repositoryMigrations } from "./migrations.ts";
 
-const { url, authToken } = tursoEnv();
-const client = createClient(authToken === undefined ? { url } : { url, authToken });
+const requiredColumns = {
+  action_audit: ["id", "at", "user_id", "tool", "decision"],
+  agent_artifacts: ["id", "dispatch_id", "pathname"],
+  buffer_operations: ["id", "operation", "input_hash", "status", "result", "created_at"],
+  buffer_snapshots: ["id", "organization_id", "observed_at", "status", "data"],
+  agent_workspaces: [
+    "scope",
+    "generation",
+    "revision",
+    "commit_id",
+    "snapshot",
+    "deleted",
+    "updated_at",
+    "receipt_count",
+    "receipt_bytes",
+    "terminal",
+  ],
+  agent_workspace_operations: [
+    "scope",
+    "generation",
+    "operation_key",
+    "owner",
+    "fingerprint",
+    "result",
+    "created_at",
+  ],
+  scheduled_tasks: [
+    "id",
+    "owner_id",
+    "channel_id",
+    "action_type",
+    "prompt",
+    "status",
+    "next_run_at",
+    "available_at",
+    "lease_token",
+    "lease_expires_at",
+    "attempt_count",
+    "last_error",
+  ],
+  shopping_carts: ["id", "created_at", "updated_at"],
+} as const;
 
-const migrations = readMigrationFiles({
-  migrationsFolder: new URL("../migrations", import.meta.url).pathname,
-}).sort((left, right) => left.folderMillis - right.folderMillis);
-const latest = migrations.at(-1);
-if (latest === undefined) throw new Error("repository has no database migrations");
-
-/** `PRAGMA table_info` names every column; a non-string means a broken driver. */
-const columnNameSchema = z.string();
-
-function rowName(row: Row): string {
-  const name = columnNameSchema.safeParse(row["name"]);
-  if (!name.success) throw new Error("SQLite returned a malformed column name");
-  return name.data;
+function invalidDatabase(issue: string) {
+  return new InvalidInput({ subject: "database", issues: [issue] });
 }
 
-try {
+async function verify(client: Client, latest: MigrationMeta) {
   const quickCheck = await client.execute("PRAGMA quick_check");
-  if (
-    quickCheck.rows.length !== 1 ||
-    Object.values(quickCheck.rows[0] ?? {}).some((value) => value !== "ok")
-  ) {
-    throw new Error(`PRAGMA quick_check failed: ${JSON.stringify(quickCheck.rows)}`);
+  if (quickCheck.rows.length !== 1 || quickCheck.rows[0]?.["quick_check"] !== "ok") {
+    return Result.err(
+      invalidDatabase(`PRAGMA quick_check failed: ${JSON.stringify(quickCheck.rows)}`),
+    );
   }
 
   const ledger = await client.execute(
@@ -45,43 +78,54 @@ try {
     latestRows[0]?.["hash"] !== latest.hash ||
     ledger.rows.some(({ created_at }) => Number(created_at) > latest.folderMillis)
   ) {
-    throw new Error("database migration ledger does not end at the reviewed repository migration");
+    return Result.err(
+      invalidDatabase(
+        "database migration ledger does not end at the reviewed repository migration",
+      ),
+    );
   }
 
-  const requiredColumns = {
-    action_audit: ["id", "at", "user_id", "tool", "decision"],
-    scheduled_tasks: [
-      "id",
-      "owner_id",
-      "channel_id",
-      "action_type",
-      "prompt",
-      "status",
-      "next_run_at",
-      "available_at",
-      "lease_token",
-      "lease_expires_at",
-      "attempt_count",
-      "last_error",
-    ],
-    shopping_carts: ["id", "created_at", "updated_at"],
-  } as const;
   for (const [table, required] of Object.entries(requiredColumns)) {
     const result = await client.execute(`PRAGMA table_info(${table})`);
-    const actual = new Set(result.rows.map(rowName));
+    const names = z.array(z.string()).safeParse(result.rows.map((row) => row["name"]));
+    if (!names.success)
+      return Result.err(invalidDatabase("SQLite returned a malformed column name"));
+    const actual = new Set(names.data);
     const missing = required.filter((column) => !actual.has(column));
-    if (missing.length > 0) throw new Error(`${table} is missing columns: ${missing.join(", ")}`);
+    if (missing.length > 0)
+      return Result.err(invalidDatabase(`${table} is missing columns: ${missing.join(", ")}`));
   }
 
-  console.info(
-    JSON.stringify({
-      ok: true,
-      migrationCreatedAt: latest.folderMillis,
-      migrationHash: latest.hash,
-      ledgerEntries: ledger.rows.length,
-      quickCheck: "ok",
-    }),
-  );
-} finally {
-  client.close();
+  return Result.ok({
+    ok: true,
+    migrationCreatedAt: latest.folderMillis,
+    migrationHash: latest.hash,
+    ledgerEntries: ledger.rows.length,
+    quickCheck: "ok",
+  });
+}
+
+const migrations = repositoryMigrations();
+if (migrations.isErr()) {
+  console.error(migrations.error.message);
+  process.exit(1);
+}
+const { url, authToken } = tursoEnv();
+const check = await Result.tryPromise({
+  try: async () => {
+    const client = createClient(authToken === undefined ? { url } : { url, authToken });
+    try {
+      return await verify(client, migrations.value.latest);
+    } finally {
+      client.close();
+    }
+  },
+  catch: (cause) => invalidDatabase(messageOf(cause)),
+});
+const result = check.isErr() ? check : check.value;
+if (result.isErr()) {
+  console.error(result.error.message);
+  process.exitCode = 1;
+} else {
+  console.info(JSON.stringify(result.value));
 }

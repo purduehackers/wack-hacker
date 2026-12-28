@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { hcbGet, hcbTxnUrl } from "../../client.ts";
-import { hcbTransactionSchema, type HcbTransaction } from "../../constants.ts";
+import { hcbGet } from "../../client.ts";
+import { hcbTransactionSchema, hcbTxnUrl } from "../../records.ts";
 
 export const get_receipt_status = defineTool({
   description:
@@ -12,18 +12,14 @@ export const get_receipt_status = defineTool({
     id: z.string().describe("HCB transaction id"),
   }),
   execute: async ({ id }) => {
-    const data: HcbTransaction = await hcbGet(
-      `/transactions/${id}`,
-      undefined,
-      hcbTransactionSchema,
-    );
-    return {
+    const result = await hcbGet(`/transactions/${id}`, undefined, hcbTransactionSchema);
+    return result.map((data) => ({
       id,
       receipts: {
         count: data.receipts?.count ?? 0,
         missing: data.receipts?.missing ?? false,
       },
       href: hcbTxnUrl(id),
-    };
+    }));
   },
 });

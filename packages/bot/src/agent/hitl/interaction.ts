@@ -1,7 +1,11 @@
+/**
+ * @fileoverview Validate Discord interactions against the current render.
+ * Only Eve can settle a request. The bot confirms submission privately.
+ */
+
 import type { ConversationStore } from "@repo/shared/conversations";
 import { roleAtLeast, roleFromMemberRoles, UserRole } from "@repo/shared/discord";
 import { messageOf, tagOf } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
 import type { Reporter } from "@repo/shared/result/observe";
 import { sliceText } from "@repo/shared/text";
 import type {
@@ -12,6 +16,7 @@ import type {
   RenderInputRequest,
   RenderTarget,
 } from "@repo/shared/wire";
+import { Result, TaggedError } from "better-result";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -25,15 +30,17 @@ import type { GuildMember, Interaction } from "discord.js";
 
 import { activeTraceparent } from "../../framework/observability.ts";
 import type { ConversationFlow } from "../../utils/conversation/index.ts";
+import { toDiscordError } from "../render/discord-error.ts";
 import { modalCustomId, parseLocator } from "./components.ts";
 import type { HitlLocator } from "./components.ts";
 
 const ANSWER_FIELD_ID = "answer";
+type InputLocator = Extract<HitlLocator, { readonly kind: "input" }>;
 
 interface HitlInteractionDeps {
-  readonly flow: ConversationFlow;
-  readonly renders: ConversationStore["renders"];
-  readonly challenges: ConversationStore["authorizationChallenges"];
+  readonly flow: Pick<ConversationFlow, "answer">;
+  readonly renders: Pick<ConversationStore["renders"], "intent" | "target" | "projection">;
+  readonly challenges: Pick<ConversationStore["authorizationChallenges"], "challenge">;
   readonly reporter: Reporter;
   readonly guildId: string;
 }
@@ -51,8 +58,21 @@ function memberRoles(member: GuildMember | undefined, guildId: string): string[]
   return [...(member?.roles.cache.keys() ?? [])].filter((roleId) => roleId !== guildId);
 }
 
-async function principalOf(interaction: Interaction, guildId: string): Promise<Principal> {
-  const member = await interaction.guild?.members.fetch(interaction.user.id).catch(() => undefined);
+async function fetchMember(interaction: Interaction, userId: string, force: boolean) {
+  const result = await Result.tryPromise({
+    try: async () => interaction.guild?.members.fetch({ user: userId, force }),
+    catch: toDiscordError("fetch member roles for an agent request"),
+  });
+  // Missing membership never grants a role.
+  return result.unwrapOr(undefined);
+}
+
+async function principalOf(
+  interaction: Interaction,
+  guildId: string,
+  refresh: boolean,
+): Promise<Principal> {
+  const member = await fetchMember(interaction, interaction.user.id, refresh);
   return {
     userId: interaction.user.id,
     username: interaction.user.username,
@@ -66,7 +86,7 @@ async function ephemeral(interaction: Interaction, content: string): Promise<voi
   await interaction.editReply({ content, components: [], allowedMentions: { parse: [] } });
 }
 
-function modalFor(locator: Extract<HitlLocator, { readonly kind: "input" }>): ModalBuilder {
+function modalFor(locator: InputLocator): ModalBuilder {
   const input = new TextInputBuilder()
     .setCustomId(ANSWER_FIELD_ID)
     .setLabel("Your answer")
@@ -124,141 +144,114 @@ async function revealAuthorization(
   });
 }
 
-function selectedOptionIndex(
-  interaction: Interaction,
-  locator: Extract<HitlLocator, { readonly kind: "input" }>,
-): number | undefined {
-  if (locator.action === "option" && interaction.isButton()) return locator.index;
-  if (locator.action !== "select" || !interaction.isStringSelectMenu()) return undefined;
-  const selected =
-    interaction.values.length === 1 ? /^o(\d+)$/u.exec(interaction.values[0] ?? "") : undefined;
-  const index = selected === null || selected === undefined ? undefined : Number(selected[1]);
-  if (index === undefined || !Number.isSafeInteger(index)) return undefined;
-  const chunkStart = locator.index;
-  return chunkStart !== undefined && index >= chunkStart && index < chunkStart + 25
-    ? index
-    : undefined;
+class InputRejected extends TaggedError("InputRejected")<{ message: string }> {}
+
+function rejectInput(message: string) {
+  return Result.err(new InputRejected({ message }));
 }
 
-function freeformAnswer(
-  interaction: Interaction,
-  locator: Extract<HitlLocator, { readonly kind: "input" }>,
-): string | undefined {
-  if (locator.action !== "modal" || !interaction.isModalSubmit()) return undefined;
-  const answer = interaction.fields.getTextInputValue(ANSWER_FIELD_ID).trim();
-  return answer === "" ? undefined : answer;
-}
+type Answer = { readonly freeform: string } | { readonly optionId: string };
 
-function messageIdOf(interaction: Interaction): string | undefined {
-  if (interaction.isButton() || interaction.isStringSelectMenu()) return interaction.message.id;
-  return undefined;
+function submittedAnswer(
+  interaction: Interaction,
+  locator: InputLocator,
+  request: RenderInputRequest,
+): Result<Answer, InputRejected> {
+  const invalid = "That answer is not valid for this request.";
+  const options = request.options ?? [];
+  if (locator.action === "modal" && interaction.isModalSubmit()) {
+    if (request.kind !== "question" || (!request.allowFreeform && options.length > 0)) {
+      return rejectInput(invalid);
+    }
+    const freeform = interaction.fields.getTextInputValue(ANSWER_FIELD_ID).trim();
+    return freeform === "" ? rejectInput(invalid) : Result.ok({ freeform });
+  }
+
+  let index = locator.index;
+  if (index === undefined) return rejectInput(invalid);
+  if (locator.action === "select" && interaction.isStringSelectMenu()) {
+    if (interaction.values.length !== 1) return rejectInput(invalid);
+    const match = /^o(\d+)$/u.exec(interaction.values[0] ?? "");
+    const selected = Number(match?.[1]);
+    if (!Number.isSafeInteger(selected) || selected < index || selected >= index + 25) {
+      return rejectInput(invalid);
+    }
+    index = selected;
+  } else if (locator.action !== "option" || !interaction.isButton()) {
+    return rejectInput(invalid);
+  }
+  const optionId = options[index]?.id;
+  return optionId === undefined ? rejectInput(invalid) : Result.ok({ optionId });
 }
 
 interface LoadedInput {
   readonly request: RenderInputRequest;
   readonly continuationKey: string;
   readonly authChannelId: string;
-  readonly authThreadId?: string;
+  readonly authThreadId: string | undefined;
   readonly principal: Principal;
-  readonly approvalRequester?: InteractionPayload["approvalRequester"];
+  readonly approvalRequester: InteractionPayload["approvalRequester"];
 }
 
-/** Either the admitted request or the ephemeral message explaining the refusal. */
-type LoadInputOutcome =
-  | { readonly ok: true; readonly input: LoadedInput }
-  | { readonly ok: false; readonly rejection: string };
-
-function rejectInput(rejection: string): LoadInputOutcome {
-  return { ok: false, rejection };
-}
-
-/** Either the approver context to record, or the ephemeral message explaining the refusal. */
-type ApproverOutcome =
-  | { readonly ok: true; readonly approvalRequester: LoadedInput["approvalRequester"] }
-  | { readonly ok: false; readonly rejection: string };
-
-/**
- * Decides whether this interaction's user is allowed to answer the request.
- *
- * A second-party approval needs two distinct people who both still hold the
- * minimum role — the original requester's authority is re-checked here, because
- * it may have been revoked since the request was raised. Every other request is
- * answerable only by the person it was addressed to.
- */
+/** Recheck both roles because the requester may have lost access since opening the request. */
 async function resolveApprover(
   deps: HitlInteractionDeps,
   interaction: Interaction,
   request: RenderInputRequest,
   target: RenderTarget,
   principal: Principal,
-): Promise<ApproverOutcome> {
+): Promise<Result<LoadedInput["approvalRequester"], InputRejected>> {
   if (request.approvalMode === "second-party") {
     const minimum = request.approverMinRole === "admin" ? UserRole.Admin : UserRole.Organizer;
-    const requesterMember = await interaction.guild?.members
-      .fetch(target.requesterUserId)
-      .catch(() => undefined);
+    const requesterMember = await fetchMember(interaction, target.requesterUserId, true);
     const requesterRoles = memberRoles(requesterMember, deps.guildId);
     if (!roleAtLeast(roleFromMemberRoles(requesterRoles), minimum)) {
-      return { ok: false, rejection: "The requester is no longer authorized for this action." };
+      return rejectInput("The requester is no longer authorized for this action.");
     }
     if (
       interaction.user.id === target.requesterUserId ||
       !roleAtLeast(roleFromMemberRoles(principal.memberRoles), minimum)
     ) {
-      return { ok: false, rejection: `A different ${minimum} must answer this approval request.` };
+      return rejectInput(`A different ${minimum} must answer this approval request.`);
     }
-    return {
-      ok: true,
-      approvalRequester: { userId: target.requesterUserId, memberRoles: requesterRoles },
-    };
+    return Result.ok({ userId: target.requesterUserId, memberRoles: requesterRoles });
   }
 
   if (
     interaction.user.id !== target.requesterUserId ||
     interaction.user.id !== request.recipientUserId
   ) {
-    return {
-      ok: false,
-      rejection: "Only the person who started this turn can answer this request.",
-    };
+    return rejectInput("Only the person who started this turn can answer this request.");
   }
-  return { ok: true, approvalRequester: undefined };
+  return Result.ok(undefined);
 }
 
-/**
- * Confirms the interaction came from the message that currently carries the
- * render, so a click on a superseded message cannot answer a live request.
- */
+/** Reject clicks on superseded messages even when the underlying question stays open. */
 async function checkSourceMessage(
   deps: HitlInteractionDeps,
   interaction: Interaction,
-  locator: Extract<HitlLocator, { readonly kind: "input" }>,
+  locator: InputLocator,
   target: RenderTarget,
-): Promise<string | undefined> {
-  const sourceMessageId = messageIdOf(interaction);
-  if (sourceMessageId === undefined) return undefined;
+): Promise<Result<undefined, InputRejected>> {
+  if (!interaction.isMessageComponent()) return Result.ok(undefined);
 
   const projection = await deps.renders.projection(locator.dispatchId, target.anchorMessageId);
   if (Result.isError(projection)) {
     report(deps, "agent.hitl.decode-projection", projection.error);
-    return "This input request is temporarily unavailable.";
+    return rejectInput("This input request is temporarily unavailable.");
   }
-  // The request now lives on its own message so its mention actually notifies.
-  // Older projections have no `hitlMessageId` and still carry their buttons on
-  // the anchor, so both are accepted rather than invalidating a live request
-  // that was rendered before this shipped.
+  // Older renders put the controls on the anchor message.
   const carrier = projection.value.hitlMessageId ?? projection.value.anchorMessageId;
-  if (carrier !== sourceMessageId) {
-    return "This input request is no longer active.";
-  }
-  return undefined;
+  return carrier === interaction.message.id
+    ? Result.ok(undefined)
+    : rejectInput("This input request is no longer active.");
 }
 
 async function loadInput(
   deps: HitlInteractionDeps,
   interaction: Interaction,
-  locator: Extract<HitlLocator, { readonly kind: "input" }>,
-): Promise<LoadInputOutcome> {
+  locator: InputLocator,
+): Promise<Result<LoadedInput, InputRejected>> {
   const [intentResult, targetResult] = await Promise.all([
     deps.renders.intent(locator.dispatchId),
     deps.renders.target(locator.dispatchId),
@@ -291,51 +284,41 @@ async function loadInput(
     return rejectInput("This input request is not valid in this channel.");
   }
 
-  const principal = await principalOf(interaction, deps.guildId);
+  const principal = await principalOf(
+    interaction,
+    deps.guildId,
+    request.approvalMode === "second-party",
+  );
   const approver = await resolveApprover(deps, interaction, request, target, principal);
-  if (!approver.ok) return rejectInput(approver.rejection);
-  const { approvalRequester } = approver;
-
-  const staleSource = await checkSourceMessage(deps, interaction, locator, target);
-  if (staleSource !== undefined) return rejectInput(staleSource);
-  return {
-    ok: true,
-    input: {
-      request,
-      continuationKey: intent.continuationKey,
-      authChannelId: target.authChannelId,
-      ...(target.authThreadId === undefined ? {} : { authThreadId: target.authThreadId }),
-      principal,
-      ...(approvalRequester === undefined ? {} : { approvalRequester }),
-    },
-  };
+  if (Result.isError(approver)) return approver;
+  const source = await checkSourceMessage(deps, interaction, locator, target);
+  if (Result.isError(source)) return source;
+  return Result.ok({
+    request,
+    continuationKey: intent.continuationKey,
+    authChannelId: target.authChannelId,
+    authThreadId: target.authThreadId,
+    principal,
+    approvalRequester: approver.value,
+  });
 }
 
 async function handleInput(
   deps: HitlInteractionDeps,
   interaction: Interaction,
-  locator: Extract<HitlLocator, { readonly kind: "input" }>,
+  locator: InputLocator,
 ): Promise<void> {
   const outcome = await loadInput(deps, interaction, locator);
-  if (!outcome.ok) {
-    await ephemeral(interaction, outcome.rejection);
+  if (Result.isError(outcome)) {
+    await ephemeral(interaction, outcome.error.message);
     return;
   }
 
-  const loaded = outcome.input;
+  const loaded = outcome.value;
   const { request } = loaded;
-  const optionIndex = selectedOptionIndex(interaction, locator);
-  const freeform = freeformAnswer(interaction, locator);
-  const options = request.options ?? [];
-  const optionId = optionIndex === undefined ? undefined : options[optionIndex]?.id;
-  const freeformAllowed =
-    request.kind === "question" && (request.allowFreeform || options.length === 0);
-  if (
-    (optionId === undefined && freeform === undefined) ||
-    (optionId !== undefined && freeform !== undefined) ||
-    (freeform !== undefined && !freeformAllowed)
-  ) {
-    await ephemeral(interaction, "That answer is not valid for this request.");
+  const answer = submittedAnswer(interaction, locator, request);
+  if (Result.isError(answer)) {
+    await ephemeral(interaction, answer.error.message);
     return;
   }
 
@@ -357,13 +340,11 @@ async function handleInput(
       renderRevision: locator.revision,
       requestId: request.requestId,
       authChannelId: loaded.authChannelId,
-      ...(loaded.authThreadId === undefined ? {} : { authThreadId: loaded.authThreadId }),
-      ...(optionId === undefined ? { freeform } : { optionId }),
+      authThreadId: loaded.authThreadId,
+      ...answer.value,
       principal: loaded.principal,
-      ...(loaded.approvalRequester === undefined
-        ? {}
-        : { approvalRequester: loaded.approvalRequester }),
-      ...(traceparent === undefined ? {} : { traceparent }),
+      approvalRequester: loaded.approvalRequester,
+      traceparent,
     },
   });
   if (answered.status === "taken" || answered.status === "stale") {
@@ -383,52 +364,9 @@ async function handleInput(
     );
     return;
   }
-  await settleRequestMessage(interaction, request, optionId, freeform);
-}
-
-/**
- * Turn the request into a record of what was decided.
- *
- * The prompt stays, the controls go, and a line naming the answer and who gave
- * it is appended. Previously the message kept its live buttons and the only
- * feedback was an ephemeral "Your answer was sent." that nobody else could see
- * and that vanished on dismiss, so the thread was left showing an open question
- * that had already been answered.
- *
- * The source message is edited directly rather than through `editReply`: the
- * interaction is deferred as an ephemeral reply before the locator is even
- * parsed, so `editReply` addresses that hidden reply. Deleting it afterwards is
- * what removes the receipt.
- */
-async function settleRequestMessage(
-  interaction: Interaction,
-  request: RenderInputRequest,
-  optionId: string | undefined,
-  freeform: string | undefined,
-): Promise<void> {
-  if (!interaction.isRepliable()) return;
-  const source = interaction.isMessageComponent()
-    ? interaction.message
-    : interaction.isModalSubmit()
-      ? (interaction.message ?? undefined)
-      : undefined;
-  if (source === undefined) {
-    await ephemeral(interaction, "Your answer was sent.");
-    return;
-  }
-  const chosen = (request.options ?? []).find((option) => option.id === optionId);
-  const answer =
-    chosen === undefined
-      ? freeform === undefined
-        ? "answered"
-        : `answered: ${sliceText(freeform, 200)}`
-      : chosen.label;
-  await source.edit({
-    content: `${source.content}\n-# ${answer} — <@${interaction.user.id}>`,
-    components: [],
-    allowedMentions: { parse: [] },
-  });
-  await interaction.deleteReply();
+  // Eve can reject the submission and refresh the controls before the HTTP receipt arrives.
+  // Let the renderer own the public message in either order.
+  await ephemeral(interaction, "Response submitted.");
 }
 
 async function handleAuthorization(
@@ -465,13 +403,12 @@ async function handleAuthorization(
     await ephemeral(interaction, "This authorization challenge has expired or completed.");
     return;
   }
-  const sourceMessageId = messageIdOf(interaction);
   if (
     interaction.guildId !== deps.guildId ||
     interaction.channelId !== target.channelId ||
     interaction.user.id !== target.requesterUserId ||
     interaction.user.id !== authorization.recipientUserId ||
-    sourceMessageId === undefined
+    !interaction.isMessageComponent()
   ) {
     await ephemeral(interaction, "Only the person who started this turn can open this connection.");
     return;
@@ -482,11 +419,9 @@ async function handleAuthorization(
     await ephemeral(interaction, "This authorization challenge is temporarily unavailable.");
     return;
   }
-  // The same carrier rule as an input request: the anchor is written with no
-  // components at all, so a Connect button is always on the HITL message.
-  // Comparing against the anchor refused every click.
+  // Older renders put the controls on the anchor message.
   const carrier = projection.value.hitlMessageId ?? projection.value.anchorMessageId;
-  if (carrier !== sourceMessageId) {
+  if (carrier !== interaction.message.id) {
     await ephemeral(interaction, "This authorization challenge is no longer active.");
     return;
   }
@@ -503,6 +438,7 @@ async function handleAuthorization(
   await revealAuthorization(interaction, authorization, challenge.value);
 }
 
+/** Handle only our own controls so the dispatcher can route other interactions. */
 export function createHitlInteractionHandler(deps: HitlInteractionDeps) {
   return async (interaction: Interaction): Promise<boolean> => {
     const customId =
@@ -512,29 +448,41 @@ export function createHitlInteractionHandler(deps: HitlInteractionDeps) {
     if (customId === undefined || !customId.startsWith("eve-hitl:")) return false;
     const locator = parseLocator(customId);
 
-    if (locator?.kind === "input" && locator.action === "freeform" && interaction.isButton()) {
-      await interaction.showModal(modalFor(locator));
-      return true;
-    }
+    const handled = await Result.tryPromise({
+      try: async () => {
+        if (
+          Result.isOk(locator) &&
+          locator.value.kind === "input" &&
+          locator.value.action === "freeform" &&
+          interaction.isButton()
+        ) {
+          await interaction.showModal(modalFor(locator.value));
+          return;
+        }
 
-    if (!interaction.isRepliable()) return true;
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    if (locator === undefined) {
-      await ephemeral(interaction, "This agent control is malformed or no longer supported.");
-      return true;
-    }
-
-    try {
-      if (locator.kind === "authorization") {
-        await handleAuthorization(deps, interaction, locator);
-      } else {
-        await handleInput(deps, interaction, locator);
+        if (!interaction.isRepliable()) return;
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (Result.isError(locator)) {
+          await ephemeral(interaction, "This agent control is malformed or no longer supported.");
+          return;
+        }
+        if (locator.value.kind === "authorization") {
+          await handleAuthorization(deps, interaction, locator.value);
+        } else {
+          await handleInput(deps, interaction, locator.value);
+        }
+      },
+      catch: toDiscordError("handle agent interaction"),
+    });
+    if (Result.isError(handled)) {
+      report(deps, "agent.hitl.handle", handled.error);
+      if (interaction.isRepliable() && interaction.deferred) {
+        const notified = await Result.tryPromise({
+          try: () => ephemeral(interaction, "This request is temporarily unavailable."),
+          catch: toDiscordError("send interaction error"),
+        });
+        if (Result.isError(notified)) report(deps, "agent.hitl.notify", notified.error);
       }
-    } catch (error) {
-      report(deps, "agent.hitl.handle", error);
-      await ephemeral(interaction, "This request is temporarily unavailable.").catch(
-        () => undefined,
-      );
     }
     return true;
   };

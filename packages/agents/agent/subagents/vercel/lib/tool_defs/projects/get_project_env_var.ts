@@ -3,10 +3,10 @@ import { z } from "zod";
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { vercel } from "../../client.ts";
 import { TEAM } from "../../constants.ts";
+import { serializeEnvMetadata } from "../../redaction.ts";
 
 export const get_project_env_var = defineTool({
-  description:
-    "Retrieve a single environment variable by its id, **including its decrypted value**. Use sparingly.",
+  description: "Retrieve a single environment variable’s metadata by id. Omit its value.",
   access: { risk: "read" },
   input: z.strictObject({
     project_id_or_name: z.string(),
@@ -18,6 +18,6 @@ export const get_project_env_var = defineTool({
       idOrName: project_id_or_name,
       id: env_var_id,
     });
-    return JSON.stringify(result);
+    return serializeEnvMetadata(result);
   },
 });

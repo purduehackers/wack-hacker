@@ -2,11 +2,13 @@
 
 AI agent for [Purdue Hackers](https://purduehackers.com), living in Discord. Mention it in a thread and it can read and act across the services the club runs on — GitHub, Linear, Notion, Vercel, Sentry, Figma, the CMS, the bank — without anyone leaving the channel.
 
-- **Talk to your tools.** 726 provider tools behind 118 role-gated skills, in one conversation, including the complete public Buffer API.
-- **Conversations survive everything.** Threads persist across messages, restarts and deploys. Come back hours later and pick up where you left off.
-- **Permissions follow your Discord role.** Public users get safe reads; organizers unlock writes; admins get destructive operations. Every decision is fail-closed and audited.
-- **It schedules.** Ask for a reminder, a recurring post, or a one-off task at a specific time. Recurring jobs survive redeploys.
-- **It can write code.** An admin-only subagent runs in an isolated Vercel Sandbox against a `purduehackers/*` repo, works on a branch, runs checks, and opens a PR.
+- **Ask about a project.** Wack has 726 provider tools grouped into 118 skills. A member can check Commit Overflow progress and save updates. Organizers and admins have additional access.
+- **Look up a past decision.** Organizers can ask [Alexandria](packages/agents/agent/lib/alexandria/alexandria.md) about the club's history and get links to the original Discord messages. Everyone in the destination channel can read the answer.
+- **Keep a conversation going.** The bot stores queued messages, approvals and delivery receipts in Redis. Read the [Eve upgrade procedure](docs/operations/deployment.md#moving-to-eve-129) before changing runtimes.
+- **Follow a task.** [Work cards](docs/system/work-cards.md) show progress, private details and long results. [Stop](docs/system/task-cancellation.md) is available for verified turns on pinned deployments.
+- **Submit a badge.** The [badge command](docs/plans/badge-discord.md) opens a draft in the workshop and tracks its status in the original thread when the workshop is configured.
+- **Schedule a task.** Ask for a reminder, recurring post or one-off task at a specific time.
+- **Moderate repeated posts.** Wack [rechecks matching text across four channels](packages/bot/src/events/anti-spam.ts) before deleting messages. Organizers review ambiguous matches.
 
 ## How it is put together
 
@@ -56,7 +58,7 @@ For the full picture — state machines, trust boundaries, execution traces, and
 
 ## Running it locally
 
-Requires [Bun](https://bun.sh) 1.3+ and Node 24+ (`eve build` needs it; see `.node-version`).
+Use [Bun](https://bun.sh) 1.5.0 and Node 24 for the Eve build and Vercel sandbox admin CLI. See `.bun-version` and `.node-version`.
 
 ```bash
 bun install
@@ -101,12 +103,12 @@ In project settings:
 `.env.example` documents every variable and which capability it unlocks. The minimum for a running agent:
 
 ```bash
-bunx vercel env add AGENT_INGRESS_SECRET production   # bot → agent bearer
-bunx vercel env add BOT_INGRESS_SECRET production     # agent → bot bearer
-bunx vercel env add REDIS_URL production
-bunx vercel env add TURSO_DATABASE_URL production
-bunx vercel env add TURSO_AUTH_TOKEN production
-bunx vercel env add DISCORD_BOT_TOKEN production
+bunx vercel env add AGENT_INGRESS_SECRET --environment production   # bot → agent bearer
+bunx vercel env add BOT_INGRESS_SECRET --environment production     # agent → bot bearer
+bunx vercel env add REDIS_URL --environment production
+bunx vercel env add TURSO_DATABASE_URL --environment production
+bunx vercel env add TURSO_AUTH_TOKEN --environment production
+bunx vercel env add DISCORD_BOT_TOKEN --environment production
 ```
 
 Provider credentials are optional. A domain whose credential is absent stays visible to role policy and fails closed at execution — it is not silently hidden.
@@ -135,8 +137,8 @@ bunx vercel vcr login docker
 docker buildx build --platform linux/amd64 -f packages/bot/Dockerfile \
   --output "type=image,name=vcr.vercel.com/<team>/<project>/wack-hacker:$(git rev-parse HEAD),push=true" .
 
-bunx vercel env add BOT_SANDBOX_ENABLED production   # true
-bunx vercel env add BOT_IMAGE production             # vcr.vercel.com/...@sha256:<digest>
+bunx vercel env add BOT_SANDBOX_ENABLED --environment production   # true
+bunx vercel env add BOT_IMAGE --environment production             # vcr.vercel.com/...@sha256:<digest>
 ```
 
 Take the digest from the `exporting manifest list` line, not `exporting
@@ -161,7 +163,7 @@ That flow, its required GitHub variables and secrets, the smoke check, and rollb
 
 ## Contributing
 
-Read [`AGENTS.md`](AGENTS.md) first — it carries the project conventions, including the lint policy. In short: schemas are canonical zod 4, type erasures are not accepted, and a lint suppression must be inline, single-rule, and carry its reason. The zod rules are enforced by `@rayhanadev/ox`, not by a checklist.
+Read [AGENTS.md](AGENTS.md) for the project conventions. CI enforces every Oxray rule, rejects inline suppressions and treats warnings as failures.
 
 ## Redis migration
 
@@ -187,7 +189,7 @@ The connection fails commands after five seconds instead of replaying queued
 writes after a network failure. A later operation can reconnect. Existing Lua
 transitions still run atomically. The apps do not use the root Redis account.
 
-Run `REDIS_TEST_URL=redis://localhost:6379 bun test` for the native-client checks.
-The test only writes uniquely named `migration-test:wack:*` keys. Existing
+Run `REDIS_TEST_URL=redis://127.0.0.1:6379 bun test` against disposable Redis.
+Use the [release checks](docs/operations/deployment.md#release-checks) for compiled agent and image tests. Existing
 `check:invariants`, `check:delivery`, and `check:render` scripts also accept
 `REDIS_URL`; they exercise synthetic conversations through the real Lua scripts.

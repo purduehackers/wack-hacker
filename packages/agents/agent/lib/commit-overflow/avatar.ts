@@ -1,12 +1,15 @@
+/** @fileoverview Resolve active Discord members and generate Commit Overflow profile pictures. */
+
 import type { REST } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { httpStatusOf } from "@repo/shared/errors";
+import { httpStatusOf, InvalidInput, Transient, UpstreamError } from "@repo/shared/errors";
 import { discordSnowflake } from "@repo/shared/formats";
+import { Result } from "better-result";
 import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { readMediaBody } from "../discord/media.ts";
-import { hatEditSchema, moveHat, renderPfp } from "./render.ts";
+import { hatEditSchema, moveHat, type RenderedPfp, renderPfp } from "./render.ts";
 
 const username = z.string().regex(/^(?!.*\.\.)[a-z0-9._]{2,32}$/iu);
 const mention = /^<@!?(\d{17,20})>$/u;
@@ -65,16 +68,48 @@ const memberSchema = z.object({
   }),
 });
 
-async function memberById(rest: Pick<REST, "get">, id: string, signal: AbortSignal) {
-  try {
-    const member = memberSchema.parse(
-      await rest.get(Routes.guildMember(DISCORD_GUILD_ID, discordSnowflake.parse(id)), { signal }),
-    );
-    return !member.pending && member.user.id === id ? member.user : undefined;
-  } catch (cause) {
-    if (httpStatusOf(cause) === 404) return undefined;
-    throw cause;
+type User = z.output<typeof memberSchema>["user"];
+type MemberResult = Result<User, InvalidInput | UpstreamError | Transient>;
+
+function unavailable() {
+  return new InvalidInput({
+    subject: "Discord member",
+    issues: [
+      "Profile picture unavailable. Use an active Purdue Hackers member's mention or exact username.",
+    ],
+  });
+}
+
+/** Keep Discord's HTTP status when the SDK received a response. */
+export function discordFailure(cause: unknown) {
+  const status = httpStatusOf(cause);
+  return status === undefined
+    ? new Transient({ operation: "Discord request", detail: "No response" })
+    : new UpstreamError({ service: "Discord", status, detail: "Request failed" });
+}
+
+function invalidResponse() {
+  return new UpstreamError({ service: "Discord", status: 502, detail: "Invalid member response" });
+}
+
+async function memberById(
+  rest: Pick<REST, "get">,
+  id: string,
+  signal: AbortSignal,
+): Promise<MemberResult> {
+  if (!discordSnowflake.safeParse(id).success) return Result.err(unavailable());
+  const response = await Result.tryPromise({
+    try: () => rest.get(Routes.guildMember(DISCORD_GUILD_ID, id), { signal }),
+    catch: discordFailure,
+  });
+  if (Result.isError(response)) {
+    const { error } = response;
+    return UpstreamError.is(error) && error.status === 404 ? Result.err(unavailable()) : response;
   }
+  const member = memberSchema.safeParse(response.value);
+  if (!member.success) return Result.err(invalidResponse());
+  if (member.data.pending || member.data.user.id !== id) return Result.err(unavailable());
+  return Result.ok(member.data.user);
 }
 
 interface PfpContext {
@@ -88,37 +123,41 @@ interface PfpContext {
 
 type LookupContext = Pick<PfpContext, "rest" | "requesterId" | "signal">;
 
-/** The requester when `member` is omitted, else one exact, active guild member. */
+/** Verify the requester is active before resolving a target by ID or exact username. */
 export async function findUser(
   member: string | undefined,
   { rest, requesterId, signal }: LookupContext,
-) {
+): Promise<MemberResult> {
   const viewer = await memberById(rest, requesterId, signal);
-  if (!viewer || !member) return viewer;
+  if (Result.isError(viewer) || !member) return viewer;
   const id = mention.exec(member)?.[1] ?? discordSnowflake.safeParse(member).data;
   if (id) return id === requesterId ? viewer : memberById(rest, id, signal);
 
   // Discord searches nickname and username prefixes. Never use the first hit.
   const name = member.replace(/^@/u, "").toLowerCase();
   const query = new URLSearchParams({ query: name, limit: "1000" });
-  const results = await rest.get(Routes.guildMembersSearch(DISCORD_GUILD_ID), { query, signal });
-  const matches = z
-    .array(memberSchema)
-    .parse(results)
-    .filter((match) => !match.pending && match.user.username.toLowerCase() === name);
-  return matches.length === 1 ? matches[0]?.user : undefined;
+  const response = await Result.tryPromise({
+    try: () => rest.get(Routes.guildMembersSearch(DISCORD_GUILD_ID), { query, signal }),
+    catch: discordFailure,
+  });
+  if (Result.isError(response)) return response;
+  const results = z.array(memberSchema).safeParse(response.value);
+  if (!results.success) return Result.err(invalidResponse());
+  const matches = results.data.filter(
+    (match) => !match.pending && match.user.username.toLowerCase() === name,
+  );
+  const [match] = matches;
+  if (!match || matches.length !== 1) return Result.err(unavailable());
+  return Result.ok(match.user);
 }
 
-export async function generatePfp(input: z.output<typeof pfpInputSchema>, ctx: PfpContext) {
-  const user = await findUser(input.member, ctx);
-  if (!user || (await ctx.optedOut(user.id))) {
-    return {
-      ok: false,
-      error:
-        "Profile picture unavailable. Use an active Purdue Hackers member's mention or exact username.",
-    } as const;
-  }
+type PfpInput = z.output<typeof pfpInputSchema>;
 
+async function pictureFor(
+  user: User,
+  input: PfpInput,
+  ctx: PfpContext,
+): Promise<Result<RenderedPfp, InvalidInput | UpstreamError | Transient>> {
   const editing =
     !input.freshHat &&
     (input.resetHat ||
@@ -127,41 +166,80 @@ export async function generatePfp(input: z.output<typeof pfpInputSchema>, ctx: P
       input.hatOffsetY !== undefined ||
       input.hatRotationDegrees !== undefined ||
       input.hatSizeChangePercent !== undefined);
-  const saved = editing ? hatEditSchema.safeParse(await ctx.loadEdit(user.id)).data : undefined;
-  if (editing && !saved) {
-    return {
-      ok: false,
-      error:
-        "No editable hat for this member in this channel. Start a new Santa hat PFP from a hat-free avatar before editing.",
-    } as const;
+  if (!editing) return freshPfp(user, input, ctx);
+  const saved = await Result.tryPromise({
+    try: () => ctx.loadEdit(user.id),
+    catch: () => new Transient({ operation: "Load hat edit", detail: "Storage unavailable" }),
+  });
+  if (Result.isError(saved)) return saved;
+  const edit = hatEditSchema.safeParse(saved.value);
+  if (!edit.success) {
+    return Result.err(
+      new InvalidInput({
+        subject: "hat edit",
+        issues: [
+          "No editable hat for this member in this channel. Start a new Santa hat PFP from a hat-free avatar before editing.",
+        ],
+      }),
+    );
   }
-  const picture = saved ? await moveHat(saved, input) : await freshPfp(user, input, ctx);
-  const name = username.safeParse(user.username).data?.toLowerCase();
-  const editor = "https://commit.purduehackers.com/pfp-generator";
-  return {
-    ok: true,
-    ...picture,
-    memberId: user.id,
-    filename: `commit-overflow${name ? "-" + name : ""}${picture.edit ? "-santa" : ""}.png`,
-    alt: `Discord avatar dithered in Commit Overflow green${picture.edit ? " with a Santa hat" : ""}.`,
-    ...(name ? { editorUrl: `${editor}?username=${name}` } : {}),
-  } as const;
+  return moveHat(edit.data, input);
 }
 
-async function freshPfp(
-  user: z.output<typeof memberSchema>["user"],
-  input: z.output<typeof pfpInputSchema>,
-  ctx: PfpContext,
-) {
-  // The web generator uses the global avatar and a static frame for animated avatars.
-  const path = user.avatar
-    ? `avatars/${user.id}/${user.avatar}.png?size=512`
-    : `embed/avatars/${(BigInt(user.id) >> 22n) % 6n}.png`;
-  const response = await ctx.download(`https://cdn.discordapp.com/${path}`, {
-    redirect: "error",
-    signal: ctx.signal,
+/** Check publication consent before accessing either the saved layers or the Discord avatar. */
+export function generatePfp(input: PfpInput, ctx: PfpContext) {
+  return Result.gen(async function* () {
+    const user = yield* Result.await(findUser(input.member, ctx));
+    const blocked = yield* Result.await(
+      Result.tryPromise({
+        try: () => ctx.optedOut(user.id),
+        catch: () =>
+          new Transient({ operation: "Check publication consent", detail: "Storage unavailable" }),
+      }),
+    );
+    if (blocked) return Result.err(unavailable());
+    const picture = yield* Result.await(pictureFor(user, input, ctx));
+    const name = username.safeParse(user.username).data?.toLowerCase();
+    const editor = "https://commit.purduehackers.com/pfp-generator";
+    const result = {
+      ...picture,
+      memberId: user.id,
+      filename: `commit-overflow${name ? "-" + name : ""}${picture.edit ? "-santa" : ""}.png`,
+      alt: `Discord avatar dithered in Commit Overflow green${picture.edit ? " with a Santa hat" : ""}.`,
+    };
+    return Result.ok(name ? { ...result, editorUrl: `${editor}?username=${name}` } : result);
   });
-  if (!response.ok) throw new Error("Discord avatar unavailable");
+}
+
+async function freshPfp(user: User, input: PfpInput, ctx: PfpContext) {
+  const download = await Result.tryPromise({
+    try: () => {
+      // The web generator uses the global avatar and a static frame for animated avatars.
+      const path = user.avatar
+        ? `avatars/${user.id}/${user.avatar}.png?size=512`
+        : `embed/avatars/${(BigInt(user.id) >> 22n) % 6n}.png`;
+      return ctx.download(`https://cdn.discordapp.com/${path}`, {
+        redirect: "error",
+        signal: ctx.signal,
+      });
+    },
+    catch: () => new Transient({ operation: "Download Discord avatar", detail: "No response" }),
+  });
+  if (Result.isError(download)) return download;
+  const response = download.value;
+  if (!response.ok) {
+    return Result.err(
+      new UpstreamError({
+        service: "Discord CDN",
+        status: response.status,
+        detail: "Avatar unavailable",
+      }),
+    );
+  }
   const bytes = await readMediaBody(response, 4_000_000);
-  return renderPfp(bytes, { ...input, santaHat: input.santaHat || (input.freshHat ?? false) });
+  if (Result.isError(bytes)) return bytes;
+  return renderPfp(bytes.value, {
+    ...input,
+    santaHat: input.santaHat || (input.freshHat ?? false),
+  });
 }

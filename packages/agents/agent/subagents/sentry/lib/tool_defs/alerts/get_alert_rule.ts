@@ -1,8 +1,9 @@
-import { deprecatedRetrieveAnIssueAlertRuleForAProject, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { issueAlertPath, issueAlertResponse } from "../../alerts.ts";
+import { sentryRequest, sentryResponse } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
 export const get_alert_rule = defineTool({
@@ -13,15 +14,9 @@ export const get_alert_rule = defineTool({
     rule_id: sentryNumericId.describe("Alert rule ID"),
   }),
   execute: async ({ project_slug, rule_id }) => {
-    const result = await deprecatedRetrieveAnIssueAlertRuleForAProject({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        project_id_or_slug: project_slug,
-        rule_id: Number(rule_id),
-      },
-    });
-    const { data } = unwrapResult(result, "getAlertRule");
-    return JSON.stringify(data);
+    const result = await sentryRequest(issueAlertPath(project_slug, rule_id));
+    if (Result.isError(result)) return result;
+    const rule = sentryResponse(issueAlertResponse, result.value);
+    return Result.isError(rule) ? rule : JSON.stringify(rule.value);
   },
 });

@@ -1,12 +1,12 @@
-import { listAnOrganization_sProjects, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 // These projections exist only to read a field the generated SDK type omits, so
 // an unexpected shape must degrade to "absent" rather than fail the whole tool.
-const projectProjectionSchema = z.looseObject({ status: z.string().nullish().catch(undefined) });
+const projectProjectionSchema = z.looseObject({ status: z.string().nullish() });
 
 export const list_projects = defineTool({
   description:
@@ -14,11 +14,14 @@ export const list_projects = defineTool({
   access: { risk: "read" },
   input: z.strictObject({}),
   execute: async () => {
-    const result = await listAnOrganization_sProjects({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-    });
-    const { data } = unwrapResult(result, "listProjects");
+    const result = await sentryCall(
+      "listProjects",
+      sentry.listOrganizationProjects({
+        path: { organization_id_or_slug: sentryOrg() },
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const data = result.value;
     return JSON.stringify(
       data.map((project) => ({
         id: project.id,
@@ -26,7 +29,7 @@ export const list_projects = defineTool({
         name: project.name,
         platform: project.platform,
         dateCreated: project.dateCreated,
-        status: projectProjectionSchema.parse(project).status,
+        status: projectProjectionSchema.safeParse(project).data?.status,
       })),
     );
   },

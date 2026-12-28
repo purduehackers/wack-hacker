@@ -1,10 +1,6 @@
 /**
- * What happened to one component click.
- *
- * Discord retries an interaction webhook, and a retry must not run the turn
- * again, so the answer is written down under the interaction's own id. The
- * identity fields are the fence: a receipt that does not describe *this* click is
- * a different click reusing an id, which is a conflict rather than a duplicate.
+ * Discord can retry a click. The interaction ID lets the bot reuse the first outcome.
+ * If the same ID carries a different identity or answer, the bot rejects the conflict.
  */
 
 import { z } from "zod";

@@ -1,5 +1,5 @@
 import { Engine, PolicyError, module } from "@rayhanadev/verdex";
-import { UserRole } from "@repo/shared/discord";
+import { roleAtLeast, UserRole } from "@repo/shared/discord";
 import { InvariantViolated } from "@repo/shared/errors";
 import { Result } from "@repo/shared/result";
 import { z } from "zod";
@@ -35,14 +35,8 @@ const inputSchema = z.strictObject({
 });
 
 type PolicyInput = z.output<typeof inputSchema>;
-const ROLE_LEVEL: Record<PolicyPrincipal["role"], number> = {
-  [UserRole.Public]: 0,
-  [UserRole.Organizer]: 1,
-  [UserRole.Admin]: 2,
-};
-
 function authorized(input: PolicyInput): boolean {
-  return ROLE_LEVEL[input.principal.role] >= ROLE_LEVEL[input.capability.minRole];
+  return roleAtLeast(input.principal.role, input.capability.minRole);
 }
 
 function confirmationFor(capability: PolicyInput["capability"]): Confirmation {
@@ -79,13 +73,10 @@ const capabilities = module("capabilities", { input: inputSchema })
   )
   .default("approve", "deny" as const)
   .complete("approve", (ctx) => {
-    if (!authorized(ctx.input) || !withinBudget(ctx.input)) return undefined;
-    const confirmation = confirmationFor(ctx.input.capability);
-    if (ctx.input.principal.source !== PolicySource.Scheduled) return confirmation;
-    // Scheduled work has nobody present to answer a confirmation. Only tools
-    // that require no confirmation may run; converting a required confirmation
-    // to none would turn scheduling into an approval bypass.
-    return confirmation === Confirmation.None ? Confirmation.None : undefined;
+    if (!authorized(ctx.input) || !withinBudget(ctx.input) || !confirmationAvailable(ctx.input)) {
+      return "deny" as const;
+    }
+    return confirmationFor(ctx.input.capability);
   });
 
 const engine = new Engine().add(capabilities);
@@ -98,28 +89,19 @@ export function decideCapability(
 ): Result<CapabilityDecision, InvariantViolated> {
   return Result.try({
     try: () => {
-      const input = {
-        principal,
-        capability,
-        ...(context.budget === undefined ? {} : { budget: context.budget }),
-      } satisfies PolicyInput;
+      const input = { principal, capability, budget: context.budget } satisfies PolicyInput;
       const discover = engine.capabilities.discover({ input });
       const execute = engine.capabilities.execute({ input });
       const approve = engine.capabilities.approve({ input });
-      const canDiscover = discover.defined && discover.result;
-      const canExecute = execute.defined && execute.result;
-      return {
-        discover: canDiscover,
-        execute: canExecute,
+      const decision = {
+        discover: discover.defined && discover.result,
+        execute: execute.defined && execute.result,
         approve: approve.defined ? approve.result : "deny",
-        ...(!canDiscover
-          ? { denial: "role" as const }
-          : !canExecute
-            ? {
-                denial: withinBudget(input) ? ("confirmation" as const) : ("budget" as const),
-              }
-            : {}),
-      };
+      } satisfies CapabilityDecision;
+      if (!decision.discover) return { ...decision, denial: "role" as const };
+      if (decision.execute) return decision;
+      const denial = withinBudget(input) ? ("confirmation" as const) : ("budget" as const);
+      return { ...decision, denial };
     },
     catch: (cause) =>
       new InvariantViolated({

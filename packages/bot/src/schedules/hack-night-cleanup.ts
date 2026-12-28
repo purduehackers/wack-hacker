@@ -1,41 +1,54 @@
-/**
- * Sunday 6 PM — close out hack night.
- *
- * Counts the photos, posts a top-five photographer leaderboard, then archives and
- * locks the thread.
- *
- * The thread is archived on *every* path, including when no photos were found.
- * The prior implementation did the same, and it matters: a thread left open collects
- * stray messages all week and the next Friday's job then has two candidate
- * threads to choose between.
- */
+/** @fileoverview Close the photo thread on Sunday, even if nobody uploaded pictures. */
 
-import { DISCORD_IDS } from "@repo/shared/discord";
 import { messageOf, Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
+import type { AnyThreadChannel, User } from "discord.js";
 
 import type { Schedule } from "../framework/schedules.ts";
 import { rankPhotographers } from "../integrations/cms.ts";
 import type { CmsClient, DropImage } from "../integrations/cms.ts";
-import { hackNightDrop, resolveDrop } from "../integrations/image-drop.ts";
+import {
+  generateEventSlug,
+  HACK_NIGHT_THREAD_PREFIX,
+  hackNightDrop,
+  resolveDrop,
+} from "../integrations/image-drop.ts";
 import type { ImageDropStore } from "../integrations/image-drop.ts";
 import { fridayOfWeek } from "../utils/dates.ts";
+import { hackNightChannel } from "./hack-night-channel.ts";
 
 /** Enough to find the thread-bearing announcement from the last event. */
 const ANNOUNCEMENT_LOOKBACK = 10;
 
 const LEADERBOARD_SIZE = 5;
 
-function leaderboardMessage(images: readonly DropImage[]): string | undefined {
-  const ranked = rankPhotographers(images).slice(0, LEADERBOARD_SIZE);
-  if (ranked.length === 0) return undefined;
-
-  const rows = ranked
-    .map((entry, index) => `${index + 1}. <@${entry.userId}> — ${entry.count} photos`)
-    .join("\n");
-  return `**Top Photographers:**\n${rows}`;
+interface Announcement {
+  readonly author: Pick<User, "id">;
+  readonly createdAt: Date;
+  readonly thread: Pick<AnyThreadChannel, "name" | "ownerId"> | null;
 }
 
+/** Restrict cleanup to this Friday's announcement and a photo thread the bot owns. */
+export function isPhotoAnnouncement(
+  message: Announcement,
+  botId: string,
+  batchId: string,
+): boolean {
+  return (
+    message.author.id === botId &&
+    message.thread?.ownerId === botId &&
+    message.thread.name.startsWith(HACK_NIGHT_THREAD_PREFIX) &&
+    generateEventSlug(message.createdAt) === batchId
+  );
+}
+
+function leaderboardRows(images: readonly DropImage[]) {
+  return rankPhotographers(images)
+    .slice(0, LEADERBOARD_SIZE)
+    .map((entry, index) => `${index + 1}. <@${entry.userId}> — ${entry.count} photos`);
+}
+
+/** Thank contributors and retire the thread before the next Hack Night. */
 export function hackNightCleanup(deps: {
   readonly drops: ImageDropStore;
   readonly cms: CmsClient;
@@ -43,32 +56,27 @@ export function hackNightCleanup(deps: {
   return {
     name: "hack-night-cleanup",
     cron: "0 18 * * 0",
-    run: async ({ client }) =>
-      Result.tryPromise({
+    run: async ({ client }) => {
+      const fetched = await hackNightChannel(client);
+      if (Result.isError(fetched)) return Result.err(fetched.error);
+      const channel = fetched.value;
+      const outcome = await Result.tryPromise({
         try: async () => {
-          const channel = await client.channels.fetch(DISCORD_IDS.channels.HACK_NIGHT);
-          if (!channel?.isTextBased() || channel.isDMBased()) {
-            throw new Error("hack night channel is not a guild text channel");
-          }
-
           const recent = await channel.messages.fetch({ limit: ANNOUNCEMENT_LOOKBACK });
-          const thread = recent.find((message) => message.thread !== undefined)?.thread;
+          const friday = hackNightDrop(fridayOfWeek(new Date()));
+          const thread = recent.find((message) =>
+            isPhotoAnnouncement(message, client.user.id, friday.batchId),
+          )?.thread;
           if (!thread) {
             console.info("no active hack night thread; nothing to clean up");
-            return undefined;
+            return Result.ok(undefined);
           }
 
-          // Sunday, so the fallback batch belongs to Friday. A stored drop wins:
-          // it names the CMS event when one was linked, and a hack night that ran
-          // past midnight is dated to when it started.
-          const drop = await resolveDrop(
-            deps.drops,
-            thread.id,
-            hackNightDrop(fridayOfWeek(new Date())),
-          );
+          // Prefer the organizer's CMS link. Fall back to Friday even if the event ran past midnight.
+          const drop = await resolveDrop(deps.drops, thread.id, friday);
 
           const listed = await deps.cms.listImages(drop);
-          if (Result.isError(listed)) throw listed.error;
+          if (Result.isError(listed)) return Result.err(listed.error);
           const images = listed.value;
 
           if (images.length > 0) {
@@ -76,25 +84,20 @@ export function hackNightCleanup(deps: {
               `Thanks for coming to Hack Night! ${images.length} photos were taken.`,
             );
 
-            const leaderboard = leaderboardMessage(images);
-            if (leaderboard !== undefined) await channel.send(leaderboard);
+            const rows = leaderboardRows(images);
+            if (rows.length > 0) await channel.send(`**Top Photographers:**\n${rows.join("\n")}`);
 
             await channel.send("Happy hacking, and see you next time! :D");
           }
 
-          // Always, even with no photos: an open thread collects stray messages
-          // and leaves next Friday's job with two candidate threads.
           await thread.setArchived(true);
           await thread.setLocked(true);
-          return undefined;
+          return Result.ok(undefined);
         },
         catch: (cause) =>
-          cause instanceof Transient
-            ? cause
-            : new Transient({
-                operation: "close hack night",
-                detail: messageOf(cause),
-              }),
-      }),
+          new Transient({ operation: "close hack night", detail: messageOf(cause) }),
+      });
+      return Result.flatten(outcome);
+    },
   } satisfies Schedule;
 }

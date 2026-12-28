@@ -1,9 +1,12 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIGuildInvitesResult } from "discord-api-types/v10";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
+import { Routes } from "discord-api-types/v10";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordRest } from "../../client.ts";
-import { empty, summarizeInvite } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { empty } from "../../constants.ts";
+import { guildInvites, summarizeInvite } from "../../invites.ts";
 
 export const list_invites = defineTool({
   access: { risk: "read", minRole: "admin" },
@@ -12,9 +15,18 @@ export const list_invites = defineTool({
   input: empty,
   execute: async () => {
     const rest = discordRest();
-    return discordArray<RESTGetAPIGuildInvitesResult>(
+    const response = discordResponse(
+      guildInvites,
       await rest.get(Routes.guildInvites(DISCORD_GUILD_ID)),
       "list guild invites",
-    ).map(summarizeInvite);
+    );
+    if (Result.isError(response)) return response;
+    return response.value.map((invite) => ({
+      ...summarizeInvite(invite),
+      channel: invite.channel,
+      inviter: invite.inviter ?? wireNull,
+      uses: invite.uses,
+      temporary: invite.temporary,
+    }));
   },
 });

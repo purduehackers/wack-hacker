@@ -8,6 +8,7 @@ import type { Deduplicator } from "../framework/events.ts";
 import { findGitHubCodeLinks } from "../integrations/github-code.ts";
 import type { GitHubCodeClient } from "../integrations/github-code.ts";
 
+/** Send one code preview per message and suppress the original embeds after delivery. */
 export async function replyWithGitHubCode(
   message: {
     readonly id: string;
@@ -23,7 +24,7 @@ export async function replyWithGitHubCode(
   const links = findGitHubCodeLinks(message.content);
   if (links.length === 0) return Result.ok(undefined);
 
-  // Overlap Redis with downloads; require the claim before replying.
+  // Start downloads while Redis checks the claim. Only the winner can reply.
   const [claimed, outcomes] = await Promise.all([
     deps.dedup.claim(`github-code-preview:${message.id}`),
     Promise.all(links.map(deps.github.preview)),
@@ -44,8 +45,7 @@ export async function replyWithGitHubCode(
     });
     if (Result.isError(sent)) return sent;
 
-    // Only suppress once the replacement is sent. Discord can still surface a
-    // delayed unfurl after this PATCH, so suppression is best-effort.
+    // Discord can still show a delayed unfurl after this PATCH.
     const suppressed = await Result.tryPromise({
       try: () => message.suppressEmbeds(true),
       catch: (cause) => {
@@ -69,6 +69,7 @@ export async function replyWithGitHubCode(
   return errors[0] === undefined ? Result.ok(undefined) : Result.err(errors[0]);
 }
 
+/** Preview public code links in guild messages that allow embeds. */
 export function githubCodePreview(github: GitHubCodeClient, dedup: Deduplicator) {
   return defineEvent({
     name: "github-code-preview",

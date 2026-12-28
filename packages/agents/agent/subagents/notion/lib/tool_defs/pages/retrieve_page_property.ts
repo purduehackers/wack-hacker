@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { notion } from "../../client.ts";
+import { pagination } from "../../notion-input.ts";
 import { cursorPaginationInputShape } from "../../shared-constants.ts";
 
 export const retrieve_page_property = defineTool({
@@ -16,8 +17,7 @@ export const retrieve_page_property = defineTool({
     return await notion.pages.properties.retrieve({
       page_id,
       property_id,
-      ...(start_cursor === undefined ? {} : { start_cursor }),
-      page_size: page_size ?? 25,
+      ...pagination(page_size ?? 25, start_cursor),
     });
   },
 });

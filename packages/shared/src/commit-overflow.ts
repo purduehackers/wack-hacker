@@ -1,14 +1,13 @@
 /**
- * Commit Overflow posts that Wack Hacker saved on a member's behalf.
+ * @fileoverview Commit Overflow save grants and reminder preferences.
  *
- * A Commit Overflow update is published when its author, or an organizer,
- * reacts with the marker. The agent can also save a post for someone who asks
- * it to. It records who asked here, then reacts as the bot. The bot's own
- * marker counts only while this grant exists for that exact message, thread
- * and owner, so a bot reaction alone can never publish anyone's post.
+ * Authors and organizers can mark a post for publication. When the agent
+ * acts for them, it records who asked before the bot adds its reaction.
+ * The site counts that reaction only if the grant matches the message,
+ * thread and owner.
  *
- * Grants outlive the season because the site reconciles whole threads: if a
- * grant expired, the next sync would drop a post the owner had asked to keep.
+ * Grants outlive the season because the site checks whole threads again
+ * at each sync. Early expiry would remove posts that members want to keep.
  */
 
 import { z } from "zod";
@@ -36,6 +35,7 @@ export interface GrantStore {
 
 const keyFor = (message: string) => PREFIX + message;
 
+/** Record the request before the bot marks this message for publication. */
 export async function grantSave(redis: GrantStore, message: string, grant: SaveGrant) {
   await redis.set(keyFor(message), saveGrantSchema.parse(grant), { ex: TTL_SECONDS });
 }
@@ -45,18 +45,14 @@ export async function readSaveGrant(
   redis: GrantStore,
   message: string,
 ): Promise<SaveGrant | undefined> {
-  const parsed = saveGrantSchema.safeParse(await redis.get(keyFor(message)));
-  return parsed.success ? parsed.data : undefined;
+  return saveGrantSchema.safeParse(await redis.get(keyFor(message))).data;
 }
 
+/** Remove the grant so the site ignores the bot's marker on the next sync. */
 export async function revokeSave(redis: GrantStore, message: string) {
   await redis.del(keyFor(message));
 }
 
-/**
- * Daily Commit Overflow reminders default on. The set stores only the people
- * who turned them off, matching the publishing opt-out.
- */
 const REMINDERS_OFF_KEY = "wack:commit-overflow:reminders-off:v1";
 
 export interface ReminderStore {
@@ -65,10 +61,12 @@ export interface ReminderStore {
   srem(key: string, ...members: string[]): Promise<unknown>;
 }
 
+/** Send daily reminders by default unless the member opts out. */
 export async function remindersEnabled(redis: Pick<ReminderStore, "sismember">, userId: string) {
   return (await redis.sismember(REMINDERS_OFF_KEY, userId)) !== 1;
 }
 
+/** Store only opt-outs so members can restore the default by leaving the set. */
 export async function setReminders(redis: ReminderStore, userId: string, enabled: boolean) {
   if (enabled) await redis.srem(REMINDERS_OFF_KEY, userId);
   else await redis.sadd(REMINDERS_OFF_KEY, userId);

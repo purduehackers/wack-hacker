@@ -1,22 +1,12 @@
 /**
- * Splitting an Ogg Opus stream into smaller, still-valid Ogg Opus streams.
+ * @fileoverview Split large voice messages into complete Ogg Opus streams for Whisper.
  *
- * Whisper rejects uploads past a size limit, and Discord voice messages can
- * exceed it. Cutting the bytes at an arbitrary offset produces something no
- * decoder will accept, so each piece has to be a complete stream in its own
- * right. That means three things per chunk:
- *
- * 1. The two header pages (OpusHead, OpusTags) are replicated into it.
- * 2. Page sequence numbers are renumbered from zero.
- * 3. The end-of-stream flag is set on the last page and cleared everywhere else.
- *
- * And because all three edit the page header in place, every page's CRC has to
- * be recomputed — a page whose checksum no longer matches its bytes is
- * discarded by the decoder, silently losing audio.
+ * Each stream needs OpusHead and OpusTags, page numbers from zero, and one final page.
+ * Decoders silently discard pages if a header change invalidates the checksum.
  */
 
 import { InvalidInput, messageOf } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import CodecParser from "codec-parser";
 import type { OggPage } from "codec-parser";
 
@@ -89,8 +79,7 @@ function emitChunk(headerPages: readonly OggPage[], audioGroup: readonly OggPage
   for (const [index, slot] of slots.entries()) {
     const isLast = index === slots.length - 1;
 
-    // Exactly one page may claim end-of-stream, and it must be this chunk's
-    // last — not whichever page happened to carry the flag in the original.
+    // Each chunk ends at its own last page.
     const headerType = chunk[slot.offset + OFFSET_HEADER_TYPE] ?? 0;
     chunk[slot.offset + OFFSET_HEADER_TYPE] = isLast
       ? headerType | EOS_FLAG
@@ -98,7 +87,7 @@ function emitChunk(headerPages: readonly OggPage[], audioGroup: readonly OggPage
 
     writeU32LE(chunk, slot.offset + OFFSET_PAGE_SEQUENCE, index);
 
-    // The checksum field must read as zero while the page is being summed.
+    // RFC 3533 requires a zero checksum field during calculation.
     writeU32LE(chunk, slot.offset + OFFSET_CHECKSUM, 0);
     const crc = oggCrc32(chunk.subarray(slot.offset, slot.offset + slot.length));
     writeU32LE(chunk, slot.offset + OFFSET_CHECKSUM, crc);
@@ -108,10 +97,9 @@ function emitChunk(headerPages: readonly OggPage[], audioGroup: readonly OggPage
 }
 
 /**
- * Splits into streams that each fit `targetBytes`.
+ * Split on page boundaries with a target size of `targetBytes`.
  *
- * A stream already under the target is returned unchanged, so the caller can
- * treat the single-chunk case exactly like the many-chunk one.
+ * A small upload keeps the original buffer and skips the parser.
  */
 export function splitOggOpus(
   buffer: Uint8Array,

@@ -16,11 +16,10 @@ export const get_flamegraph = defineTool({
       .describe("Time range (e.g. '24h', '7d'). Defaults to '24h'."),
   }),
   execute: async ({ project_slug, transaction, stat_period }) => {
-    const data = await sentryGet(`/organizations/${sentryOrg()}/profiling/flamegraph/`, {
+    return sentryGet(`/organizations/${sentryOrg()}/profiling/flamegraph/`, {
       project: project_slug,
       query: `transaction:"${escapeQuery(transaction)}"`,
       statsPeriod: stat_period ?? "24h",
     });
-    return JSON.stringify(data);
   },
 });

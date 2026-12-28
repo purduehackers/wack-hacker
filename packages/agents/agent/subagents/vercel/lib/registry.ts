@@ -1,16 +1,4 @@
-/**
- * Every tool and skill this domain declares.
- *
- * One registry rather than a tool map here and a skill catalog there: the two
- * are the same fact seen twice, and splitting them is what let the old
- * `edge.ts` accumulate 34 tools spanning three unrelated products that no
- * single file described. `tool_defs/` mirrors the skill list exactly, and
- * `check:capabilities` fails if it stops doing so.
- *
- * Skill prose lives in `lib/skill_defs/<name>.md` and is imported as text, so the
- * markdown is a real document while policy stays here next to the tools.
- */
-
+/** @fileoverview Register Vercel tools alongside the skills that explain how to use them. */
 import type { DomainToolSpec } from "../../../lib/policy/domain-tools.ts";
 import type { IntegrationSkillDefinition } from "../../../lib/policy/skill-catalog.ts";
 import artifactsDoc from "./skill_defs/artifacts.md" with { type: "text" };

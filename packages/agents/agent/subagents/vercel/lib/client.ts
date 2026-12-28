@@ -1,15 +1,17 @@
 import { Vercel } from "@vercel/sdk";
+import { panic } from "better-result";
 
-import { env } from "./constants.ts";
+import { env } from "../../../env.ts";
 
 let client: Vercel | undefined;
 
-/**
- * Lazy Vercel SDK client, instantiated on first access. Every caller should
- * inject `teamId` / `slug` from `./constants.ts` rather than passing the
- * client directly to calls that expect a team context.
- */
+/** The domain runtime checks the token before any SDK or stream request. */
+export function apiToken(): string {
+  return env.VERCEL_API_TOKEN ?? panic("Vercel tool bypassed its token check");
+}
+
+/** Create the shared client on first use so offline discovery needs no credentials. */
 export function vercel(): Vercel {
-  if (!client) client = new Vercel({ bearerToken: env.VERCEL_API_TOKEN });
+  client ??= new Vercel({ bearerToken: apiToken() });
   return client;
 }

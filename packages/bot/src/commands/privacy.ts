@@ -1,17 +1,6 @@
 /**
- * `/privacy` — control whether Wack Hacker publishes your content.
- *
- * Every reply is ephemeral: asking a privacy question must not broadcast the
- * answer to the channel.
- *
- * The command is self-scoped by construction — the user id comes from the
- * interaction, never from an option — so there is no way to read or change
- * someone else's setting and therefore no role gate to get wrong.
- *
- * One toggle, not a mode enum. The thing a person actually wants to say is
- * "don't put my stuff on the internet", and the previous three modes plus
- * per-project overrides expressed distinctions nobody was making — while the
- * gate itself was never wired up, so none of it had any effect.
+ * /privacy controls whether Wack Hacker publishes a member's content outside Discord.
+ * Only the interaction identifies the member, so callers can access only their own setting.
  */
 
 import { messageOf, Transient } from "@repo/shared/errors";
@@ -23,13 +12,7 @@ import type { ChatInputCommandInteraction } from "discord.js";
 
 import type { SlashCommand } from "../framework/commands.ts";
 
-/**
- * What opting out does and does not do.
- *
- * It is forward-looking only. Saying so is the honest version — the previous
- * command promised a permanent cross-project deletion that was carried out by
- * an unretried fan-out whose failures were never read.
- */
+/** Opting out stops future uploads. Organizers handle removal of past uploads separately. */
 const OPTED_OUT_NOTICE =
   "You are **opted out**. Wack Hacker will not mirror your messages, ships, or photos " +
   "outside Discord.\n\nThis applies going forward. Anything already public stays until " +
@@ -82,11 +65,11 @@ async function run(
   });
 }
 
+/** Keep preference changes and lookups private with ephemeral replies. */
 export function privacyCommand(redis: RedisClient) {
   return {
     builder,
     execute: async (interaction) => {
-      // Preferences are personal, so nothing here is posted publicly.
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       const outcome = await run(interaction, redis);

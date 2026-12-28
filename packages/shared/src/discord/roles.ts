@@ -1,26 +1,9 @@
 /**
- * Role resolution: Discord role snowflakes → an application access tier.
+ * Map a member's Discord roles to the access tier that controls agent tools
+ * and skills. Members with missing or unrecognized roles get public access.
  *
- * This is the root of the whole permission model. The bot reads a member's raw
- * role IDs off a gateway event and asserts the resolved tier to the agent, which
- * hangs every capability gate off it — which subagents exist, which tools are
- * visible, which sub-skills appear in the menu.
- *
- * Two properties are load-bearing:
- *
- * 1. **Resolution is total.** No roles, an unknown member, a user who left —
- *    every case resolves to `public`. There is no failure mode and therefore no
- *    `Result` here; a role lookup that could fail would mean an outage becomes a
- *    privilege question, which is exactly wrong.
- *
- * 2. **It is re-resolved per turn, never cached.** A follow-up message from a
- *    different person is evaluated with *their* roles, and a scheduled task
- *    re-reads its creator's current roles at fire time so a de-roled organizer
- *    stops getting organizer-powered runs.
- *
- * `as const` object rather than a TS `enum`: `erasableSyntaxOnly` forbids enums
- * because they emit runtime code. The prior implementation reached the same shape by
- * convention, since its workflow step bundles ran in strip-only type mode.
+ * Resolve the sender's roles on each turn. For scheduled tasks, check the
+ * creator's current roles at run time so a role change takes effect immediately.
  */
 
 import { z } from "zod";
@@ -35,13 +18,13 @@ export const UserRole = {
 
 export type UserRole = (typeof UserRole)[keyof typeof UserRole];
 
-/** Ordered tiers. Higher strictly includes every capability of lower. */
-const ROLE_LEVEL: Record<UserRole, number> = {
+const ROLE_LEVEL = {
   [UserRole.Public]: 0,
   [UserRole.Organizer]: 1,
   [UserRole.Admin]: 2,
-};
+} satisfies Record<UserRole, number>;
 
+/** Higher tiers include every capability of the lower tiers. */
 export function roleAtLeast(role: UserRole, minimum: UserRole): boolean {
   return ROLE_LEVEL[role] >= ROLE_LEVEL[minimum];
 }
@@ -57,13 +40,9 @@ export function roleFromMemberRoles(memberRoles?: readonly string[]): UserRole {
   return UserRole.Public;
 }
 
-/**
- * Narrows an untrusted string — a stored snapshot, a wire payload. Derived from
- * the tier object rather than restating its members, so a new tier is covered
- * the moment it is declared.
- */
 const userRoleSchema = z.enum(UserRole);
 
+/** Check a snapshot or wire value against the current access tiers. */
 export function isUserRole(value: unknown): value is UserRole {
   return userRoleSchema.safeParse(value).success;
 }

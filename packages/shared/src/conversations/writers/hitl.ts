@@ -1,31 +1,14 @@
-/**
- * The only thing that writes the HITL claim.
- *
- * One question, one answerer. Two people can see the same buttons — that is the
- * point of rendering them in a channel — so the first click wins and the rest are
- * told the question is taken, rather than every click forwarding an answer.
- *
- * Fenced on the render revision rather than the request id, because a turn can
- * ask again: a new revision supersedes the claim on the old one, which is what
- * lets an approval follow the question it came out of.
- */
-
 import { z } from "zod";
 
-import { jsonCodec } from "../../json.ts";
+import { encodeStored } from "../../json.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import { evalFlag } from "../io.ts";
 import { hitlClaimKey, renderIntentKey, resetKey } from "../keys.ts";
 
 /**
- * How long a click may hold the question while it is being forwarded.
- *
- * Short on purpose, and this is the only thing that unwedges a forward that never
- * landed. `answerHitl` has no honest release to call: a failed `sendInteraction`
- * is ambiguous — a 4xx means eve never saw it, a timeout means it may be running
- * right now — so releasing on failure risks forwarding the same question twice.
- * Waiting the window out decides nothing it cannot know. The forward's own budget
- * is two attempts of ten seconds, so this is roughly four times it.
+ * Keep the claim beyond both ten-second forwarding attempts. A timeout can
+ * mean Eve already started the turn. Let the claim expire naturally so an
+ * immediate retry cannot forward a second answer.
  */
 const FORWARDING_TTL_MS = 90 * 1_000;
 
@@ -38,8 +21,6 @@ const hitlClaimSchema = z.object({
   interactionId: z.string().min(1).max(32),
   status: z.enum(["forwarding", "accepted"]),
 });
-
-const claimCodec = jsonCodec(hitlClaimSchema);
 
 const CLAIM = `
 -- hitl:claim
@@ -88,9 +69,13 @@ export interface HitlClaimInput {
   readonly interactionId: string;
 }
 
-/** `taken` means somebody else got there first; `stale` means the question moved on. */
+/** `taken` means another click won. `stale` means the question changed. */
 export type HitlClaim = "acquired" | "taken" | "stale";
 
+/**
+ * Allow only the first answer to each render revision. A later revision can
+ * ask a follow-up question even if it reuses the same request ID.
+ */
 export class HitlWriter {
   private readonly redis: Pick<RedisClient, "eval">;
 
@@ -112,7 +97,7 @@ export class HitlWriter {
         input.requestIndex,
         input.requestId,
         input.recipientUserId,
-        z.encode(claimCodec, {
+        encodeStored(hitlClaimSchema, {
           revision: input.revision,
           requestId: input.requestId,
           interactionId: input.interactionId,
@@ -126,7 +111,7 @@ export class HitlWriter {
     return known.success ? known.data : "stale";
   }
 
-  /** Mark the claim answered, once eve has taken the response. */
+  /** Record the answer once Eve accepts it. */
   async accept(dispatchId: string, revision: number, interactionId: string): Promise<boolean> {
     return evalFlag(
       this.redis,

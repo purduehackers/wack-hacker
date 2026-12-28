@@ -1,14 +1,10 @@
 /**
- * The single long-running Discord gateway identity.
- *
- * Interactions and events arrive over one WebSocket and all REST calls share
- * discord.js's rate-limit manager. The selected intents are the minimum needed
- * for message content, reactions, and community features; partials cover events
- * for messages, scheduled events, and users that were not cached by this process.
+ * One Discord client receives interactions and gateway events.
+ * All REST calls share its rate-limit manager.
  */
 
 import { messageOf, Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import { ActivityType, Client, Events, GatewayIntentBits, Partials } from "discord.js";
 
 import { onShutdown } from "./lifecycle.ts";
@@ -19,6 +15,7 @@ interface GatewayDeps {
   readonly onError: (error: Error, context: { readonly op: string }) => void;
 }
 
+/** Include partials so users and events outside the local cache can trigger handlers. */
 export function createClient(): Client {
   return new Client({
     intents: [
@@ -45,11 +42,8 @@ export function createClient(): Client {
 }
 
 /**
- * Logs in and resolves once the gateway reports ready.
- *
- * Readiness is awaited rather than assumed so the health endpoint cannot report
- * a bot that is up while its socket is still connecting, and so a bad token
- * fails at startup instead of silently never receiving events.
+ * Wait for the gateway to signal readiness before the health endpoint reports success.
+ * A bad token fails startup.
  */
 export async function connect(
   client: Client,

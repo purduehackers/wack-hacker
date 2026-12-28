@@ -10,7 +10,7 @@ export const read_page_content = defineTool({
     page_id: z.string().describe("Page UUID"),
   }),
   execute: async ({ page_id }) => {
-    const result = await notion.pages.retrieveMarkdown({ page_id });
+    const result = await notion.pages.retrieveMarkdown({ page_id, markdown_version: "v2" });
     return { markdown: result.markdown, truncated: result.truncated };
   },
 });

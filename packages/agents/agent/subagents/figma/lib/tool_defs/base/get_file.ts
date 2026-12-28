@@ -1,9 +1,9 @@
-import type { GetFileResponse } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { figma, figmaFileUrl } from "../../client.ts";
+import { figma } from "../../client.ts";
 import { fileKey } from "../../constants.ts";
+import { figmaFileUrl, fileDetails } from "../../responses.ts";
 
 export const get_file = defineTool({
   description:
@@ -19,14 +19,7 @@ export const get_file = defineTool({
       .describe("How deep to traverse the node tree (1 = pages only, max 4)"),
   }),
   execute: async ({ file_key, depth }) => {
-    const file = await figma.get<GetFileResponse>(`/v1/files/${file_key}?depth=${depth}`);
-    return {
-      name: file.name,
-      lastModified: file.lastModified,
-      version: file.version,
-      url: figmaFileUrl(file_key),
-      document: file.document,
-      editorType: file.editorType,
-    };
+    const result = await figma.request("GET", `/v1/files/${file_key}?depth=${depth}`, fileDetails);
+    return result.map((file) => ({ ...file, url: figmaFileUrl(file_key) }));
   },
 });

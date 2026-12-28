@@ -1,7 +1,10 @@
 import { IssueRelationType, LinearClient } from "@linear/sdk";
+import type { z } from "zod";
 
 import { env } from "../../../env.ts";
-import type { IssueRelation } from "./constants.ts";
+import type { issueRelationSchema } from "./constants.ts";
+
+type IssueRelation = NonNullable<z.output<typeof issueRelationSchema>>[number];
 
 const linearApiKey = env.LINEAR_API_KEY ?? "missing-linear-api-key";
 export const linear = new LinearClient({ apiKey: linearApiKey });
@@ -42,8 +45,7 @@ export async function applyIssueRelations(issueId: string, relations: IssueRelat
       continue;
     }
 
-    const mapped = mapRelation(issueId, rel);
-    if (!mapped) continue;
+    const mapped = mapRelation(issueId, rel.issueId, rel.type);
     const payload = await linear.createIssueRelation(mapped);
     const created = await payload.issueRelation;
     if (created) results.push({ id: created.id, type: created.type });
@@ -51,39 +53,22 @@ export async function applyIssueRelations(issueId: string, relations: IssueRelat
   return results;
 }
 
-function mapRelation(sourceId: string, rel: IssueRelation) {
-  switch (rel.type) {
-    case "isBlocking":
-      return {
-        issueId: sourceId,
-        relatedIssueId: rel.issueId,
-        type: IssueRelationType.Blocks,
-      };
-    case "isBlockedBy":
-      return {
-        issueId: rel.issueId,
-        relatedIssueId: sourceId,
-        type: IssueRelationType.Blocks,
-      };
-    case "isRelatedTo":
-      return {
-        issueId: sourceId,
-        relatedIssueId: rel.issueId,
-        type: IssueRelationType.Related,
-      };
-    case "isDuplicateOf":
-      return {
-        issueId: sourceId,
-        relatedIssueId: rel.issueId,
-        type: IssueRelationType.Duplicate,
-      };
-    case "isDuplicatedBy":
-      return {
-        issueId: rel.issueId,
-        relatedIssueId: sourceId,
-        type: IssueRelationType.Duplicate,
-      };
-    default:
-      return undefined;
-  }
+function mapRelation(
+  sourceId: string,
+  targetId: string,
+  relation: Exclude<IssueRelation["type"], "unrelatedTo">,
+) {
+  const types = {
+    isBlocking: IssueRelationType.Blocks,
+    isBlockedBy: IssueRelationType.Blocks,
+    isRelatedTo: IssueRelationType.Related,
+    isDuplicateOf: IssueRelationType.Duplicate,
+    isDuplicatedBy: IssueRelationType.Duplicate,
+  };
+  const inverse = relation === "isBlockedBy" || relation === "isDuplicatedBy";
+  return {
+    issueId: inverse ? targetId : sourceId,
+    relatedIssueId: inverse ? sourceId : targetId,
+    type: types[relation],
+  };
 }

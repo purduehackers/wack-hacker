@@ -1,29 +1,7 @@
 /**
- * The Purdue Hackers CMS, as far as the bot is concerned: an image archive, and
- * the events those images belong to.
- *
- * Two joins live here, and they fail independently.
- *
- * `batchId` is the durable one. Every image the bot files carries its drop's
- * batch id, and Payload indexes that field precisely so a human can filter the
- * media library by batch and bulk-attach the result. It asks nothing of the CMS
- * beyond permission to create media, which is what the bot's `wack_hacker` role
- * grants.
- *
- * `events.images[]` is the convenient one: it is what puts photos on the events
- * site without anyone opening the admin UI. Writing it is an `update` on
- * `events`, which Payload gates behind `editor` — a service account holding only
- * `wack_hacker` can upload all night and still be refused here. That refusal is a
- * 403 rather than an outage, so callers degrade to batch-only instead of failing
- * the upload.
- *
- * A failing status on that write does *not* mean the write failed. Payload runs a
- * collection's `afterChange` hooks after the document is committed, so a hook
- * that throws — the events collection's reminder-email blast, when the CMS's mail
- * key is rejected — answers with that hook's status for a change that is already
- * saved. We once read one of those as "permission denied" and told an organizer
- * their photos had not been attached while they sat on the event. So the write is
- * verified by reading it back before any failure is believed.
+ * @fileoverview File Discord photos by batch and link them to CMS events.
+ * The bot can upload and delete its own media. Gallery edits require editor access.
+ * Payload can report a hook failure after a commit, so verify failed event writes.
  */
 
 import {
@@ -33,46 +11,25 @@ import {
   Transient,
   UpstreamError,
 } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
-import { upstreamRetry } from "@repo/shared/result/retry";
+import { jsonCodec } from "@repo/shared/json";
+import { retryResult, upstreamRetry } from "@repo/shared/result/retry";
 import type { RetryPolicy } from "@repo/shared/result/retry";
 import { upload } from "@vercel/blob/client";
-import { z } from "zod";
+import { Result } from "better-result";
+import { json as jsonSchema, z } from "zod";
 
 const MEDIA = "media";
 const EVENTS = "events";
-/**
- * The collection the API key is looked up in, not a role.
- *
- * `PAYLOAD_CMS_API_KEY` belongs to a service account, and both `users` and
- * `service-accounts` set `useAPIKey`, so naming the wrong one is accepted as a
- * well-formed header and then resolves to no principal. The request proceeds
- * anonymously, which is only visible on the media fields gated by `loggedIn`:
- * `where[source]` and friends come back as "path cannot be queried" rather than
- * as a 401.
- */
+
+/** Payload authenticates API keys against the named collection. */
 const AUTH_COLLECTION = "service-accounts";
-/**
- * The route Payload's Vercel Blob plugin mounts for minting upload tokens.
- *
- * Named by the plugin rather than by us — it is the adapter's
- * `serverHandlerPath`, under the API root.
- */
 const CLIENT_UPLOAD_ROUTE = "/api/vercel-blob-client-upload-route";
 const LIST_PAGE_SIZE = 100;
 const LIST_PAGE_CAP = 20;
-/** Purdue Hackers has run a few hundred events, not tens of thousands. */
 const EVENT_PAGE_CAP = 5;
 const FETCH_TIMEOUT_MS = 15_000;
 
-/**
- * Payload's `media.source` select, which is a closed set upstream: a value this
- * enum does not name is rejected by the CMS as a validation error, not stored.
- *
- * `hack-night` also carries a permission: the bot's role may only *delete* media
- * tagged with a source it owns, which is why every bot-driven upload uses one of
- * these two rather than falling back to `manual`.
- */
+/** The bot can only delete media from these sources. */
 export const MediaSource = {
   /** The weekly hack night photo thread. */
   HackNight: "hack-night",
@@ -82,9 +39,9 @@ export const MediaSource = {
 
 export type MediaSource = (typeof MediaSource)[keyof typeof MediaSource];
 
-/** The archive coordinates one upload is filed under. */
+/** Group uploads by source and batch. */
 export interface MediaBatch {
-  /** Payload's `batchId`. A CMS event slug when the drop is linked to one. */
+  /** Use the event slug for linked drops. */
   readonly batchId: string;
   readonly source: MediaSource;
 }
@@ -105,13 +62,7 @@ export interface CmsEvent {
   readonly name: string;
 }
 
-/**
- * A listed event, with the two fields that only matter for *choosing* one.
- *
- * Kept apart from `CmsEvent` because that shape is stored in a drop's Redis
- * record under a strict schema: widening it there would reject every record
- * written by the version before it.
- */
+/** Keep optional autocomplete fields separate from the strict Redis drop schema. */
 export interface CmsEventSummary extends CmsEvent {
   readonly start?: string;
   readonly published?: boolean;
@@ -146,16 +97,12 @@ const mediaListSchema = z.object({
 const mediaMutationSchema = z.object({ doc: mediaDocSchema });
 const mediaDeleteSchema = z.object({ docs: z.array(mediaDocSchema) });
 
-/**
- * An `events.images[]` row.
- *
- * `image` arrives as a bare id at `depth=0` and as the populated media document
- * otherwise, and the row keeps its own `id` — preserved on write so a PATCH
- * edits the existing rows rather than replacing every one of them.
- */
+/** Preserve row IDs on PATCH. Payload returns either media IDs or populated media documents. */
 const eventImageRowSchema = z.object({
   id: documentId.optional(),
-  image: z.union([documentId, z.object({ id: documentId.optional() })]).optional(),
+  image: z
+    .union([documentId, z.object({ id: documentId.optional() }).transform(({ id }) => id)])
+    .optional(),
 });
 const eventDocSchema = z.object({
   id: documentId,
@@ -163,7 +110,7 @@ const eventDocSchema = z.object({
   name: z.string().optional(),
   start: z.string().optional(),
   published: z.boolean().optional(),
-  luma_url: z.unknown().optional(),
+  luma_url: jsonSchema().optional(),
   images: z.array(eventImageRowSchema).optional(),
 });
 const eventListSchema = z.object({
@@ -180,10 +127,10 @@ const syncEventSchema = z.object({
   published: z.boolean().optional(),
   eventType: z.string().nullish(),
   start: z.string().nullish(),
-  // Legacy records may lack the now-required end time; the sync skips those rows.
+  // Skip legacy records without an end time during sync.
   end: z.string().nullish(),
   location_name: z.string().nullish(),
-  description: z.unknown().optional(),
+  description: jsonSchema().optional(),
 });
 const syncEventListSchema = z.object({
   docs: z.array(syncEventSchema),
@@ -217,60 +164,22 @@ interface ImageRow {
   readonly image: DocumentId;
 }
 
-/**
- * The media id behind an `images[].image`, whichever shape Payload sent.
- *
- * A relationship arrives as a bare id at `depth=0` and as the populated document
- * otherwise; the union collapses both to the id without asking what the value
- * looks like at runtime.
- */
-const imageRelationSchema = z.union([
-  z.object({ id: documentId.optional() }),
-  documentId.transform((id) => ({ id })),
-]);
-
-function imageIdOf(value: unknown): DocumentId | undefined {
-  const parsed = imageRelationSchema.safeParse(value);
-  return parsed.success ? parsed.data.id : undefined;
-}
-
 /** The rows of `events.images[]`, flattened to ids and stripped of empty ones. */
 function imageRows(event: EventDoc): readonly ImageRow[] {
   const rows: ImageRow[] = [];
-  for (const entry of event.images ?? []) {
-    const image = imageIdOf(entry.image);
+  for (const { id, image } of event.images ?? []) {
     if (image === undefined) continue;
-    rows.push(entry.id === undefined ? { image } : { id: entry.id, image });
+    rows.push(id === undefined ? { image } : { id, image });
   }
   return rows;
 }
 
-/**
- * Payload's own slug shape: its `createSlugFromName` lowercases, keeps `a-z0-9.`,
- * and joins the rest with hyphens. Checking a slug before sending it turns a typo
- * into an answer rather than a round trip that comes back empty for an
- * unexplained reason.
- */
-/**
- * Vercel Blob's "this pathname is taken" conflict, which ships no error class of
- * its own — the message is the only thing that identifies it.
- *
- * It means an earlier attempt stored the bytes and then failed before the
- * document existed. Uploading again is neither possible nor necessary.
- */
+/** Blob reports an existing pathname through its message. A previous upload can leave the bytes behind. */
 function isBlobConflict(error: unknown): boolean {
   return error instanceof Error && error.message.includes("This blob already exists");
 }
 
-/**
- * Payload reports a request whose body did not arrive intact as one carrying no
- * file at all.
- *
- * Nothing about the photo causes it: the same image, uploaded on its own moments
- * later, succeeds. It appears under sustained sequential uploading, clusters in
- * time rather than scattering, and is indifferent to pacing between photos.
- * Backfilling a year of hack nights needed several passes to clear the last few.
- */
+/** A truncated multipart body can make Payload reject a valid file. */
 function isBodyLost(error: unknown): boolean {
   return (
     UpstreamError.is(error) &&
@@ -279,10 +188,12 @@ function isBodyLost(error: unknown): boolean {
   );
 }
 
+/** Match slugs from Payload's name converter. */
 export function isEventSlug(value: string): boolean {
   return /^[a-z0-9][a-z0-9.-]*$/.test(value);
 }
 
+/** A service account can upload photos without permission to edit an event. */
 export function isPermissionDenied(error: unknown): boolean {
   return UpstreamError.is(error) && (error.status === 401 || error.status === 403);
 }
@@ -298,168 +209,125 @@ function toCmsError(operation: string) {
   };
 }
 
+type RequestFn = (url: string, init: RequestInit) => Promise<Response>;
+
 export interface CmsDeps {
   readonly apiKey: string;
+  readonly request?: RequestFn;
+}
+
+interface CmsContext {
+  readonly apiKey: string;
+  readonly request: RequestFn;
+  readonly writes: Map<string, Promise<void>>;
 }
 
 const CMS_URL = "https://cms.purduehackers.com";
 
-function collectionUrl(
-  baseUrl: string,
-  collection: string,
-  query: Readonly<Record<string, string>> = {},
-): URL {
-  const url = new URL(`/api/${collection}`, baseUrl);
-  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
-  return url;
+function collectionUrl(collection: string, query?: Readonly<Record<string, string>>): string {
+  const suffix = query ? `?${new URLSearchParams(query).toString()}` : "";
+  return `${CMS_URL}/api/${collection}${suffix}`;
 }
 
-function documentUrl(baseUrl: string, collection: string, id: DocumentId): URL {
-  return new URL(`/api/${collection}/${encodeURIComponent(String(id))}?depth=0`, baseUrl);
+function eventUrl(id: DocumentId): string {
+  return `${CMS_URL}/api/${EVENTS}/${encodeURIComponent(String(id))}?depth=0`;
 }
 
 function authorization(apiKey: string): string {
   return `${AUTH_COLLECTION} API-Key ${apiKey}`;
 }
 
-async function payloadRequest<S extends z.ZodType>(
-  schema: S,
-  url: URL,
-  apiKey: string,
-  init: RequestInit = {},
-): Promise<z.output<S>> {
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", authorization(apiKey));
-  const response = await fetch(url, {
-    ...init,
-    headers,
-    signal: init.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    const detail = (await response.text().catch(() => "")).slice(0, 500) || response.statusText;
-    throw new UpstreamError({ service: "payload-cms", status: response.status, detail });
-  }
-
-  const body = await response.json().catch((): unknown => undefined);
-  const parsed = schema.safeParse(body);
-  if (!parsed.success) {
-    throw new UpstreamError({
-      service: "payload-cms",
-      status: 502,
-      detail: `invalid response: ${z.prettifyError(parsed.error)}`,
-    });
-  }
-  return parsed.data;
+function payloadError(status: number, detail: string): UpstreamError {
+  return new UpstreamError({ service: "payload-cms", status, detail });
 }
 
-function batchWhere(
-  batch: MediaBatch,
-  discordMessageId?: string,
-  filename?: string,
-): Record<string, string> {
-  const where: Record<string, string> = {
+async function payloadRequest<S extends z.ZodType>(
+  cms: CmsContext,
+  operation: string,
+  schema: S,
+  url: string,
+  init: RequestInit = {},
+): Promise<Result<z.output<S>, CmsError>> {
+  const fetched = await Result.tryPromise({
+    try: () => {
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", authorization(cms.apiKey));
+      return cms.request(url, {
+        ...init,
+        headers,
+        signal: init.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+    },
+    catch: toCmsError(operation),
+  });
+  if (Result.isError(fetched)) return Result.err(fetched.error);
+  const response = fetched.value;
+  const body = await Result.tryPromise(() => response.text());
+  if (!response.ok) {
+    const detail = body.unwrapOr("").slice(0, 500) || response.statusText;
+    return Result.err(payloadError(response.status, detail));
+  }
+  const parsed = jsonCodec(schema).safeParse(body.unwrapOr(""));
+  if (!parsed.success) {
+    return Result.err(payloadError(502, `invalid response: ${z.prettifyError(parsed.error)}`));
+  }
+  return Result.ok(parsed.data);
+}
+
+function batchWhere(batch: MediaBatch, discordMessageId?: string, filename?: string) {
+  return {
     "where[source][equals]": batch.source,
     "where[batchId][equals]": batch.batchId,
+    ...(discordMessageId !== undefined && { "where[discordMessageId][equals]": discordMessageId }),
+    ...(filename !== undefined && { "where[filename][equals]": filename }),
   };
-  if (discordMessageId !== undefined) {
-    where["where[discordMessageId][equals]"] = discordMessageId;
-  }
-  if (filename !== undefined) where["where[filename][equals]"] = filename;
-  return where;
 }
 
-interface CmsContext {
-  readonly apiKey: string;
-  readonly baseUrl: string;
-  /** Per-event serialization for `events.images[]`. See `serialize`. */
-  readonly writes: Map<string, Promise<unknown>>;
-}
-
-/**
- * Runs `work` after every earlier call for the same key has settled.
- *
- * `events.images[]` has no atomic append: a link is read-modify-write over the
- * whole array, so two photos posted at the same second would otherwise read the
- * same array and the second write would drop the first image. Uploads are
- * concurrent across messages, so without this the archive silently loses links.
- *
- * In-process only, which is the honest bound: two bot instances overlapping
- * during a deploy can still interleave. `attachImages` therefore verifies its own
- * write and retries, which covers the case this queue cannot.
- */
-function serialize<T>(queue: Map<string, Promise<unknown>>, key: string, work: () => Promise<T>) {
-  const previous = queue.get(key) ?? Promise.resolve();
-  const result = previous.then(work);
-  // The queued handle must never reject, or the next caller inherits the
-  // rejection; the handle returned to *this* caller still does.
-  const settled: Promise<unknown> = result.then(
-    () => undefined,
-    () => undefined,
-  );
-  queue.set(key, settled);
-  void settled.then(() => {
-    if (queue.get(key) === settled) queue.delete(key);
+/** Payload replaces the whole gallery on PATCH. Serialize read-modify-write operations per event in this process. */
+async function serialize<T>(
+  cms: CmsContext,
+  key: string,
+  operation: string,
+  work: () => Promise<Result<T, CmsError>>,
+): Promise<Result<T, CmsError>> {
+  const previous = cms.writes.get(key) ?? Promise.resolve();
+  const result = Result.tryPromise({
+    try: () => previous.then(work),
+    catch: toCmsError(operation),
   });
-  return result;
+  const settled = result.then(() => undefined);
+  cms.writes.set(key, settled);
+  const outcome = await result;
+  if (cms.writes.get(key) === settled) cms.writes.delete(key);
+  return Result.flatten(outcome);
 }
 
 function listImages(
   cms: CmsContext,
   batch: MediaBatch,
 ): Promise<Result<readonly DropImage[], CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const images: DropImage[] = [];
-        for (let page = 1; page <= LIST_PAGE_CAP; page += 1) {
-          const found = await payloadRequest(
-            mediaListSchema,
-            collectionUrl(cms.baseUrl, MEDIA, {
-              ...batchWhere(batch),
-              limit: String(LIST_PAGE_SIZE),
-              page: String(page),
-              sort: "createdAt",
-            }),
-            cms.apiKey,
-          );
-          for (const doc of found.docs) images.push(project(doc));
-          if (page >= found.totalPages) return images;
-        }
-        console.warn(
-          `listImages(${batch.batchId}) hit the ${LIST_PAGE_CAP}-page cap; truncated at ${images.length}`,
-        );
-        return images;
-      },
-      catch: toCmsError("list drop images"),
-    },
-    upstreamRetry,
-  );
+  return retryResult(async () => {
+    const images: DropImage[] = [];
+    for (let page = 1; page <= LIST_PAGE_CAP; page += 1) {
+      const url = collectionUrl(MEDIA, {
+        ...batchWhere(batch),
+        limit: String(LIST_PAGE_SIZE),
+        page: String(page),
+        sort: "createdAt",
+      });
+      const found = await payloadRequest(cms, "list drop images", mediaListSchema, url);
+      if (Result.isError(found)) return Result.err(found.error);
+      for (const doc of found.value.docs) images.push(project(doc));
+      if (page >= found.value.totalPages) return Result.ok(images);
+    }
+    console.warn(
+      `listImages(${batch.batchId}) hit the ${LIST_PAGE_CAP}-page cap; truncated at ${images.length}`,
+    );
+    return Result.ok(images);
+  }, upstreamRetry);
 }
 
-/**
- * Files one image: the bytes go straight to Blob storage, and only metadata
- * reaches the CMS.
- *
- * The obvious implementation — POST the file to `/api/media` — is capped at
- * Vercel's 4.5MB function body limit, and a phone photo is routinely larger.
- * That cap was quietly eating the archive rather than reporting itself: of one
- * hack night's 136 photos, two were small enough to store.
- *
- * So this takes the two-step path the CMS's storage plugin exposes for browsers.
- * The file is uploaded against a short-lived token the CMS mints, and the create
- * request then carries a *JSON* `file` field instead of bytes — which Payload
- * reads as "already stored", fetching the object itself to derive dimensions and
- * filesize. That fetch is an ordinary outbound request with no body limit.
- */
-/**
- * Slower than `upstreamRetry`, and deliberately.
- *
- * The shared curve jitters down towards zero, so its attempts land inside the
- * same bad window that failed the first one — measured against a real backfill,
- * three of them in a row changed nothing. Seconds apart is what actually clears
- * it, and even then not always, which is why a caller still reports what it
- * could not file rather than assuming this succeeds.
- */
+/** Space retries out to let a burst of incomplete uploads subside. */
 const uploadRetry: RetryPolicy<unknown> = {
   retry: {
     times: 3,
@@ -468,100 +336,105 @@ const uploadRetry: RetryPolicy<unknown> = {
   },
 };
 
+/** Send only metadata to Payload. The JSON file field tells the storage plugin to fetch the original bytes from Blob. */
+function mediaRequest(input: UploadImageInput, pathname: string, contentType: string, blob: Blob) {
+  const boundary = `----wackhacker${crypto.randomUUID()}`;
+  const field = (name: string, value: string) =>
+    `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+  const body = new TextEncoder().encode(
+    field(
+      "_payload",
+      JSON.stringify({
+        alt: input.alt,
+        source: input.batch.source,
+        batchId: input.batch.batchId,
+        discordMessageId: input.discordMessageId,
+        discordUserId: input.discordUserId,
+      }),
+    ) +
+      field(
+        "file",
+        JSON.stringify({
+          clientUploadContext: { prefix: "" },
+          collectionSlug: MEDIA,
+          filename: pathname,
+          mimeType: contentType,
+          size: blob.size,
+        }),
+      ) +
+      `--${boundary}--\r\n`,
+  );
+
+  return {
+    method: "POST",
+    headers: {
+      "content-type": `multipart/form-data; boundary=${boundary}`,
+      "content-length": String(body.byteLength),
+    },
+    body,
+  };
+}
+
+/** Upload directly to Blob so phone photos can exceed the Vercel function body limit. */
 function uploadImage(
   cms: CmsContext,
   input: UploadImageInput,
 ): Promise<Result<DropImage, CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const response = await fetch(input.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-        if (!response.ok) {
-          throw new UpstreamError({
-            service: "discord-cdn",
-            status: response.status,
-            detail: `could not fetch ${input.filename}`,
-          });
-        }
-        const blob = await response.blob();
-        const contentType = blob.type.length > 0 ? blob.type : input.contentType;
-
-        const stored = await upload(input.filename, blob, {
+  const operation = "upload drop image";
+  return retryResult(async () => {
+    const fetched = await Result.tryPromise({
+      try: () => cms.request(input.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
+      catch: toCmsError(operation),
+    });
+    if (Result.isError(fetched)) return Result.err(fetched.error);
+    if (!fetched.value.ok) {
+      return Result.err(
+        new UpstreamError({
+          service: "discord-cdn",
+          status: fetched.value.status,
+          detail: `could not fetch ${input.filename}`,
+        }),
+      );
+    }
+    const downloaded = await Result.tryPromise({
+      try: () => fetched.value.blob(),
+      catch: toCmsError(operation),
+    });
+    if (Result.isError(downloaded)) return Result.err(downloaded.error);
+    const blob = downloaded.value;
+    const contentType = blob.type || input.contentType;
+    const stored = await Result.tryPromise({
+      try: () =>
+        upload(input.filename, blob, {
           access: "public",
           contentType,
-          // Read by the token route as the collection to authorise against.
           clientPayload: MEDIA,
-          handleUploadUrl: `${cms.baseUrl}${CLIENT_UPLOAD_ROUTE}`,
-          // That route authenticates the way every other call here does; a browser
-          // would send a session cookie, and we have none.
+          handleUploadUrl: `${CMS_URL}${CLIENT_UPLOAD_ROUTE}`,
           headers: { Authorization: authorization(cms.apiKey) },
-          // Splits a large file into parallel parts with their own retries, which
-          // is the case this whole path exists for.
           multipart: true,
-        }).catch((error: unknown) => {
-          // Left over from an attempt that stored the bytes and then failed to
-          // create the document. Carrying on with that object is what lets a retry
-          // finish the job instead of dying on an upload it no longer needs.
-          if (!isBlobConflict(error)) throw error;
-          return { pathname: input.filename };
-        });
-
-        const boundary = `----wackhacker${crypto.randomUUID()}`;
-        const field = (name: string, value: string) =>
-          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
-        const body = new TextEncoder().encode(
-          field(
-            "_payload",
-            JSON.stringify({
-              alt: input.alt,
-              source: input.batch.source,
-              batchId: input.batch.batchId,
-              discordMessageId: input.discordMessageId,
-              discordUserId: input.discordUserId,
-            }),
-          ) +
-            // A *JSON* file field is how Payload is told the bytes are already in
-            // storage: it fetches the object itself instead of reading a body.
-            field(
-              "file",
-              JSON.stringify({
-                clientUploadContext: { prefix: "" },
-                collectionSlug: MEDIA,
-                filename: stored.pathname,
-                mimeType: contentType,
-                size: blob.size,
-              }),
-            ) +
-            `--${boundary}--\r\n`,
-        );
-
-        const created = await payloadRequest(
-          mediaMutationSchema,
-          collectionUrl(cms.baseUrl, MEDIA),
-          cms.apiKey,
-          {
-            method: "POST",
-            headers: {
-              "content-type": `multipart/form-data; boundary=${boundary}`,
-              "content-length": String(body.byteLength),
-            },
-            body,
-          },
-        ).catch((error: unknown) => {
-          if (isBodyLost(error)) {
-            throw new Transient({
-              operation: "create media document",
-              detail: "the CMS saw a request with no file; the body did not arrive intact",
-            });
-          }
-          throw error;
-        });
-        return project(created.doc);
-      },
-      catch: toCmsError("upload drop image"),
-    },
-    uploadRetry,
-  );
+        }),
+      catch: (cause) => cause,
+    });
+    if (Result.isError(stored) && !isBlobConflict(stored.error)) {
+      return Result.err(toCmsError(operation)(stored.error));
+    }
+    const pathname = Result.isOk(stored) ? stored.value.pathname : input.filename;
+    const created = await payloadRequest(
+      cms,
+      operation,
+      mediaMutationSchema,
+      collectionUrl(MEDIA),
+      mediaRequest(input, pathname, contentType, blob),
+    );
+    if (Result.isOk(created)) return Result.ok(project(created.value.doc));
+    if (!isBodyLost(created.error)) return Result.err(created.error);
+    return Result.err(
+      new Transient({
+        operation: "create media document",
+        detail: "the CMS saw a request with no file; the body did not arrive intact",
+      }),
+    );
+  }, uploadRetry);
 }
 
 function hasImageForMessage(
@@ -570,364 +443,232 @@ function hasImageForMessage(
   discordMessageId: string,
   filename?: string,
 ): Promise<Result<boolean, CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const found = await payloadRequest(
-          mediaListSchema,
-          collectionUrl(cms.baseUrl, MEDIA, {
-            ...batchWhere(batch, discordMessageId, filename),
-            limit: "1",
-          }),
-          cms.apiKey,
-        );
-        return found.docs.length > 0;
-      },
-      catch: toCmsError("check drop image"),
-    },
-    upstreamRetry,
-  );
+  const url = collectionUrl(MEDIA, {
+    ...batchWhere(batch, discordMessageId, filename),
+    limit: "1",
+  });
+  return retryResult(async () => {
+    const found = await payloadRequest(cms, "check drop image", mediaListSchema, url);
+    return found.map(({ docs }) => docs.length > 0);
+  }, upstreamRetry);
 }
 
-/** Deletes every image filed for one Discord message, returning what it removed. */
+/** Delete only media for this message in the specified batch. */
 function deleteImagesForMessage(
   cms: CmsContext,
   batch: MediaBatch,
   discordMessageId: string,
 ): Promise<Result<readonly DropImage[], CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const deleted = await payloadRequest(
-          mediaDeleteSchema,
-          collectionUrl(cms.baseUrl, MEDIA, batchWhere(batch, discordMessageId)),
-          cms.apiKey,
-          { method: "DELETE" },
-        );
-        return deleted.docs.map(project);
-      },
-      catch: toCmsError("delete drop images"),
-    },
-    upstreamRetry,
-  );
+  const url = collectionUrl(MEDIA, batchWhere(batch, discordMessageId));
+  return retryResult(async () => {
+    const deleted = await payloadRequest(cms, "delete drop images", mediaDeleteSchema, url, {
+      method: "DELETE",
+    });
+    return deleted.map(({ docs }) => docs.map(project));
+  }, upstreamRetry);
 }
 
-/**
- * Every event the CMS will show us, newest first.
- *
- * Backs the `event` option's autocomplete, so it takes a caller-supplied signal:
- * Discord discards an autocomplete response after three seconds, and a request
- * still running under this module's own fifteen-second timeout is answering
- * nobody.
- *
- * An event without a slug is dropped rather than guessed at — the slug is what a
- * drop is filed under, so a suggestion that cannot be filed is worse than no
- * suggestion.
- */
+/** Skip events without a filing slug and honor Discord's autocomplete deadline. */
 function listEvents(
   cms: CmsContext,
   signal: AbortSignal,
 ): Promise<Result<readonly CmsEventSummary[], CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const events: CmsEventSummary[] = [];
-        for (let page = 1; page <= EVENT_PAGE_CAP; page += 1) {
-          const found = await payloadRequest(
-            eventListSchema,
-            collectionUrl(cms.baseUrl, EVENTS, {
-              limit: String(LIST_PAGE_SIZE),
-              page: String(page),
-              depth: "0",
-              sort: "-start",
-            }),
-            cms.apiKey,
-            { signal },
-          );
-          for (const doc of found.docs) {
-            if (doc.slug === undefined) continue;
-            events.push({
-              id: doc.id,
-              slug: doc.slug,
-              name: doc.name ?? doc.slug,
-              ...(doc.start !== undefined && { start: doc.start }),
-              ...(doc.published !== undefined && { published: doc.published }),
-            });
-          }
-          if (page >= found.totalPages) return events;
+  return retryResult(
+    async () => {
+      const events: CmsEventSummary[] = [];
+      for (let page = 1; page <= EVENT_PAGE_CAP; page += 1) {
+        const url = collectionUrl(EVENTS, {
+          limit: String(LIST_PAGE_SIZE),
+          page: String(page),
+          depth: "0",
+          sort: "-start",
+        });
+        const found = await payloadRequest(cms, "list CMS events", eventListSchema, url, {
+          signal,
+        });
+        if (Result.isError(found)) return Result.err(found.error);
+        for (const doc of found.value.docs) {
+          if (doc.slug === undefined) continue;
+          events.push({
+            id: doc.id,
+            slug: doc.slug,
+            name: doc.name ?? doc.slug,
+            ...(doc.start !== undefined && { start: doc.start }),
+            ...(doc.published !== undefined && { published: doc.published }),
+          });
         }
-        return events;
-      },
-      catch: toCmsError("list CMS events"),
+        if (page >= found.value.totalPages) break;
+      }
+      return Result.ok(events);
     },
     { ...upstreamRetry, signal },
   );
 }
 
-/** The event with this slug, or `undefined` when the CMS has no such event. */
 function findEventBySlug(
   cms: CmsContext,
   slug: string,
 ): Promise<Result<CmsEvent | undefined, CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const found = await payloadRequest(
-          eventListSchema,
-          collectionUrl(cms.baseUrl, EVENTS, {
-            "where[slug][equals]": slug,
-            limit: "1",
-            depth: "0",
-          }),
-          cms.apiKey,
-        );
-        const doc = found.docs[0];
-        if (doc === undefined) return undefined;
-        return { id: doc.id, slug: doc.slug ?? slug, name: doc.name ?? slug };
-      },
-      catch: toCmsError("find CMS event"),
-    },
-    upstreamRetry,
-  );
+  const url = collectionUrl(EVENTS, {
+    "where[slug][equals]": slug,
+    limit: "1",
+    depth: "0",
+  });
+  return retryResult<CmsEvent | undefined, CmsError>(async () => {
+    const found = await payloadRequest(cms, "find CMS event", eventListSchema, url);
+    if (Result.isError(found)) return Result.err(found.error);
+    const doc = found.value.docs[0];
+    if (doc === undefined) return Result.ok(undefined);
+    return Result.ok({ id: doc.id, slug: doc.slug ?? slug, name: doc.name ?? slug });
+  }, upstreamRetry);
 }
 
-/** Filter before paginating so archived events cannot crowd out upcoming ones. */
+/** Filter before pagination so archived events cannot crowd out upcoming ones. */
 function listUpcomingEvents(
   cms: CmsContext,
   after: Date,
 ): Promise<Result<readonly CmsSyncEvent[], CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const events: CmsSyncEvent[] = [];
-        for (let page = 1; page <= EVENT_PAGE_CAP; page += 1) {
-          const found = await payloadRequest(
-            syncEventListSchema,
-            collectionUrl(cms.baseUrl, EVENTS, {
-              "where[start][greater_than]": after.toISOString(),
-              limit: String(LIST_PAGE_SIZE),
-              page: String(page),
-              depth: "0",
-              sort: "start",
-            }),
-            cms.apiKey,
-          );
-          events.push(...found.docs);
-          if (page >= found.totalPages) return events;
-        }
-        throw new UpstreamError({
-          service: "payload-cms",
-          status: 502,
-          detail: `upcoming events exceeded the ${EVENT_PAGE_CAP}-page limit`,
-        });
-      },
-      catch: toCmsError("list upcoming CMS events"),
-    },
-    upstreamRetry,
-  );
+  const operation = "list upcoming CMS events";
+  return retryResult(async () => {
+    const events: CmsSyncEvent[] = [];
+    const since = Result.try({ try: () => after.toISOString(), catch: toCmsError(operation) });
+    if (Result.isError(since)) return Result.err(since.error);
+    for (let page = 1; page <= EVENT_PAGE_CAP; page += 1) {
+      const url = collectionUrl(EVENTS, {
+        "where[start][greater_than]": since.value,
+        limit: String(LIST_PAGE_SIZE),
+        page: String(page),
+        depth: "0",
+        sort: "start",
+      });
+      const found = await payloadRequest(cms, operation, syncEventListSchema, url);
+      if (Result.isError(found)) return Result.err(found.error);
+      events.push(...found.value.docs);
+      if (page >= found.value.totalPages) return Result.ok(events);
+    }
+    return Result.err(
+      payloadError(502, `upcoming events exceeded the ${EVENT_PAGE_CAP}-page limit`),
+    );
+  }, upstreamRetry);
+}
+
+function readEvent(cms: CmsContext, eventId: DocumentId, operation: string) {
+  return payloadRequest(cms, operation, eventDocSchema, eventUrl(eventId));
+}
+
+function patchEvent(
+  cms: CmsContext,
+  eventId: DocumentId,
+  operation: string,
+  patch:
+    | { readonly published: true; readonly slug: CmsSyncEvent["slug"] }
+    | { readonly images: readonly ImageRow[] },
+) {
+  return payloadRequest(cms, operation, eventMutationSchema, eventUrl(eventId), {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
 }
 
 async function publishEvent(cms: CmsContext, event: CmsSyncEvent): Promise<Result<void, CmsError>> {
-  const written = await Result.tryPromise({
-    try: async () => {
-      await payloadRequest(
-        eventMutationSchema,
-        documentUrl(cms.baseUrl, EVENTS, event.id),
-        cms.apiKey,
-        {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          // Supplying the current slug prevents the CMS from regenerating it.
-          body: JSON.stringify({ published: true, slug: event.slug }),
-        },
-      );
-    },
-    catch: toCmsError("publish CMS event"),
+  // Send the current slug to prevent Payload from regenerating it.
+  const written = await patchEvent(cms, event.id, "publish CMS event", {
+    published: true,
+    slug: event.slug,
   });
-  if (Result.isOk(written)) return written;
-
-  // Payload's afterChange hook can fail after the publication commits.
-  const observed = await Result.tryPromise({
-    try: () => readEvent(cms, event.id),
-    catch: toCmsError("re-read CMS event"),
-  });
-  return Result.isOk(observed) && observed.value.published ? Result.ok(undefined) : written;
+  if (Result.isOk(written)) return Result.ok(undefined);
+  const observed = await readEvent(cms, event.id, "re-read CMS event");
+  return Result.isOk(observed) && observed.value.published
+    ? Result.ok(undefined)
+    : Result.err(written.error);
 }
 
-function readEvent(cms: CmsContext, eventId: DocumentId): Promise<EventDoc> {
-  return payloadRequest(eventDocSchema, documentUrl(cms.baseUrl, EVENTS, eventId), cms.apiKey);
-}
+const lumaLink = z.url({
+  protocol: /^https?$/u,
+  hostname: /(?:^|\.)(?:luma\.com|lu\.ma)$/u,
+  normalize: true,
+});
 
-/** Only links hosted by Luma are usable as an alternate RSVP destination. */
+/** Accept RSVP links only from Luma and its subdomains. */
 export function lumaUrl(value: string): string | undefined {
-  const trimmed = value.trim();
-  const parsed = URL.parse(trimmed);
-  if (parsed === null || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
-    return undefined;
-  }
-  const { hostname } = parsed;
-  return ["luma.com", "lu.ma"].some(
-    (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
-  )
-    ? parsed.href
-    : undefined;
+  return lumaLink.safeParse(value.trim()).data;
 }
 
 function getEventLumaUrl(
   cms: CmsContext,
   eventId: DocumentId,
 ): Promise<Result<string | undefined, CmsError>> {
-  return Result.tryPromise(
-    {
-      try: async () => {
-        const candidate = z.string().safeParse((await readEvent(cms, eventId)).luma_url);
-        return candidate.success ? lumaUrl(candidate.data) : undefined;
-      },
-      catch: toCmsError("read CMS event Luma URL"),
-    },
-    upstreamRetry,
-  );
+  return retryResult(async () => {
+    const event = await readEvent(cms, eventId, "read CMS event Luma URL");
+    return event.map((doc) => lumaLink.safeParse(doc.luma_url).data);
+  }, upstreamRetry);
 }
 
-function writeImageRows(
-  cms: CmsContext,
-  eventId: DocumentId,
-  rows: readonly ImageRow[],
-): Promise<EventDoc> {
-  return payloadRequest(
-    eventMutationSchema,
-    documentUrl(cms.baseUrl, EVENTS, eventId),
-    cms.apiKey,
-    {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ images: rows }),
-    },
-  ).then((updated) => updated.doc);
+type GalleryAction = "attach" | "detach";
+
+function containsImage(rows: readonly ImageRow[], id: DocumentId) {
+  return rows.some((entry) => sameId(entry.image, id));
 }
 
-/**
- * Appends media to the event's gallery, idempotently.
- *
- * Takes a list rather than one id so a backfill costs the same two requests as a
- * single upload does. Returns how many rows it actually added.
- *
- * The verification pass at the end is not belt-and-braces: it is the only signal
- * that a concurrent writer clobbered this append, and raising `Transient` is what
- * makes `upstreamRetry` reapply it against the array that won.
- */
-async function attachImages(
+/** After a concurrent write, retry the append against the latest gallery. */
+async function changeGallery(
   cms: CmsContext,
   eventId: DocumentId,
   mediaIds: readonly DocumentId[],
+  action: GalleryAction,
 ): Promise<Result<number, CmsError>> {
-  const written = await Result.tryPromise(
-    {
-      try: () =>
-        serialize(cms.writes, String(eventId), async () => {
-          const event = await readEvent(cms, eventId);
-          const rows = imageRows(event);
-          const missing = mediaIds.filter(
-            (mediaId) => !rows.some((entry) => sameId(entry.image, mediaId)),
-          );
-          if (missing.length === 0) return 0;
-
-          const updated = await writeImageRows(cms, eventId, [
-            ...rows,
-            ...missing.map((image) => ({ image })),
-          ]);
-          const present = imageRows(updated);
-          if (!missing.every((mediaId) => present.some((entry) => sameId(entry.image, mediaId)))) {
-            throw new Transient({
-              operation: "attach images to CMS event",
-              detail: "the event came back without the images; a concurrent write won",
-            });
+  const operation =
+    action === "attach" ? "attach images to CMS event" : "detach images from CMS event";
+  const written = await retryResult(
+    () =>
+      serialize<number>(cms, String(eventId), operation, async () => {
+        const current = await readEvent(cms, eventId, operation);
+        if (Result.isError(current)) return Result.err(current.error);
+        const rows = imageRows(current.value);
+        const images =
+          action === "attach"
+            ? [
+                ...rows,
+                ...mediaIds.filter((id) => !containsImage(rows, id)).map((id) => ({ image: id })),
+              ]
+            : rows.filter((entry) => !mediaIds.some((id) => sameId(entry.image, id)));
+        const changed = Math.abs(rows.length - images.length);
+        if (!changed) return Result.ok(0);
+        const updated = await patchEvent(cms, eventId, operation, { images });
+        if (Result.isError(updated)) return Result.err(updated.error);
+        if (action === "attach") {
+          const present = imageRows(updated.value.doc);
+          if (!images.slice(rows.length).every(({ image }) => containsImage(present, image))) {
+            return Result.err(
+              new Transient({
+                operation,
+                detail: "the event came back without the images; a concurrent write won",
+              }),
+            );
           }
-          return missing.length;
-        }),
-      catch: toCmsError("attach images to CMS event"),
-    },
+        }
+        return Result.ok(changed);
+      }),
     upstreamRetry,
   );
-  if (!Result.isError(written)) return written;
+  if (Result.isOk(written)) return written;
 
-  // The status said no; the event is what actually knows. An `afterChange` hook
-  // failing after the commit looks exactly like a refused write from here.
-  const attached = await isAttached(cms, eventId, mediaIds);
-  return attached ? Result.ok(mediaIds.length) : written;
+  // A failing afterChange hook can hide a successful gallery update.
+  const observed = await readEvent(cms, eventId, "re-read CMS event");
+  if (Result.isError(observed)) return written;
+  const rows = imageRows(observed.value);
+  const confirmed = mediaIds.every((id) => containsImage(rows, id) === (action === "attach"));
+  return confirmed ? Result.ok(mediaIds.length) : written;
 }
 
-/** Whether every one of these is already on the event. Answers false if unreadable. */
-async function isAttached(
-  cms: CmsContext,
-  eventId: DocumentId,
-  mediaIds: readonly DocumentId[],
-): Promise<boolean> {
-  const event = await Result.tryPromise({
-    try: () => readEvent(cms, eventId),
-    catch: toCmsError("re-read CMS event"),
-  });
-  if (Result.isError(event)) return false;
-
-  const rows = imageRows(event.value);
-  return mediaIds.every((wanted) => rows.some((entry) => sameId(entry.image, wanted)));
-}
-
-/**
- * Removes media from an event's gallery.
- *
- * Called before the media itself is deleted, so the event never points at a
- * document that no longer exists.
- */
-async function detachImages(
-  cms: CmsContext,
-  eventId: DocumentId,
-  removedIds: readonly DocumentId[],
-): Promise<Result<number, CmsError>> {
-  const written = await Result.tryPromise(
-    {
-      try: () =>
-        serialize(cms.writes, String(eventId), async () => {
-          const event = await readEvent(cms, eventId);
-          const rows = imageRows(event);
-          const kept = rows.filter(
-            (entry) => !removedIds.some((removed) => sameId(entry.image, removed)),
-          );
-          if (kept.length === rows.length) return 0;
-
-          await writeImageRows(cms, eventId, kept);
-          return rows.length - kept.length;
-        }),
-      catch: toCmsError("detach images from CMS event"),
-    },
-    upstreamRetry,
-  );
-  if (!Result.isError(written)) return written;
-
-  // Same as `attachImages`: an `afterChange` hook failing after the commit is
-  // indistinguishable from a refused write until the event is read back.
-  const gone = await isDetached(cms, eventId, removedIds);
-  return gone ? Result.ok(removedIds.length) : written;
-}
-
-/** Whether none of these remain on the event. Answers false if unreadable. */
-async function isDetached(
-  cms: CmsContext,
-  eventId: DocumentId,
-  removedIds: readonly DocumentId[],
-): Promise<boolean> {
-  const event = await Result.tryPromise({
-    try: () => readEvent(cms, eventId),
-    catch: toCmsError("re-read CMS event"),
-  });
-  if (Result.isError(event)) return false;
-
-  const rows = imageRows(event.value);
-  return !removedIds.some((removed) => rows.some((entry) => sameId(entry.image, removed)));
-}
-
+/** Share one gallery queue across all operations from this client. */
 export function createCmsClient(deps: CmsDeps) {
-  const cms: CmsContext = { apiKey: deps.apiKey, baseUrl: CMS_URL, writes: new Map() };
+  const cms: CmsContext = {
+    apiKey: deps.apiKey,
+    request: deps.request ?? fetch,
+    writes: new Map(),
+  };
   return {
     listImages: (batch: MediaBatch) => listImages(cms, batch),
     uploadImage: (input: UploadImageInput) => uploadImage(cms, input),
@@ -941,20 +682,15 @@ export function createCmsClient(deps: CmsDeps) {
     listUpcomingEvents: (after: Date) => listUpcomingEvents(cms, after),
     publishEvent: (event: CmsSyncEvent) => publishEvent(cms, event),
     attachImages: (eventId: DocumentId, mediaIds: readonly DocumentId[]) =>
-      attachImages(cms, eventId, mediaIds),
+      changeGallery(cms, eventId, mediaIds, "attach"),
     detachImages: (eventId: DocumentId, removedIds: readonly DocumentId[]) =>
-      detachImages(cms, eventId, removedIds),
+      changeGallery(cms, eventId, removedIds, "detach"),
   };
 }
 
 export type CmsClient = ReturnType<typeof createCmsClient>;
 
-/**
- * Photo counts per Discord user, highest first.
- *
- * Split out from the schedule so the ranking is a plain function of the data,
- * independent of how the photos were fetched.
- */
+/** Rank photographers by the number of archived images. */
 export function rankPhotographers(
   images: readonly DropImage[],
 ): readonly { readonly userId: string; readonly count: number }[] {

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { vercel } from "../../client.ts";
 import { TEAM } from "../../constants.ts";
+import { serializeProjects } from "../../redaction.ts";
 
 export const get_project = defineTool({
   description: "Retrieve a single Vercel project by id or name (via search).",
@@ -16,6 +17,6 @@ export const get_project = defineTool({
       search: project_id_or_name,
       limit: "1",
     });
-    return JSON.stringify(result);
+    return serializeProjects(result);
   },
 });

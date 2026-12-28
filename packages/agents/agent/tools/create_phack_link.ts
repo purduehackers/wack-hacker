@@ -1,5 +1,13 @@
+/** @fileoverview Create short links with stable slugs across Eve replays and bounded retries for collisions. */
 import { UpstreamError } from "@repo/shared/errors";
-import { PHACK_RESERVED_SLUGS, PHACK_SLUG_PATTERN, writePhackLink } from "@repo/shared/phack";
+import { wireNull } from "@repo/shared/json";
+import {
+  PHACK_RESERVED_SLUGS,
+  PHACK_SLUG_PATTERN,
+  type PhackWriteResult,
+  writePhackLink,
+} from "@repo/shared/phack";
+import { Result } from "better-result";
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
@@ -29,12 +37,11 @@ const destinationSchema = z
   .trim()
   .min(1)
   .max(2048)
-  .pipe(z.url({ protocol: /^https$/u }))
+  .pipe(z.url({ protocol: /^https$/u, normalize: true }))
   .refine((destination) => {
     const url = URL.parse(destination);
     return url?.username === "" && url.password === "";
-  }, "Destination URLs cannot contain credentials.")
-  .transform((destination) => new URL(destination).href);
+  }, "Destination URLs cannot contain credentials.");
 
 export const createPhackLinkInputSchema = z.strictObject({
   slug: slugSchema
@@ -71,97 +78,98 @@ async function randomSlug(token: string, callKey: string, attempt: number): Prom
   return slug;
 }
 
-/** Map the shared create result into the tool's user-facing envelope. */
-async function createLinkOnce(
-  slug: string,
-  destination: string,
-  token: string,
-  signal: AbortSignal,
-) {
-  const result = await writePhackLink({ slug, destination, token, signal, url: env.PHACK_URL });
-  const url = `https://phack.rs/${slug}`;
-  if (result.kind === "created" || result.kind === "same") {
-    return { ok: true, created: result.kind === "created", url } as const;
+type LinkOutcome =
+  | { kind: Exclude<PhackWriteResult["kind"], "error">; slug: string }
+  | { kind: "slug_unavailable" };
+
+function linkOutput(result: LinkOutcome) {
+  if (result.kind === "slug_unavailable") {
+    return {
+      ok: false,
+      code: result.kind,
+      message: "Could not find an unused random slug. Try again.",
+    } as const;
   }
-  if (result.kind === "exists") {
+
+  const { kind, slug } = result;
+  const url = `https://phack.rs/${slug}`;
+  if (kind === "created" || kind === "same") {
+    return { ok: true, created: kind === "created", url } as const;
+  }
+  if (kind === "exists") {
     return {
       ok: false,
       code: "slug_taken",
       message: `The slug ${slug} already points to a different destination.`,
     } as const;
   }
-  if (result.kind === "error") {
-    throw new UpstreamError({
-      service: "phack.rs API",
-      status: result.status,
-      detail: "link creation failed",
-    });
-  }
   const messages = {
     invalid_request: "The short-link API rejected this link. Check the slug and destination.",
     conflict: `The short-link API reported a conflict for ${slug}. Check the link before trying another slug.`,
     unverified: `Could not verify whether ${url} was created. Check the link before retrying.`,
   };
-  return { ok: false, code: result.kind, message: messages[result.kind] } as const;
+  return { ok: false, code: kind, message: messages[kind] } as const;
 }
 
-/** Generated candidates are stable for this tool call and retried only after a confirmed collision. */
+function linkFailure(status: number, detail: string) {
+  return new UpstreamError({ service: "phack.rs API", status, detail });
+}
+
+/** Only try another generated slug after the server confirms a collision. */
 export async function createPhackLink(
   input: z.output<typeof createPhackLinkInputSchema>,
   callKey: string,
   signal = AbortSignal.timeout(10_000),
-) {
+): Promise<Result<LinkOutcome, UpstreamError>> {
   const token = env.PHACK_TOKEN;
   if (token === undefined) {
-    throw new UpstreamError({
-      service: "phack.rs API",
-      status: 503,
-      detail: "integration is not configured",
-    });
+    return Result.err(linkFailure(503, "integration is not configured"));
   }
-
-  if (input.slug !== undefined) {
-    return createLinkOnce(input.slug, input.destination, token, signal);
-  }
-
   for (let attempt = 0; attempt < RANDOM_SLUG_ATTEMPTS; attempt += 1) {
-    const slug = await randomSlug(token, callKey, attempt);
-    const result = await createLinkOnce(slug, input.destination, token, signal);
-    if (result.ok || result.code !== "slug_taken") return result;
+    const write = await Result.tryPromise({
+      try: async () => {
+        const slug = input.slug ?? (await randomSlug(token, callKey, attempt));
+        const result = await writePhackLink({
+          slug,
+          destination: input.destination,
+          token,
+          signal,
+          url: env.PHACK_URL,
+        });
+        return { result, slug };
+      },
+      catch: () => linkFailure(502, "link creation failed"),
+    });
+    if (Result.isError(write)) return write;
+    const { result, slug } = write.value;
+    if (result.kind === "error")
+      return Result.err(linkFailure(result.status, "link creation failed"));
+    if (result.kind !== "exists" || input.slug !== undefined) {
+      return Result.ok({ kind: result.kind, slug });
+    }
   }
-
-  return {
-    ok: false,
-    code: "slug_unavailable",
-    message: "Could not find an unused random slug. Try again.",
-  } as const;
+  return Result.ok({ kind: "slug_unavailable" });
 }
 
-export default defineDynamic({
-  events: {
-    "turn.started": (_event, ctx) => {
-      if (!isCoreToolVisible("create_phack_link", ctx.session.auth.current)) return undefined;
-      return defineTool({
-        description:
-          "Create a phack.rs short link for an organizer. Use only when an organizer asks to create one. Provide an HTTPS destination; the optional slug defaults to a random 8-character path. Existing slugs are never overwritten.",
-        inputSchema: createPhackLinkInputSchema,
-        execute: async (input, toolCtx) => {
-          return guardToolExecution(async () => {
-            const authorization = await authorizeCoreTool("create_phack_link", toolCtx);
-            if (!authorization.allowed) return authorization.output;
-            try {
-              const signal = AbortSignal.any([toolCtx.abortSignal, AbortSignal.timeout(10_000)]);
-              return await createPhackLink(
-                input,
-                `${toolCtx.session.id}:${toolCtx.callId}`,
-                signal,
-              );
-            } catch (cause) {
-              return coreToolFailure("phack.rs API", cause);
-            }
-          });
-        },
-      });
-    },
-  },
+export default defineDynamic((ctx) => {
+  if (!isCoreToolVisible("create_phack_link", ctx.session.auth.current)) return wireNull;
+  return defineTool({
+    description:
+      "Create a phack.rs short link for an organizer. Use only when an organizer asks to create one. Provide an HTTPS destination; the optional slug defaults to a random 8-character path. Existing slugs are never overwritten.",
+    inputSchema: createPhackLinkInputSchema,
+    execute: async (input, toolCtx) =>
+      guardToolExecution(async () => {
+        const authorization = await authorizeCoreTool("create_phack_link", toolCtx);
+        if (!authorization.allowed) return authorization.output;
+        const signal = AbortSignal.any([toolCtx.abortSignal, AbortSignal.timeout(10_000)]);
+        const result = await createPhackLink(
+          input,
+          `${toolCtx.session.id}:${toolCtx.callId}`,
+          signal,
+        );
+        return Result.isError(result)
+          ? coreToolFailure("phack.rs API", result.error)
+          : linkOutput(result.value);
+      }),
+  });
 });

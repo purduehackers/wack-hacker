@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { hcbOrgSlug, hcbPaginate } from "../../client.ts";
-import { hcbTransactionSchema, projectTransaction, type HcbTransaction } from "../../constants.ts";
+import { hcbTransactionSchema, projectTransaction, type HcbTransaction } from "../../records.ts";
 
 const findTransactionsInput = z.strictObject({
   memo_contains: z
@@ -25,10 +25,7 @@ const findTransactionsInput = z.strictObject({
 
 type FindFilter = z.output<typeof findTransactionsInput>;
 
-/**
- * HCB's transaction endpoint takes no filters, so every criterion is applied
- * locally over a capped page walk.
- */
+/** Filter locally because HCB accepts only pagination parameters. */
 function buildTransactionFilter(filter: FindFilter): (entry: HcbTransaction) => boolean {
   const needle = filter.memo_contains?.toLowerCase();
   const sinceTs = filter.since ? Date.parse(filter.since) : undefined;
@@ -59,14 +56,16 @@ export const find_transactions = defineTool({
   access: { risk: "read" },
   input: findTransactionsInput,
   execute: async (input) => {
-    const all = await hcbPaginate(
+    const result = await hcbPaginate(
       `/organizations/${hcbOrgSlug()}/transactions`,
       {},
       { maxItems: 500, maxPages: 10, perPage: 100 },
       hcbTransactionSchema,
     );
-    const predicate = buildTransactionFilter(input);
-    const filtered = all.filter(predicate);
-    return filtered.slice(0, input.limit ?? 50).map(projectTransaction);
+    return result.map((all) => {
+      const predicate = buildTransactionFilter(input);
+      const filtered = all.filter(predicate);
+      return filtered.slice(0, input.limit ?? 50).map(projectTransaction);
+    });
   },
 });

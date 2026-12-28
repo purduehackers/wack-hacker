@@ -13,7 +13,11 @@ export const add_reaction = defineTool({
     emoji: z.string().describe('Emoji shortcode (e.g., ":thumbsup:", ":heart:")'),
   }),
   execute: async ({ file_key, comment_id, emoji }) => {
-    await figma.post(`/v1/files/${file_key}/comments/${comment_id}/reactions`, { emoji });
-    return { success: true };
+    const result = await figma.confirm(
+      "POST",
+      `/v1/files/${file_key}/comments/${comment_id}/reactions`,
+      { emoji },
+    );
+    return result.map(() => ({ success: true }));
   },
 });

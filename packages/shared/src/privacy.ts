@@ -1,26 +1,16 @@
 /**
- * Who has asked not to be published.
+ * Members can opt out of future uploads outside Discord. Existing public
+ * posts stay online until someone removes them.
  *
- * Purdue Hackers builds in public by default, so this stores only the
- * exceptions: membership means "do not upload this person's content anywhere
- * outside Discord". Absence is the default and is not written.
- *
- * A Redis set is the whole data structure — `sismember` is one round trip and
- * `sadd`/`srem` are atomic, so a toggle cannot be lost to a concurrent write.
- * That matters more than it looks: during a Sandbox rotation two bot
- * generations briefly overlap, and read-modify-write over a JSON list would be
- * lossy exactly then. It also lands immediately, with no propagation window
- * between someone opting out and their next message being mirrored.
- *
- * This is deliberately *not* a deletion mechanism. Opting out stops future
- * uploads; anything already public stays until someone removes it by hand.
+ * Redis stores only opt-outs. Atomic set operations preserve each member's
+ * choice when two bot instances overlap during a Sandbox rotation.
  */
 
 import type { RedisClient } from "./redis/client.ts";
 
 const OPTED_OUT_KEY = "wack:privacy:opted-out:v1";
 
-/** True when this user has asked not to be published. */
+/** Check this preference before each upload so changes take effect immediately. */
 export async function isOptedOut(
   redis: Pick<RedisClient, "sismember">,
   userId: string,
@@ -28,11 +18,12 @@ export async function isOptedOut(
   return (await redis.sismember(OPTED_OUT_KEY, userId)) === 1;
 }
 
-/** Idempotent: opting out twice is the same as once. */
+/** Block future uploads. Repeated requests leave the same preference in place. */
 export async function optOut(redis: RedisClient, userId: string): Promise<void> {
   await redis.sadd(OPTED_OUT_KEY, userId);
 }
 
+/** Restore the default publishing preference for future posts. */
 export async function optIn(redis: RedisClient, userId: string): Promise<void> {
   await redis.srem(OPTED_OUT_KEY, userId);
 }

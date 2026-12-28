@@ -1,25 +1,15 @@
-import { ConfirmMode, PolicySource, RiskLevel } from "@repo/shared/db/enums";
-import type { ConfirmMode as ConfirmationValue } from "@repo/shared/db/enums";
+/** @fileoverview Policy data crosses the tool, skill and audit boundaries without carrying credentials. */
+import type { ConfirmMode as Confirmation, PolicySource, RiskLevel } from "@repo/shared/db/enums";
 import type { UserRole } from "@repo/shared/discord";
 import type { SessionAuthContext } from "eve/context";
 
-/**
- * One entry of Eve's authenticated attribute bag: a single string or a list of
- * strings. Every narrowing of one is therefore load-bearing, not a formality.
- */
+import type { CapabilityKind } from "./capability-kind.ts";
+
+export { ConfirmMode as Confirmation, PolicySource, RiskLevel } from "@repo/shared/db/enums";
+export { CapabilityKind } from "./capability-kind.ts";
+
+/** Eve attributes can contain one string or a list of strings. */
 export type AuthAttribute = SessionAuthContext["attributes"][string];
-
-export const CapabilityKind = {
-  Subagent: "subagent",
-  Tool: "tool",
-  Skill: "skill",
-} as const;
-export type CapabilityKind = (typeof CapabilityKind)[keyof typeof CapabilityKind];
-
-export { PolicySource, RiskLevel };
-
-export const Confirmation = ConfirmMode;
-export type Confirmation = ConfirmationValue;
 
 /** A copyable, JSON-only descriptor for every model-visible capability. */
 export interface CapabilityDescriptor {
@@ -27,7 +17,7 @@ export interface CapabilityDescriptor {
   readonly name: string;
   readonly minRole: UserRole;
   readonly risk: RiskLevel;
-  /** Reads and writes default to none; destructive actions default to self confirmation. */
+  /** Only destructive actions require confirmation by default. */
   readonly confirmation?: Confirmation;
 }
 

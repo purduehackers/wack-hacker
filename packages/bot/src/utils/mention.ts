@@ -1,26 +1,19 @@
 /**
- * Detecting when the bot is being addressed.
- *
- * Both checks are deliberately narrow. Being generous here means the agent wakes
- * up for messages nobody aimed at it, which costs tokens and is confusing in a
- * busy channel.
+ * Only direct requests and thread replies should start agent turns in a busy channel.
  */
 
 import type { Message } from "discord.js";
 
-/**
- * True when the bot is @-mentioned *at the start* of the message.
- *
- * Two signals combined: Discord's own `mentions` collection, which excludes
- * literal `<@id>` text that is not actually pinging anyone, and a
- * content-position check, which preserves the rule that a mention has to lead
- * the message. `<@id>` and `<@!id>` are both emitted — the second is the older
- * nickname form.
- */
+/** Discord also accepts the older nickname form of a mention. */
+function leadingMention(content: string, botUserId: string) {
+  return [`<@${botUserId}>`, `<@!${botUserId}>`].find((token) => content.startsWith(token));
+}
+
+/** Require Discord to confirm a real ping because plain text can imitate a mention. */
 export function isBotMention(message: Message, botUserId: string): boolean {
-  if (!message.mentions.users.has(botUserId)) return false;
   return (
-    message.content.startsWith(`<@${botUserId}>`) || message.content.startsWith(`<@!${botUserId}>`)
+    message.mentions.users.has(botUserId) &&
+    leadingMention(message.content, botUserId) !== undefined
   );
 }
 
@@ -37,8 +30,6 @@ export function isReplyToBot(message: Message, botUserId: string): boolean {
 
 /** Removes the leading bot mention, leaving the actual request. */
 export function stripBotMention(content: string, botUserId: string): string {
-  // Discord ids are numeric snowflakes, so interpolating one into a regex needs
-  // no escaping.
-  const match = content.match(new RegExp(`^<@!?${botUserId}>`));
-  return match ? content.slice(match[0].length).trim() : content;
+  const token = leadingMention(content, botUserId);
+  return token ? content.slice(token.length).trim() : content;
 }

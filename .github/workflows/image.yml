@@ -37,9 +37,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERCEL_CLI_VERSION: 58.7.1
-  SYFT_VERSION: 1.39.0
-  SYFT_LINUX_X64_SHA256: bb8f1ba8201d1ce0d99ab4f5243142629c1afba4da97a7c4ca2df97327f97190
+  VERCEL_CLI_VERSION: 69.10.0
+  SYFT_VERSION: 1.58.0
+  SYFT_LINUX_X64_SHA256: 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
 
 jobs:
   release:
@@ -54,9 +54,9 @@ jobs:
       REDIS_URL: ${{ secrets.REDIS_URL }}
       REQUESTED_IMAGE: ${{ inputs.image }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Validate registry configuration
         env:
@@ -180,7 +180,7 @@ jobs:
 
       - name: Upload review record
         if: inputs.image == ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bot-image-${{ github.sha }}
           path: |
@@ -206,7 +206,7 @@ jobs:
       - name: Link the agent project
         run: >-
           bunx vercel@${VERCEL_CLI_VERSION} link --yes
-          --project "$AGENT_PROJECT" --team "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
+          --project "$AGENT_PROJECT" --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
 
       - name: Pin the released digest and rebuild production
         id: deploy
@@ -214,7 +214,7 @@ jobs:
           IMAGE: ${{ steps.release.outputs.image }}
         run: |
           set -euo pipefail
-          bunx vercel@${VERCEL_CLI_VERSION} env add BOT_IMAGE production \
+          bunx vercel@${VERCEL_CLI_VERSION} env add BOT_IMAGE --environment production \
             --value "$IMAGE" --yes --force --no-sensitive \
             --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
 
@@ -231,7 +231,7 @@ jobs:
             ')"
           echo "rebuilding $current with the released digest"
           bunx vercel@${VERCEL_CLI_VERSION} redeploy "$current" \
-            --target production --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
+            --environment production --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
           echo "deployment=$current" >> "$GITHUB_OUTPUT"
 
       # The bot-supervisor schedule is the only writer of the generation record

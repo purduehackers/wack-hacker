@@ -1,13 +1,6 @@
 /**
- * Every tool and skill this domain declares.
- *
- * One registry rather than a tool map here and a skill catalog there: the two
- * are the same fact seen twice, and a Linear workspace is wide enough that the
- * drift shows up as a tool no skill teaches. `tool_defs/` mirrors the skill
- * list, so a new bundle is a directory and a list entry, never a third place.
- *
- * Skill prose lives in `lib/skill_defs/<name>.md` and is imported as text, so the
- * markdown is a real document while policy stays here next to the tools.
+ * @fileoverview Linear tools and skills share one registry so the capability check
+ * can verify every link between a skill and its operations.
  */
 
 import type { DomainToolSpec } from "../../../lib/policy/domain-tools.ts";

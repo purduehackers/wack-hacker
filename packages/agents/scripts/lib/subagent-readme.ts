@@ -1,48 +1,10 @@
-/// <reference types="node" />
-
-import type { UserRole } from "@repo/shared/discord";
-
-/** One skill's policy plus the description lifted from its markdown frontmatter. */
-export interface SkillDoc {
-  readonly name: string;
-  readonly minRole: UserRole;
-  readonly tools: readonly string[];
-  readonly description: string;
-}
-
-interface ToolSpec {
-  readonly description: string;
-  readonly access: { readonly risk: string; readonly minRole?: UserRole | undefined };
-}
-
-export interface ReadmeInput {
-  readonly domain: string;
-  readonly skills: readonly SkillDoc[];
-  readonly baseTools: readonly string[];
-  readonly tools: Readonly<Record<string, ToolSpec>>;
-  /** The current file, so hand-written prose above the marker survives. */
-  readonly existing?: string;
-}
-
 /**
- * Everything below this line is derived from `lib/registry.ts` and the skill
- * markdown. Prose above it is hand-written and preserved across regeneration.
+ * @fileoverview Keep hand-written provider notes and derive each table from the provider's policy.
  */
-export const GENERATED_MARKER = "<!-- generated: do not edit below this line -->";
+import { admittedRole } from "./capability-baseline.ts";
+import type { Registry } from "./capability-registry.ts";
 
-/**
- * A tool's effective minimum role.
- *
- * Mirrors `descriptorOf` in `lib/policy/domain-runtime.ts`: a tool that does not
- * declare one gets `public` when it only reads and `organizer` otherwise.
- * Recomputing it here rather than importing keeps this script free of the
- * runtime's module graph, at the cost of one rule that must stay in step — if
- * that default ever changes, this table starts lying.
- */
-function effectiveRole(spec: ToolSpec): string {
-  if (spec.access.minRole !== undefined) return spec.access.minRole;
-  return spec.access.risk === "read" ? "public" : "organizer";
-}
+const GENERATED_MARKER = "<!-- generated: do not edit below this line -->";
 
 /** Collapses a tool description to something that fits a table cell. */
 function summarize(description: string): string {
@@ -51,30 +13,21 @@ function summarize(description: string): string {
   return cell.length > 120 ? `${cell.slice(0, 117)}…` : cell;
 }
 
-function toolTable(
-  toolNames: readonly string[],
-  tools: Readonly<Record<string, ToolSpec>>,
-): readonly string[] {
+function toolTable(toolNames: readonly string[], { tools, runtime }: Registry): readonly string[] {
   const rows = [...toolNames]
     .sort((left, right) => left.localeCompare(right))
     .flatMap((entry) => {
       const spec = tools[entry];
       if (spec === undefined) return [];
+      const minimum = admittedRole(runtime, runtime.descriptorForTool(entry).minRole);
       return [
-        `| \`${entry}\` | ${spec.access.risk} | ${effectiveRole(spec)} | ${summarize(spec.description)} |`,
+        `| \`${entry}\` | ${spec.access.risk} | ${minimum} | ${summarize(spec.description)} |`,
       ];
     });
   return ["| Tool | Risk | Role | What it does |", "| --- | --- | --- | --- |", ...rows];
 }
 
-/**
- * Collapses a README to the form both the generator and oxfmt agree on.
- *
- * oxfmt column-aligns markdown tables, so the file on disk never matches what
- * `renderSubagentReadme` emitted even when the content is identical. Comparing
- * normalized forms lets the staleness check catch a real change — a renamed
- * tool, a changed risk level — without firing on padding.
- */
+/** Ignore table padding and divider widths that oxfmt changes. */
 export function normalizeReadme(markdown: string): string {
   return markdown
     .split("\n")
@@ -90,14 +43,14 @@ export function normalizeReadme(markdown: string): string {
     .trimEnd();
 }
 
-export function renderSubagentReadme(input: ReadmeInput): string {
-  const { domain, skills, baseTools, tools, existing } = input;
+/** Regenerate the tables without overwriting hand-written notes, including files without a marker. */
+export function renderSubagentReadme(registry: Registry, existing?: string): string {
+  const { name, skills, base: baseTools, tools, runtime } = registry;
   const toolCount = Object.keys(tools).length;
 
-  const head =
-    existing !== undefined && existing.includes(GENERATED_MARKER)
-      ? existing.slice(0, existing.indexOf(GENERATED_MARKER))
-      : `# \`${domain}\`\n\n_Write the identity of this subagent here._\n\n`;
+  const head = existing?.includes(GENERATED_MARKER)
+    ? existing.slice(0, existing.indexOf(GENERATED_MARKER))
+    : (existing?.trimEnd() || `# \`${name}\``) + "\n\n";
 
   const lines: string[] = [GENERATED_MARKER, ""];
 
@@ -114,8 +67,8 @@ export function renderSubagentReadme(input: ReadmeInput): string {
   lines.push("| Skill | Role | Tools | Description |", "| --- | --- | ---: | --- |");
   for (const skill of skills) {
     lines.push(
-      `| [\`${skill.name}\`](lib/skill_defs/${skill.name}.md) | ${skill.minRole} | ` +
-        `${skill.tools.length} | ${summarize(skill.description)} |`,
+      `| [\`${skill.name}\`](lib/skill_defs/${skill.name}.md) | ${admittedRole(runtime, skill.minRole)} | ` +
+        `${skill.tools.length} | ${summarize(skill.doc.description)} |`,
     );
   }
   lines.push("");
@@ -126,7 +79,7 @@ export function renderSubagentReadme(input: ReadmeInput): string {
       "",
       "Reachable without loading a skill.",
       "",
-      ...toolTable(baseTools, tools),
+      ...toolTable(baseTools, registry),
       "",
     );
   }
@@ -135,9 +88,9 @@ export function renderSubagentReadme(input: ReadmeInput): string {
     lines.push(
       `## \`${skill.name}\``,
       "",
-      skill.description,
+      skill.doc.description,
       "",
-      ...toolTable(skill.tools, tools),
+      ...toolTable(skill.tools, registry),
       "",
     );
   }

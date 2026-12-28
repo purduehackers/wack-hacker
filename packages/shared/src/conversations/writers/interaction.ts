@@ -1,24 +1,9 @@
-/**
- * The only thing that writes interaction receipts.
- *
- * One script does the whole admission, because every part of it has to be decided
- * against the same instant of the render intent: the click names a revision, and
- * a revision that has moved on means the buttons the person pressed are no longer
- * the buttons being offered. Split across reads and a write, a fast second click
- * answers a question that was already replaced.
- *
- * It also takes the delivery's ingress lease. An answer and a message enter eve
- * through the same slot, so a click arriving mid-handover waits rather than racing
- * it — see `records/delivery.ts` for why that slot is a lease on the record rather
- * than the separate key it used to be.
- */
-
 import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
 import { roleFromMemberRoles } from "../../discord/index.ts";
-import { jsonCodec } from "../../json.ts";
+import { encodeStored } from "../../json.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import type { InteractionPayload } from "../../wire.ts";
 import {
@@ -32,8 +17,6 @@ import { LeaseDuration } from "../lease.ts";
 import { DELIVERY_RECORD_LUA } from "../records/delivery.ts";
 import type { InteractionIdentity } from "../records/interaction.ts";
 import { interactionReceiptSchema, RECEIPT_TTL_SECONDS } from "../records/interaction.ts";
-
-const receiptCodec = jsonCodec(interactionReceiptSchema);
 
 const CLAIM = `
 ${DELIVERY_RECORD_LUA}
@@ -112,9 +95,8 @@ return "claimed"
 `;
 
 /**
- * `claimed` is the only one that runs the turn. `in-progress` is a duplicate that
- * should wait; `accepted` is one whose answer already exists and must be replayed
- * rather than recomputed; `stale` no longer matches what is on screen.
+ * Only `claimed` starts a turn. Wait on `in-progress` and replay the receipt
+ * for `accepted`. A `stale` click no longer matches the current question.
  */
 export type InteractionClaim = "claimed" | "in-progress" | "accepted" | "stale";
 
@@ -124,6 +106,10 @@ export interface ClaimedInteraction {
   readonly identity: InteractionIdentity;
 }
 
+/**
+ * Check the render revision and claim the click in one script.
+ * The ingress lease prevents clicks and messages from entering Eve together.
+ */
 export class InteractionWriter {
   private readonly redis: Pick<RedisClient, "eval" | "set">;
 
@@ -142,8 +128,8 @@ export class InteractionWriter {
       principalId: payload.principal.userId,
       responseDigest: digestOf(responseKind, responseValue),
       authChannelId: payload.authChannelId,
-      ...(payload.authThreadId === undefined ? {} : { authThreadId: payload.authThreadId }),
     };
+    if (payload.authThreadId !== undefined) identity.authThreadId = payload.authThreadId;
     const raw: unknown = await this.redis.eval(
       CLAIM,
       [
@@ -162,7 +148,7 @@ export class InteractionWriter {
         responseKind,
         responseValue,
         identity.responseDigest,
-        z.encode(receiptCodec, { status: "forwarding", ...identity }),
+        encodeStored(interactionReceiptSchema, { status: "forwarding", ...identity }),
         RECEIPT_TTL_SECONDS,
         payload.authChannelId,
         payload.authThreadId ?? "",
@@ -190,13 +176,18 @@ export class InteractionWriter {
   ): Promise<void> {
     await this.redis.set(
       interactionReceiptKey(interactionId),
-      z.encode(receiptCodec, { status: "accepted", ...identity, sessionId, continuationToken }),
+      encodeStored(interactionReceiptSchema, {
+        status: "accepted",
+        ...identity,
+        sessionId,
+        continuationToken,
+      }),
       { ex: RECEIPT_TTL_SECONDS },
     );
   }
 }
 
-/** The kind is separated in so an option id cannot collide with freeform text. */
+/** Include the response kind so an option ID cannot collide with freeform text. */
 function digestOf(kind: string, value: string): string {
   return createHash("sha256").update(kind).update("\0").update(value).digest("base64url");
 }

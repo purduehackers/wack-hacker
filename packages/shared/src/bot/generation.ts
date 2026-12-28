@@ -1,21 +1,49 @@
+/** @fileoverview Redis keys, fencing failures, and the active bot record shared by all deployments. */
+import { Result, TaggedError } from "better-result";
 import { z } from "zod";
 
+import { messageOf } from "../errors.ts";
 import { digestPinnedImage } from "../formats.ts";
 import { stored } from "../json.ts";
 import type { RedisClient } from "../redis/client.ts";
 
-/** Redis authority for the currently active bot Sandbox generation. */
 export const BOT_ACTIVE_GENERATION_KEY = "wack:bot-sandbox:active:v1";
 export const BOT_SUPERVISOR_MUTEX_KEY = "wack:bot-sandbox:supervisor:v1";
 export const BOT_SUPERVISOR_FENCE_KEY = "wack:bot-sandbox:fence:v1";
 
-/**
- * `abort` matters here: without it a value that is not a URL at all still
- * reaches the refinement, where `new URL` throws rather than failing the parse.
- */
-const healthUrlSchema = z.url({ protocol: /^https$/u, abort: true }).refine((value) => {
-  const url = new URL(value);
+/** Distinguish Redis failures from invalid records and normal lease contention. */
+export class BotSupervisorCoordinationFailed extends TaggedError(
+  "BotSupervisorCoordinationFailed",
+)<{
+  operation: "acquire" | "read-active" | "renew" | "commit" | "release";
+  detail: string;
+  message: string;
+}> {
+  constructor(props: {
+    operation: "acquire" | "read-active" | "renew" | "commit" | "release";
+    detail: string;
+  }) {
+    super({
+      ...props,
+      message: `bot sandbox Redis ${props.operation} failed: ${props.detail}`,
+    });
+  }
+}
+
+/** Prevent routing or promotion when Redis reports an invalid generation. */
+export class InvalidBotActiveGeneration extends TaggedError("InvalidBotActiveGeneration")<{
+  detail: string;
+  message: string;
+}> {
+  constructor(detail: string) {
+    super({ detail, message: `invalid active bot sandbox generation: ${detail}` });
+  }
+}
+
+const healthUrlSchema = z.string().refine((value) => {
+  const url = URL.parse(value);
   return (
+    url?.protocol === "https:" &&
     url.pathname === "/health" &&
     url.username === "" &&
     url.password === "" &&
@@ -24,46 +52,49 @@ const healthUrlSchema = z.url({ protocol: /^https$/u, abort: true }).refine((val
   );
 }, "expected an undecorated HTTPS /health URL");
 
-/**
- * Canonical decoder for the fenced Redis record shared by every deployable.
- *
- * Deliberately not a `strictObject`: during a rolling promotion an older
- * deployable reads a record a newer supervisor wrote, and an unknown field must
- * not make the active generation undecodable.
- */
+/** Ignore unknown fields so older deployments can read newer records during promotion. */
 export const activeBotGenerationSchema = z.object({
   version: z.literal(1),
   generation: z.int().positive(),
   sandboxName: z.string().trim().min(1),
   commandId: z.string().trim().min(1),
-  /** The requested immutable image reference, including its sha256 digest. */
   image: digestPinnedImage,
   healthUrl: healthUrlSchema,
   activatedAt: z.iso.datetime(),
   expiresAt: z.iso.datetime(),
-  /**
-   * SHA-256 over the environment the container was started with.
-   *
-   * Optional because a record written before this field existed must stay
-   * decodable — and because an absent fingerprint is exactly the signal to
-   * replace: that sandbox was started with an environment nobody recorded.
-   */
+  /** The supervisor replaces older sandboxes that lack an environment fingerprint. */
   envFingerprint: z.string().length(64).optional(),
 });
 
 export type ActiveBotGeneration = z.output<typeof activeBotGenerationSchema>;
-
-/** Narrow read port projected directly from the shared Redis client. */
 export type ActiveBotGenerationReader = Pick<RedisClient, "get">;
 
-/** Decode either Upstash's already-deserialized JSON result or a raw JSON string. */
-export function decodeActiveBotGeneration(raw: unknown): ActiveBotGeneration | undefined {
-  if (raw === null || raw === undefined) return undefined;
-  return stored(activeBotGenerationSchema).parse(raw);
+const storedGeneration = stored(activeBotGenerationSchema);
+
+/** Accept either raw Redis JSON or the native client's decoded value. */
+export function decodeActiveBotGeneration(
+  raw: unknown,
+): Result<ActiveBotGeneration | undefined, InvalidBotActiveGeneration> {
+  if (raw === null || raw === undefined) return Result.ok(undefined);
+  const decoded = storedGeneration.safeParse(raw);
+  return decoded.success
+    ? Result.ok(decoded.data)
+    : Result.err(new InvalidBotActiveGeneration(decoded.error.message));
 }
 
+/** Only an absent key permits a caller to fall back to a static deployment. */
 export async function readActiveBotGeneration(
   redis: ActiveBotGenerationReader,
-): Promise<ActiveBotGeneration | undefined> {
-  return decodeActiveBotGeneration(await redis.get(BOT_ACTIVE_GENERATION_KEY));
+): Promise<
+  Result<
+    ActiveBotGeneration | undefined,
+    BotSupervisorCoordinationFailed | InvalidBotActiveGeneration
+  >
+> {
+  const raw = await Result.tryPromise({
+    try: () => redis.get(BOT_ACTIVE_GENERATION_KEY),
+    catch: (cause) =>
+      new BotSupervisorCoordinationFailed({ operation: "read-active", detail: messageOf(cause) }),
+  });
+  return Result.isError(raw) ? raw : decodeActiveBotGeneration(raw.value);
 }

@@ -51,13 +51,76 @@ project-scoped: build/login with `VCR_PROJECT` set to the project whose
 credentials start the sandbox and use that project's repository path, or Sandbox
 creation fails with image-not-found.
 
-## Eve hosted-lifecycle cutover gap
+## Moving to Eve 1.29
 
-Local canaries prove native skill/tool reconstruction on `defaultBackend()`, but
-no current workflow or runbook step verifies hosted sandbox reattachment across
-a real deployment. Treat that as an unmet production prerequisite: define and
-review a hosted reattachment check before claiming the Eve cutover complete.
-Do not replace it with a second loader or infer it from bot `/health`.
+Ship the database changes first. The Vercel build can start while the
+database workflow is still waiting for approval. Keep the application on its
+current release until `0002_workspace_receipts.sql` has run and both tables
+pass [database verification](database.md). The previous release can read
+the expanded database. Preserve the additional tables during rollback.
+
+The [Eve upgrade guide](https://eve.dev/docs/guides/upgrade#existing-sessions)
+describes the runtime boundary for existing sessions. Choose a rollout before
+upgrading the gateway and agent.
+
+- **Keep open conversations.** Follow the [session affinity runbook](session-affinity.md).
+  It includes the bridge patch for Eve 0.31.3, two-project setup, promotion
+  checks and rollback. Keep a single gateway and supervisor.
+- **Start fresh.** Pause new admissions and schedule dispatches on the old
+  pair. Finish queued work, approvals, callbacks and attachments. Resolve or
+  explicitly end existing sessions. Stop the old supervisor and start the
+  matched new pair. Repeat the drain before rolling back. Preserve receipts
+  and reconcile uncertain writes on their original deployment.
+
+Validate the rollout in an isolated preview. Check a child stream, approval,
+attachment, restart and duplicate delivery. Gateway readiness alone cannot
+verify hosted sandbox reattachment.
+
+## Release checks
+
+Build the gateway and agent from the same checkout. Apply migration 0002
+before directing traffic to the new agent. For a runtime upgrade, keep the
+[retained project](session-affinity.md) serving its existing sessions or
+complete the drain procedure first. Verify the target registry, deployment
+IDs and artifact credentials together.
+
+Use a disposable Redis server on loopback with an empty database. The
+compiled turn check simulates model responses and Discord callbacks while
+running Eve, Workflow, the bot client and the render store.
+
+```sh
+export REDIS_TEST_URL=redis://127.0.0.1:6379
+export SKIP_ENV_VALIDATION=1
+bun install --frozen-lockfile
+bun run lint
+bunx oxfmt --check .
+bun test
+bun run build --force
+(cd packages/agents && bun run check:sandbox-bundle)
+bun packages/agents/scripts/check-discord-turn.ts
+bun packages/bot/scripts/check-agent-routing.ts
+```
+
+CI also builds the retained agent from the pinned source and bridge patch.
+The gateway test uses two compiled servers, restores the same Redis ownership
+after restart, rolls back and checks that stale controls stay blocked.
+
+To exercise the Vercel function itself, keep the same local test environment
+and run these commands in `packages/agents`. The handler checks use a local
+Workflow endpoint. They do not contact a hosted project.
+
+```sh
+VERCEL=1 VERCEL_ENV=preview NITRO_PRESET=vercel bun run build
+bun run check:sandbox-bundle "$(command -v node)" .vercel/output/functions/__server.func
+bun scripts/check-vercel-output.ts
+```
+
+The [image test](../../packages/bot/scripts/check-image.sh) accepts a built
+Linux amd64 bot image and a Redis image. It creates an internal Docker
+network and starts a disposable Redis instance. Discord.js logs into a local
+WebSocket gateway with test credentials. The test checks readiness before
+and after login, callback authentication, one reply to a replayed `/ping`,
+native PNG handling and clean shutdown.
 
 ## Release
 
@@ -121,7 +184,7 @@ bun packages/shared/scripts/ops-inspect.ts redis
 The schedule normally sweeps only its own tagged, fenced orphans. The admin
 script is dry-run by default and uses the same tags. Run it from
 `packages/agents` so Bun loads that package's ignored `.env.local`; it needs
-the Redis REST pair plus `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, and
+`REDIS_URL` plus `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, and
 `VERCEL_PROJECT_ID`. It preserves the Redis active name and refuses generations
 newer than the active fence:
 

@@ -1,14 +1,8 @@
 /**
- * The event registry.
+ * @fileoverview Register event handlers explicitly so a missing barrel export cannot disable a handler.
  *
- * Explicit, for the same reason the command registry is: the prior implementation
- * discovered handlers by scanning barrel re-exports, so a forgotten export
- * silently unregistered a behaviour.
- *
- * Order within the list does not matter — the router buckets handlers by kind
- * and runs each bucket concurrently — except that `kind: "mention"` handlers
- * always complete before `kind: "message"` ones, which is how `agent-chat`
- * claims a message before the community handlers see it.
+ * The router runs handlers of each kind concurrently. It runs mention handlers
+ * first so agent-chat can claim a message before the community handlers see it.
  */
 
 import type { RedisClient } from "@repo/shared/redis";
@@ -51,6 +45,7 @@ export interface EventDeps {
   readonly vercelToken: string;
 }
 
+/** Share the same service clients and turn index across event handlers. */
 export function buildEventHandlers(deps: EventDeps): readonly AnyEventHandler[] {
   const cms = createCmsClient({ apiKey: deps.cmsApiKey });
   const drops = createImageDropStore(deps.redis);

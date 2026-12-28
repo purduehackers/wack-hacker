@@ -40,65 +40,65 @@ receipt" is that link.
 
 Reachable without loading a skill.
 
-| Tool                | Risk | Role   | What it does                                                                                                           |
-| ------------------- | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `get_balance`       | read | public | Get the current Hack Club Bank balance summary for Purdue Hackers — cleared balance, incoming (pending) balance, fee … |
-| `get_organization`  | read | public | Get the Hack Club Bank organization profile — name, slug, website, description, and whether Transparency Mode is enab… |
-| `get_transaction`   | read | public | Get a single HCB transaction by id.                                                                                    |
-| `list_transactions` | read | public | List recent HCB transactions for Purdue Hackers — newest first.                                                        |
+| Tool                | Risk | Role      | What it does                                                                                                           |
+| ------------------- | ---- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `get_balance`       | read | organizer | Get the current Hack Club Bank balance summary for Purdue Hackers — cleared balance, incoming (pending) balance, fee … |
+| `get_organization`  | read | organizer | Get the Hack Club Bank organization profile — name, slug, website, description, and whether Transparency Mode is enab… |
+| `get_transaction`   | read | organizer | Get a single HCB transaction by id.                                                                                    |
+| `list_transactions` | read | organizer | List recent HCB transactions for Purdue Hackers — newest first.                                                        |
 
 ## `card-charges`
 
 List Hack Club Bank card charges with optional cardholder filter for microgrant spend tracking.
 
-| Tool                | Risk | Role   | What it does                                                                                 |
-| ------------------- | ---- | ------ | -------------------------------------------------------------------------------------------- |
-| `list_card_charges` | read | public | List HCB card charges — merchant, user, amount_cents, and receipts summary {count, missing}. |
+| Tool                | Risk | Role      | What it does                                                                                 |
+| ------------------- | ---- | --------- | -------------------------------------------------------------------------------------------- |
+| `list_card_charges` | read | organizer | List HCB card charges — merchant, user, amount_cents, and receipts summary {count, missing}. |
 
 ## `donations`
 
 List Hack Club Bank donations and total them over a date range for fundraising reporting.
 
-| Tool              | Risk | Role   | What it does                                                                                                           |
-| ----------------- | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `donation_totals` | read | public | Sum successful donations within an ISO date range.                                                                     |
-| `get_donation`    | read | public | Fetch a single donation by ID.                                                                                         |
-| `list_donations`  | read | public | List donations to the Hack Club Bank org — donor name (or '(anonymous)'), amount_cents, status, recurring flag, and m… |
+| Tool              | Risk | Role      | What it does                                                                                                           |
+| ----------------- | ---- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `donation_totals` | read | organizer | Sum successful donations within an ISO date range.                                                                     |
+| `get_donation`    | read | organizer | Fetch a single donation by ID.                                                                                         |
+| `list_donations`  | read | organizer | List donations to the Hack Club Bank org — donor name (or '(anonymous)'), amount_cents, status, recurring flag, and m… |
 
 ## `invoices`
 
 List Hack Club Bank invoices and surface outstanding (unpaid) ones for sponsor follow-ups.
 
-| Tool                 | Risk | Role   | What it does                                                                                                   |
-| -------------------- | ---- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `get_invoice`        | read | public | Get a single invoice by ID — sponsor name, amount_cents, status, due/paid dates, and memo.                     |
-| `list_invoices`      | read | public | List invoices sent by the org — sponsor name, amount_cents, status (open/paid/void), due/paid dates, and memo. |
-| `list_open_invoices` | read | public | List outstanding (unpaid) invoices only — drives fundraising follow-ups with sponsors.                         |
+| Tool                 | Risk | Role      | What it does                                                                                                   |
+| -------------------- | ---- | --------- | -------------------------------------------------------------------------------------------------------------- |
+| `get_invoice`        | read | organizer | Get a single invoice by ID — sponsor name, amount_cents, status, due/paid dates, and memo.                     |
+| `list_invoices`      | read | organizer | List invoices sent by the org — sponsor name, amount_cents, status (open/paid/void), due/paid dates, and memo. |
+| `list_open_invoices` | read | organizer | List outstanding (unpaid) invoices only — drives fundraising follow-ups with sponsors.                         |
 
 ## `receipts`
 
 Check which Hack Club Bank transactions are missing an attached receipt. Files themselves are NOT available via API.
 
-| Tool                    | Risk | Role   | What it does                                                                                                        |
-| ----------------------- | ---- | ------ | ------------------------------------------------------------------------------------------------------------------- |
-| `get_receipt_status`    | read | public | Report whether a given HCB transaction has a receipt attached — returns { id, receipts: { count, missing }, href }. |
-| `list_missing_receipts` | read | public | List HCB transactions flagged as missing a receipt.                                                                 |
+| Tool                    | Risk | Role      | What it does                                                                                                        |
+| ----------------------- | ---- | --------- | ------------------------------------------------------------------------------------------------------------------- |
+| `get_receipt_status`    | read | organizer | Report whether a given HCB transaction has a receipt attached — returns { id, receipts: { count, missing }, href }. |
+| `list_missing_receipts` | read | organizer | List HCB transactions flagged as missing a receipt.                                                                 |
 
 ## `transactions`
 
 List, inspect, and search Hack Club Bank transactions by memo, amount, or date range.
 
-| Tool                | Risk | Role   | What it does                                                                               |
-| ------------------- | ---- | ------ | ------------------------------------------------------------------------------------------ |
-| `find_transactions` | read | public | Search HCB transactions by memo substring, amount range (in cents), and/or ISO date range. |
-| `get_transaction`   | read | public | Get a single HCB transaction by id.                                                        |
-| `list_transactions` | read | public | List recent HCB transactions for Purdue Hackers — newest first.                            |
+| Tool                | Risk | Role      | What it does                                                                               |
+| ------------------- | ---- | --------- | ------------------------------------------------------------------------------------------ |
+| `find_transactions` | read | organizer | Search HCB transactions by memo substring, amount range (in cents), and/or ISO date range. |
+| `get_transaction`   | read | organizer | Get a single HCB transaction by id.                                                        |
+| `list_transactions` | read | organizer | List recent HCB transactions for Purdue Hackers — newest first.                            |
 
 ## `transfers`
 
 View Hack Club Bank inter-org transfers (disbursements between HCB organizations).
 
-| Tool             | Risk | Role   | What it does                                                                                                           |
-| ---------------- | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `get_transfer`   | read | public | Get a single HCB inter-org transfer by ID — sender, receiver, amount_cents, status, and memo.                          |
-| `list_transfers` | read | public | List HCB inter-org transfers (disbursements) involving Purdue Hackers — sender, receiver, amount_cents, status, and m… |
+| Tool             | Risk | Role      | What it does                                                                                                           |
+| ---------------- | ---- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `get_transfer`   | read | organizer | Get a single HCB inter-org transfer by ID — sender, receiver, amount_cents, status, and memo.                          |
+| `list_transfers` | read | organizer | List HCB inter-org transfers (disbursements) involving Purdue Hackers — sender, receiver, amount_cents, status, and m… |

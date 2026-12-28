@@ -1,4 +1,5 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { Result } from "better-result";
 import {
   ChannelType,
   Routes,
@@ -8,19 +9,17 @@ import {
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
+import { guildChannel, channelSchema, summarizeChannel } from "../../channels.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
 import {
   autoArchiveDuration,
   AUTO_ARCHIVE_DURATIONS,
   channelName,
   discordSnowflakeSchema,
-  guildChannel,
   slowmode,
-  summarizeChannel,
-  type GuildChannelResult,
 } from "../../constants.ts";
 
-/** The channel kinds this domain will create; threads are made by create_thread. */
+/** The create_thread tool handles thread creation separately. */
 const CHANNEL_TYPES = {
   text: ChannelType.GuildText,
   voice: ChannelType.GuildVoice,
@@ -51,36 +50,38 @@ export const create_channel = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    if (input.parent_id !== undefined) await guildChannel(rest, input.parent_id);
-    return summarizeChannel(
-      discordObject<GuildChannelResult>(
-        await rest.post(Routes.guildChannels(DISCORD_GUILD_ID), {
-          body: compact<RESTPostAPIGuildChannelJSONBody>({
-            name: input.name,
-            type: CHANNEL_TYPES[input.type],
-            topic: input.topic,
-            parent_id: input.parent_id,
-            nsfw: input.nsfw,
-            rate_limit_per_user: input.slowmode,
-            position: input.position,
-            bitrate: input.bitrate,
-            user_limit: input.user_limit,
-            rtc_region: input.rtc_region,
-            video_quality_mode:
-              input.video_quality_mode === undefined
-                ? undefined
-                : input.video_quality_mode === "full"
-                  ? VideoQualityMode.Full
-                  : VideoQualityMode.Auto,
-            default_auto_archive_duration:
-              input.default_auto_archive_duration === undefined
-                ? undefined
-                : AUTO_ARCHIVE_DURATIONS[input.default_auto_archive_duration],
-            default_thread_rate_limit_per_user: input.default_thread_slowmode,
-          }),
+    if (input.parent_id !== undefined) {
+      const parent = await guildChannel(rest, input.parent_id);
+      if (Result.isError(parent)) return parent;
+    }
+    return discordResponse(
+      channelSchema,
+      await rest.post(Routes.guildChannels(DISCORD_GUILD_ID), {
+        body: compact<RESTPostAPIGuildChannelJSONBody>({
+          name: input.name,
+          type: CHANNEL_TYPES[input.type],
+          topic: input.topic,
+          parent_id: input.parent_id,
+          nsfw: input.nsfw,
+          rate_limit_per_user: input.slowmode,
+          position: input.position,
+          bitrate: input.bitrate,
+          user_limit: input.user_limit,
+          rtc_region: input.rtc_region,
+          video_quality_mode:
+            input.video_quality_mode === undefined
+              ? undefined
+              : input.video_quality_mode === "full"
+                ? VideoQualityMode.Full
+                : VideoQualityMode.Auto,
+          default_auto_archive_duration:
+            input.default_auto_archive_duration === undefined
+              ? undefined
+              : AUTO_ARCHIVE_DURATIONS[input.default_auto_archive_duration],
+          default_thread_rate_limit_per_user: input.default_thread_slowmode,
         }),
-        "create guild channel",
-      ),
-    );
+      }),
+      "create guild channel",
+    ).map(summarizeChannel);
   },
 });

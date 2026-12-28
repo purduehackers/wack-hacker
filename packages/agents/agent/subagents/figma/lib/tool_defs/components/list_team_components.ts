@@ -1,9 +1,8 @@
-import type { GetTeamComponentsResponse } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
-import { summarizeComponent } from "../../constants.ts";
+import { teamComponents } from "../../responses.ts";
 
 export const list_team_components = defineTool({
   description: "List published components across the team. Paginated.",
@@ -18,12 +17,11 @@ export const list_team_components = defineTool({
     if (cursor) params.set("after", cursor);
     const qs = params.toString();
 
-    const data = await figma.get<GetTeamComponentsResponse>(
+    const result = await figma.request(
+      "GET",
       `/v1/teams/${figma.teamId}/components${qs ? `?${qs}` : ""}`,
+      teamComponents,
     );
-    return {
-      components: data.meta.components.map(summarizeComponent),
-      cursor: data.meta.cursor,
-    };
+    return result.map((data) => data.meta);
   },
 });

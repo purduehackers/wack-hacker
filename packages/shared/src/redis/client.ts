@@ -1,15 +1,21 @@
 /**
- * Native Redis access shared by the Node.js agent and Bun bot.
+ * @fileoverview Native Redis access shared by the Node.js agent and Bun bot.
  *
  * Keep existing keys and JSON wire values so data copied from Upstash remains
  * readable. Preserve automatic JSON decoding for readers that expect objects.
  * Lua commands retain their atomicity and receive the original keys and argv.
  */
 
+import { panic, Result } from "better-result";
 import { createClient } from "redis";
 import { z } from "zod";
 
-import { jsonCodec } from "../json.ts";
+interface RedisSetFlags {
+  NX?: true;
+  KEEPTTL?: true;
+  EX?: number;
+  PX?: number;
+}
 
 interface RedisConfig {
   readonly url: string;
@@ -22,28 +28,26 @@ interface SetOptions {
   readonly px?: number;
 }
 
-/** Strings are already wire values; objects use the former JSON encoding. */
+/** Preserve raw strings and encode objects as JSON. */
 function serialize(value: unknown): string {
   const text = z.string().safeParse(value);
   if (text.success) return text.data;
-  const encoded = JSON.stringify(value);
-  if (encoded === undefined) throw new Error("Redis values must be JSON serializable");
-  return encoded;
+  const encoded = Result.try(() => JSON.stringify(value));
+  if (Result.isError(encoded) || encoded.value === undefined)
+    return panic("Redis values must be JSON serializable");
+  return encoded.value;
 }
-
-const jsonValue = jsonCodec(z.unknown());
 
 /** Match the former client's JSON results without rounding numeric identifiers. */
 function deserialize(value: unknown): unknown {
-  const elements = z.array(z.unknown()).safeParse(value);
-  if (elements.success) return elements.data.map(deserialize);
+  if (Array.isArray(value)) return value.map(deserialize);
   const text = z.string().safeParse(value);
   if (!text.success) return value;
-  const decoded = jsonValue.safeParse(text.data);
-  if (!decoded.success) return text.data;
-  const numeric = z.number().safeParse(decoded.data);
+  const decoded = Result.try((): unknown => JSON.parse(text.data));
+  if (Result.isError(decoded)) return text.data;
+  const numeric = z.number().safeParse(decoded.value);
   if (numeric.success && String(numeric.data) !== text.data) return text.data;
-  return decoded.data;
+  return decoded.value;
 }
 
 function createRedis(config: RedisConfig) {
@@ -55,7 +59,7 @@ function createRedis(config: RedisConfig) {
   client.on("error", () => console.error("Redis connection failed"));
   let connecting: Promise<unknown> | undefined;
 
-  /** Share concurrent connection attempts; a later command can retry a failed connection. */
+  /** Share concurrent connection attempts. A later command can retry a failed connection. */
   async function ready() {
     if (!client.isOpen) {
       connecting ??= client.connect().finally(() => {
@@ -71,12 +75,12 @@ function createRedis(config: RedisConfig) {
       return deserialize(await (await ready()).get(key));
     },
     async set(key: string, value: unknown, options: SetOptions = {}) {
-      return (await ready()).set(key, serialize(value), {
-        ...(options.nx ? { NX: true } : {}),
-        ...(options.keepTtl ? { KEEPTTL: true } : {}),
-        ...(options.ex === undefined ? {} : { EX: options.ex }),
-        ...(options.px === undefined ? {} : { PX: options.px }),
-      });
+      const flags: RedisSetFlags = {};
+      if (options.nx) flags.NX = true;
+      if (options.keepTtl) flags.KEEPTTL = true;
+      if (options.ex !== undefined) flags.EX = options.ex;
+      if (options.px !== undefined) flags.PX = options.px;
+      return (await ready()).set(key, serialize(value), flags);
     },
     async del(...keys: string[]) {
       return (await ready()).del(keys);

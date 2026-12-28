@@ -1,8 +1,9 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { setCartItemQuantity } from "../../cart-store.ts";
-import { summarize } from "../../constants.ts";
+import { summarize } from "../../cart-summary.ts";
 
 export const update_quantity = defineTool({
   description:
@@ -15,7 +16,7 @@ export const update_quantity = defineTool({
   }),
   execute: async ({ asin, quantity }) => {
     const result = await setCartItemQuantity(asin, quantity);
-    if (!result) return { error: `ASIN ${asin} not in cart` };
-    return { asin, quantity, ...summarize(result.snapshot.items) };
+    if (Result.isError(result)) return { error: `ASIN ${asin} not in cart` };
+    return { asin, quantity, ...summarize(result.value.snapshot.items) };
   },
 });

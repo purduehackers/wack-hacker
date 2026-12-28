@@ -14,7 +14,9 @@ Use when the user asks about Vercel Sandboxes — running ad-hoc commands in eph
 
 <compute-cost>
 - Sandboxes consume billable compute. `extend_sandbox_timeout` extends the clock; `stop_sandbox` stops the meter.
-- Commands kicked off via the SDK run asynchronously — poll `get_sandbox_command` / `get_sandbox_command_logs`.
+- Use the session id from `list_sandboxes` as `sandbox_id`. The `cursor` input takes `pagination.next` for sessions and snapshots.
+- Pass the extra runtime in seconds to `extend_sandbox_timeout`.
+- Poll `get_sandbox_command` before fetching output with `get_sandbox_command_logs`. Live streams can time out.
 </compute-cost>
 
 <scope>

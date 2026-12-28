@@ -1,22 +1,11 @@
 #!/usr/bin/env bun
 
-/**
- * Does the control plane still hold together?
- *
- * Drives one delivery through the real Lua — enqueue, claim, admission, render,
- * park, complete — checking every invariant after every transition. Then it cuts
- * the sequence short at each step in turn, which is what a crash actually looks
- * like, and asks the only question that matters afterwards: is the state bounded,
- * or has this conversation been taken hostage.
- *
- * The properties are not type-level, so nothing but this checks them.
- *
- * Uses a synthetic conversation key, scrubbed on the way in and out, so it is
- * safe to point at any environment.
- */
+/** @fileoverview Check the delivery and render machines against Redis at every step and crash boundary. */
 
+import { panic, Result } from "better-result";
 import { z } from "zod";
 
+import { decodeStored } from "../src/conversations/io.ts";
 import {
   allowsDelivery,
   allowsRender,
@@ -32,36 +21,30 @@ import type {
 import { StoredPhase } from "../src/conversations/records/delivery.ts";
 import { DeliveryWriter } from "../src/conversations/writers/delivery.ts";
 import { RenderWriter } from "../src/conversations/writers/render.ts";
-import { redisEnv } from "../src/env/scripts.ts";
 import { messageOf } from "../src/errors.ts";
-import { getRedis } from "../src/redis/client.ts";
-import { Result } from "../src/result/index.ts";
-import type { DeliveryPayload, MessagePayload, ParkedPayload, RenderIntent } from "../src/wire.ts";
-import { finish } from "./probe.ts";
-
-const redis = getRedis(redisEnv());
-const writer = new DeliveryWriter(redis);
-const renders = new RenderWriter(redis);
+import type { DeliveryPayload, ParkedPayload, RenderIntent } from "../src/wire.ts";
+import { createProbe, finish, probeMessage } from "./probe.ts";
 
 /** Outside the range Discord mints, so it can never collide with real traffic. */
 const KEY = "99999999999999901";
 const MESSAGE_ID = "99999999999999900";
 const SESSION_ID = "wrun_invariant_probe";
 
-/** Only the fields the invariants below are stated in terms of. */
+await using probe = createProbe(KEY);
+const { redis, minted, scrub } = probe;
+const writer = new DeliveryWriter(redis);
+const renders = new RenderWriter(redis);
+
+/** Read only the fields the invariants check. */
 const activeRecordSchema = z.looseObject({
   phase: z.string(),
   turn: z.looseObject({ expiresAtMs: z.number() }).optional(),
 });
 
-const message: MessagePayload = {
-  kind: "mention",
-  continuationKey: KEY,
-  content: "invariant probe",
-  messageId: MESSAGE_ID,
-  principal: { userId: "99999999999999899", username: "probe", nickname: "probe", memberRoles: [] },
-  channel: { id: KEY, name: "invariant-probe" },
-};
+const message = probeMessage(
+  { continuationKey: KEY, messageId: MESSAGE_ID, userId: "99999999999999899" },
+  "invariant probe",
+);
 
 function intentFor(
   dispatchId: string,
@@ -91,53 +74,14 @@ function parkedFor(dispatchId: string): ParkedPayload {
   };
 }
 
-/** The delivery the claim handed back; every later step is fenced on its id. */
+/** Every step after claim must use the dispatch ID from Redis. */
 let claimed: DeliveryPayload | undefined;
-/** Every step after the claim needs this, and none of them can run without it. */
 function dispatchId(): string {
-  if (claimed === undefined) throw new Error("no claimed delivery");
+  if (claimed === undefined) panic("no claimed delivery");
   return claimed.dispatchId;
 }
 
-async function readActive(): Promise<z.output<typeof activeRecordSchema> | undefined> {
-  const raw: unknown = await redis.get(`agent:active:${KEY}`);
-  if (raw === null || raw === undefined) return undefined;
-  const text = z.string().safeParse(raw);
-  const decoded: unknown = text.success ? JSON.parse(text.data) : raw;
-  const parsed = activeRecordSchema.safeParse(decoded);
-  return parsed.success ? parsed.data : undefined;
-}
-
-async function scrub(): Promise<void> {
-  const dispatchId = claimed?.dispatchId;
-  await redis.del(
-    `agent:active:${KEY}`,
-    `pending:${KEY}`,
-    `agent:parked:${KEY}`,
-    `agent:seen:${KEY}`,
-  );
-  if (dispatchId !== undefined) {
-    await redis.del(
-      `agent:render-intent:${dispatchId}`,
-      `agent:render-target:${dispatchId}`,
-      `agent:render-outcome:${dispatchId}`,
-      `agent:render-projection:${dispatchId}`,
-    );
-    await redis.srem("agent:render-ready", `r:${dispatchId}`);
-  }
-  await redis.srem("agent:queues", `k:${KEY}`);
-  await redis.srem("agent:ready", `k:${KEY}`);
-  claimed = undefined;
-}
-
-/**
- * The declared lifecycles, driven beside the real thing.
- *
- * `machines/` says which transitions are legal; Lua decides what happened. The two
- * can drift silently — a guard tightened in one and not the other reads as a
- * conversation that mysteriously stops — so every step advances both and the
- * phases are compared. Without this the tables are decoration.
- */
+/** Compare each Lua transition with the state machines so changes to either cannot silently diverge. */
 interface MachineState {
   delivery: DeliveryPhase;
   render: RenderPhase;
@@ -159,11 +103,7 @@ let machine = freshMachine();
 /** Widened deliberately: the question is whether Redis holds a phase it may not. */
 const STORED_PHASES: ReadonlySet<string> = new Set(StoredPhase.options);
 
-/**
- * Printed beside a violation rather than instead of it. The invariant really was
- * broken; naming the likeliest third party turns twenty minutes of reading Lua
- * into one re-run after a deploy.
- */
+/** An older worker can consume the probe from a shared queue. */
 const FOREIGN_WRITER = "     (a process running older code may be competing for the probe)";
 
 /** Phases with no persisted form, so "no record" is the agreeing answer. */
@@ -183,7 +123,7 @@ interface MachineStep {
 
 function advanceMachine(step: MachineStep): readonly string[] {
   const violations: string[] = [];
-  // Context first: a guard reads what the transition is about to be judged on.
+  // Guards need the context for this transition.
   machine.deliveryContext = { ...machine.deliveryContext, ...step.deliveryContext };
   machine.renderContext = { ...machine.renderContext, ...step.renderContext };
   if (step.delivery !== undefined) {
@@ -220,9 +160,7 @@ async function compareMachine(
   if (stored === undefined) {
     if (!UNSTORED_PHASES.includes(machine.delivery)) {
       violations.push(`M3 the machine says ${machine.delivery}, but Redis holds no record`);
-      // This probe is the only legitimate writer of its conversation, so a record
-      // vanishing under it was deleted by somebody else — and it has to advertise
-      // itself in the global indexes for I1 and I4 to mean anything.
+      // I1 and I4 require global indexes, so other workers can see the probe.
       violations.push(FOREIGN_WRITER);
     }
   } else if (stored !== machine.delivery) {
@@ -255,13 +193,16 @@ async function compareMachine(
  * request fails, so nothing upstream ever reports them.
  */
 async function check(label: string): Promise<number> {
-  const [active, pending, ttl, parkedMarker, indexed] = await Promise.all([
-    readActive(),
+  const [raw, pending, ttl, parkedMarker, indexed] = await Promise.all([
+    redis.get(`agent:active:${KEY}`),
     redis.llen(`pending:${KEY}`),
     redis.pttl(`agent:active:${KEY}`),
     redis.get(`agent:parked:${KEY}`),
     redis.sismember("agent:queues", `k:${KEY}`),
   ]);
+  const parsed = decodeStored(activeRecordSchema, "active delivery record", raw);
+  if (Result.isError(parsed)) panic(parsed.error.message, parsed.error);
+  const active = parsed.value;
   const inIndex = indexed === 1;
   const violations: string[] = [...(await compareMachine(active))];
   if (pending > 0 && !inIndex)
@@ -298,9 +239,10 @@ const steps: readonly Step[] = [
     name: "claim",
     run: async () => {
       const outcome = await writer.claim(KEY);
-      if (Result.isError(outcome)) throw new Error(`claim failed: ${outcome.error.message}`);
-      if (outcome.value === undefined) throw new Error("claim returned nothing");
+      if (Result.isError(outcome)) panic(`claim failed: ${outcome.error.message}`);
+      if (outcome.value === undefined) panic("claim returned nothing");
       claimed = outcome.value.payload;
+      minted.add(claimed.dispatchId);
     },
     machine: { delivery: "CLAIM" },
   },
@@ -308,7 +250,7 @@ const steps: readonly Step[] = [
     name: "admission.start",
     run: async () => {
       const started = await writer.markLive(KEY, dispatchId(), MESSAGE_ID);
-      if (started.status !== "start") throw new Error(`mark-live returned ${started.status}`);
+      if (started.status !== "start") panic(`mark-live returned ${started.status}`);
     },
     machine: { delivery: "MARK_LIVE" },
   },
@@ -316,7 +258,7 @@ const steps: readonly Step[] = [
     name: "admission.confirm",
     run: async () => {
       if (!(await writer.confirmSession(KEY, dispatchId(), MESSAGE_ID, SESSION_ID))) {
-        throw new Error("confirm was rejected");
+        panic("confirm was rejected");
       }
     },
     machine: { delivery: "CONFIRM_SESSION", deliveryContext: { sessionId: SESSION_ID } },
@@ -325,7 +267,7 @@ const steps: readonly Step[] = [
     name: "publish(streaming)",
     run: async () => {
       const published = await renders.publish(intentFor(dispatchId(), 1, "streaming"));
-      if (!published.accepted) throw new Error("publish was rejected");
+      if (!published.accepted) panic("publish was rejected");
     },
     machine: { render: ["PUBLISH"], renderContext: { desiredRevision: 1, terminal: false } },
   },
@@ -336,7 +278,7 @@ const steps: readonly Step[] = [
         intentFor(dispatchId(), 2, "completed"),
         parkedFor(dispatchId()),
       );
-      if (settled === undefined) throw new Error("settle was rejected");
+      if (settled === undefined) panic("settle was rejected");
     },
     machine: {
       delivery: "PARK",
@@ -345,7 +287,7 @@ const steps: readonly Step[] = [
     },
   },
   {
-    // Stands in for the bot: `complete` refuses until the paint is recorded.
+    // The bot normally records the paint before completion.
     name: "bot records the paint",
     run: async () => {
       await redis.set(`agent:render-outcome:${dispatchId()}`, "applied");
@@ -360,7 +302,7 @@ const steps: readonly Step[] = [
     name: "complete",
     run: async () => {
       const status = await writer.complete(parkedFor(dispatchId()));
-      if (status !== "completed") throw new Error(`complete returned ${status}`);
+      if (status !== "completed") panic(`complete returned ${status}`);
     },
     machine: { delivery: "COMPLETE" },
   },
@@ -373,18 +315,13 @@ function fail(...lines: readonly string[]): void {
   failures += lines.length;
 }
 
-/**
- * A step that throws mid-sequence is the crash under test; one that throws on the
- * happy path is a failure. Either way the tables only advance on success, because
- * a step that threw did not happen in Redis either.
- */
+/** Crash injection checks the resulting state even if the operation fails. */
 type OnThrow = "announce" | "expected";
 
 async function runStep(step: Step, onThrow: OnThrow): Promise<void> {
-  try {
-    await step.run();
-  } catch (cause) {
-    if (onThrow === "announce") fail(`${step.name} threw: ${messageOf(cause)}`);
+  const [outcome] = await Promise.allSettled([step.run()]);
+  if (outcome.status === "rejected") {
+    if (onThrow === "announce") fail(`${step.name} threw: ${messageOf(outcome.reason)}`);
     return;
   }
   fail(...advanceMachine(step.machine ?? {}));
@@ -392,6 +329,7 @@ async function runStep(step: Step, onThrow: OnThrow): Promise<void> {
 
 async function restart(): Promise<void> {
   await scrub();
+  claimed = undefined;
   machine = freshMachine();
 }
 
@@ -414,5 +352,4 @@ for (let cut = 1; cut < steps.length; cut += 1) {
   failures += await check(`crash after ${steps[cut - 1]?.name ?? "?"}`);
 }
 
-await scrub();
 finish(failures, "all invariants hold across every path");

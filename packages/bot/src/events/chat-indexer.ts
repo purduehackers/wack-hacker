@@ -1,19 +1,9 @@
 /**
- * Reaction feedback on agent replies.
+ * @fileoverview Match reactions on final agent replies to their sessions and turns.
  *
- * A reaction on one of the agent's finished replies is the cheapest quality
- * signal available — nobody has to be asked for it. It is recorded as a wide
- * event joinable to the turn's trace and session, so a run of 👎 can be traced
- * to the turns that earned them.
- *
- * The turn-message lookup doubles as the "is this an agent reply?" filter: only
- * finalized replies are indexed, so a miss ends the handler with no Discord
- * fetch. Bot reactions never arrive here — the router drops them before
- * dispatch.
- *
- * This handler records; it does not notify the agent. Feedback is about turns
- * that are already over, and reopening a finished session to tell it someone
- * gave a thumbs-up would cost a model call for something nothing acts on.
+ * The router filters out bot reactions. The turn index contains only final
+ * replies, so a miss needs no Discord fetch. Recording feedback here avoids
+ * reopening the session and paying for another model call.
  */
 
 import { Result } from "@repo/shared/result";
@@ -30,13 +20,7 @@ const NEGATIVE_EMOJI = new Set(["👎", "❌"]);
 
 type Sentiment = "positive" | "negative" | "unknown";
 
-/**
- * Classifies a reaction.
- *
- * Unrecognised emoji are recorded as `unknown` rather than dropped. What people
- * actually react with is worth knowing, and guessing sentiment from an arbitrary
- * emoji would make the positive and negative counts untrustworthy.
- */
+/** Keep unfamiliar emoji in the data without guessing their sentiment. */
 function sentimentOf(emoji: string): Sentiment {
   if (POSITIVE_EMOJI.has(emoji)) return "positive";
   if (NEGATIVE_EMOJI.has(emoji)) return "negative";
@@ -48,6 +32,7 @@ export interface ChatIndexerDeps {
   readonly reporter: Reporter;
 }
 
+/** Record each user's reaction once per reply and emoji. */
 export function chatFeedback(deps: ChatIndexerDeps) {
   return defineEvent({
     name: "chat-feedback",

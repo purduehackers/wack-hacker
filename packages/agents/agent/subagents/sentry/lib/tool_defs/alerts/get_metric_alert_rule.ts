@@ -1,8 +1,9 @@
-import { deprecatedRetrieveAMetricAlertRuleForAnOrganization, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { metricAlertPath } from "../../alerts.ts";
+import { sentryRequest, sentryResponse } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
 export const get_metric_alert_rule = defineTool({
@@ -13,14 +14,9 @@ export const get_metric_alert_rule = defineTool({
     alert_rule_id: sentryNumericId.describe("Metric alert rule ID"),
   }),
   execute: async ({ alert_rule_id }) => {
-    const result = await deprecatedRetrieveAMetricAlertRuleForAnOrganization({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        alert_rule_id: Number(alert_rule_id),
-      },
-    });
-    const { data } = unwrapResult(result, "getMetricAlertRule");
-    return JSON.stringify(data);
+    const result = await sentryRequest(metricAlertPath(alert_rule_id));
+    if (Result.isError(result)) return result;
+    const rule = sentryResponse(z.looseObject({ id: z.string(), name: z.string() }), result.value);
+    return Result.isError(rule) ? rule : JSON.stringify(rule.value);
   },
 });

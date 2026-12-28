@@ -78,4 +78,4 @@ export const chartInputSchema = z
   });
 
 export type ChartSpec = z.output<typeof chartSpecSchema>;
-export type ChartRow = Record<string, z.output<ReturnType<typeof z.json>>>;
+export type ChartRow = Record<string, z.JSONType>;

@@ -1,8 +1,8 @@
-import { updateAProject, unwrapResult } from "@sentry/api";
+import type { UpdateProjectData } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const update_project = defineTool({
   description:
@@ -21,24 +21,23 @@ export const update_project = defineTool({
       .describe("Hours after which unhandled issues auto-resolve (0 to disable)"),
   }),
   execute: async ({ project_slug, ...input }) => {
-    const body = {
-      ...(input.name === undefined ? {} : { name: input.name }),
-      ...(input.slug === undefined ? {} : { slug: input.slug }),
-      ...(input.platform === undefined ? {} : { platform: input.platform }),
-      ...(input.default_environment === undefined
-        ? {}
-        : { default_environment: input.default_environment }),
-      ...(input.resolve_age === undefined ? {} : { resolve_age: input.resolve_age }),
-    };
-    const result = await updateAProject({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        project_id_or_slug: project_slug,
-      },
-      body,
-    });
-    const { data } = unwrapResult(result, "updateProject");
-    return JSON.stringify(data);
+    const body: NonNullable<UpdateProjectData["body"]> = {};
+    if (input.name !== undefined) body.name = input.name;
+    if (input.slug !== undefined) body.slug = input.slug;
+    if (input.platform !== undefined) body.platform = input.platform;
+    if (input.default_environment !== undefined)
+      body.defaultEnvironment = input.default_environment;
+    if (input.resolve_age !== undefined) body.resolveAge = input.resolve_age;
+    const result = await sentryCall(
+      "updateProject",
+      sentry.updateProject({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          project_id_or_slug: project_slug,
+        },
+        body,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

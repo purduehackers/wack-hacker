@@ -1,21 +1,8 @@
-/**
- * The only thing that writes scheduled-occurrence receipts.
- *
- * A cron can fire the same occurrence twice — a retry, an overlapping tick, a
- * redeploy mid-fire — and running a scheduled task twice is visible to whoever
- * scheduled it. The occurrence id is stable across all of that, so the receipt
- * under it is what makes the second fire a no-op.
- *
- * The identity check is not paranoia. An occurrence id that comes back describing
- * a different schedule, owner, channel, or action means two schedules have
- * collided on one id, and quietly running one of them would run the wrong thing
- * in the wrong place.
- */
-
+import { panic } from "better-result";
 import { z } from "zod";
 
 import { InvariantViolated } from "../../errors.ts";
-import { jsonCodec } from "../../json.ts";
+import { encodeStored } from "../../json.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import type { ScheduledFirePayload } from "../../wire.ts";
 import { evalFlag } from "../io.ts";
@@ -26,12 +13,7 @@ const CLAIM_TTL_MS = 2 * 60_000;
 /** The accepted receipt outlives any plausible re-fire of the same occurrence. */
 const RECEIPT_TTL_SECONDS = 7 * 24 * 60 * 60;
 
-/**
- * What makes two fires the same occurrence.
- *
- * Its own schema rather than a bare shape, so the type below is derived from the
- * thing that validates it instead of restated next to it.
- */
+/** Retries must match every identity field of the original occurrence. */
 const identitySchema = z.object({
   scheduleId: z.uuid(),
   ownerId: z.string().min(1).max(32),
@@ -49,8 +31,6 @@ const receiptSchema = z.discriminatedUnion("status", [
   }),
   z.object({ status: z.literal("accepted"), ...identitySchema.shape }),
 ]);
-
-const receiptCodec = jsonCodec(receiptSchema);
 
 const CLAIM = `
 -- schedule:claim
@@ -93,6 +73,10 @@ return 1
 /** `accepted` means this occurrence already ran and must not run again. */
 export type ScheduleClaim = "claimed" | "in-progress" | "accepted";
 
+/**
+ * Deduplicate scheduled fires across retries, overlapping ticks and restarts.
+ * A collision on the occurrence ID must never dispatch a different task.
+ */
 export class ScheduleWriter {
   private readonly redis: Pick<RedisClient, "eval">;
 
@@ -110,23 +94,23 @@ export class ScheduleWriter {
         payload.ownerId,
         payload.channelId,
         payload.actionType,
-        z.encode(receiptCodec, { status: "forwarding", claimToken, ...identityOf(payload) }),
+        encodeStored(receiptSchema, { status: "forwarding", claimToken, ...identityOf(payload) }),
         CLAIM_TTL_MS,
       ],
     );
     if (raw === "conflict") {
-      throw new InvariantViolated({
+      const conflict = new InvariantViolated({
         invariant: "one occurrence id names one scheduled occurrence",
         detail: "its durable receipt describes a different schedule, owner, channel, or action",
       });
+      return panic(conflict.message, conflict);
     }
     const known = z.enum(["claimed", "in-progress", "accepted"]).safeParse(raw);
-    // Unrecognised reads as in-progress: refusing to fire is the safe answer when
-    // the receipt cannot be understood, since the alternative is firing twice.
+    // Treat unknown replies as busy to avoid running the same occurrence twice.
     return known.success ? known.data : "in-progress";
   }
 
-  /** Record that the occurrence ran, so a re-fire is refused for good. */
+  /** Record success so a retry skips this occurrence. */
   async complete(payload: ScheduledFirePayload, claimToken: string): Promise<boolean> {
     return evalFlag(
       this.redis,
@@ -134,7 +118,7 @@ export class ScheduleWriter {
       [scheduledFireReceiptKey(payload.occurrenceId)],
       [
         claimToken,
-        z.encode(receiptCodec, { status: "accepted", ...identityOf(payload) }),
+        encodeStored(receiptSchema, { status: "accepted", ...identityOf(payload) }),
         RECEIPT_TTL_SECONDS,
       ],
     );

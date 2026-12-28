@@ -1,18 +1,15 @@
-/* oxlint-disable unicorn/no-null -- Discord's JSON API uses null for explicit absence/field clearing. */
-
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import {
-  Routes,
-  type RESTPatchAPIGuildJSONBody,
-  type RESTPatchAPIGuildResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTPatchAPIGuildJSONBody } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import { discordSnowflakeSchema, guildChannel } from "../../constants.ts";
+import { guildChannel } from "../../channels.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
+import { discordSnowflakeSchema } from "../../constants.ts";
+import { guildSummarySchema } from "../../guild.ts";
 
-/** Guild imagery is uploaded inline, so the model must supply bytes, not a URL. */
+/** Discord accepts inline image data for guild settings. */
 const dataUri = z
   .stringFormat("image-data-uri", /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/iu)
   .max(8_000_000);
@@ -36,9 +33,13 @@ export const update_guild = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    for (const id of [input.afk_channel_id, input.system_channel_id])
-      if (id !== undefined && id !== null) await guildChannel(rest, id);
-    const guild = discordObject<RESTPatchAPIGuildResult>(
+    for (const id of [input.afk_channel_id, input.system_channel_id]) {
+      if (id === undefined || id === null) continue;
+      const channel = await guildChannel(rest, id);
+      if (Result.isError(channel)) return channel;
+    }
+    return discordResponse(
+      guildSummarySchema,
       await rest.patch(Routes.guild(DISCORD_GUILD_ID), {
         body: compact<RESTPatchAPIGuildJSONBody>({
           name: input.name,
@@ -56,6 +57,5 @@ export const update_guild = defineTool({
       }),
       "update guild",
     );
-    return { id: guild.id, name: guild.name, description: guild.description ?? null };
   },
 });

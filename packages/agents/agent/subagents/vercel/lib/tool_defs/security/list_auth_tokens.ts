@@ -8,7 +8,7 @@ export const list_auth_tokens = defineTool({
   access: { risk: "read" },
   input: z.strictObject({}),
   execute: async () => {
-    const result = await vercel().authentication.listAuthTokens();
+    const result = await vercel().authentication.listAuthTokens({});
     return JSON.stringify(result);
   },
 });

@@ -10,26 +10,25 @@ export const bulk_update_issues = defineTool({
   access: { risk: "write", confirm: "self" },
   input: z.strictObject({
     project_slug: z.string().describe("Project slug"),
-    issue_ids: z.array(sentryNumericId).describe("Array of issue IDs to update"),
+    issue_ids: z.array(sentryNumericId).min(1).describe("Array of issue IDs to update"),
     status: z.enum(["resolved", "unresolved", "ignored"]).optional(),
     assigned_to: z.string().optional(),
     has_seen: z.boolean().optional(),
     is_bookmarked: z.boolean().optional(),
-    priority: z.enum(["critical", "high", "medium", "low"]).optional(),
+    priority: z.enum(["high", "medium", "low"]).optional(),
   }),
   execute: async ({ project_slug, issue_ids, ...input }) => {
     const body = {
-      ...(input.status === undefined ? {} : { status: input.status }),
-      ...(input.assigned_to === undefined ? {} : { assignedTo: input.assigned_to }),
-      ...(input.has_seen === undefined ? {} : { hasSeen: input.has_seen }),
-      ...(input.is_bookmarked === undefined ? {} : { isBookmarked: input.is_bookmarked }),
-      ...(input.priority === undefined ? {} : { priority: input.priority }),
+      status: input.status,
+      assignedTo: input.assigned_to,
+      hasSeen: input.has_seen,
+      isBookmarked: input.is_bookmarked,
+      priority: input.priority,
     };
-    const data = await sentryPut(
-      `/projects/${sentryOrg()}/${project_slug}/issues/`,
-      { id: issue_ids.map(Number) },
+    return sentryPut(
+      `/projects/${sentryOrg()}/${encodeURIComponent(project_slug)}/issues/`,
+      { id: issue_ids },
       body,
     );
-    return JSON.stringify(data);
   },
 });

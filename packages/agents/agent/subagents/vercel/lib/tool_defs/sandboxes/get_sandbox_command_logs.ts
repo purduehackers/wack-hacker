@@ -1,22 +1,16 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { vercel } from "../../client.ts";
-import { TEAM } from "../../constants.ts";
+import { readVercelStream } from "../../streams.ts";
+
+const pathId = z.string().regex(/^[A-Za-z0-9_-]+$/u);
 
 export const get_sandbox_command_logs = defineTool({
   description: "Fetch stdout/stderr of a sandbox command.",
   access: { risk: "read" },
   input: z.strictObject({
-    sandbox_id: z.string(),
-    command_id: z.string(),
+    sandbox_id: pathId,
+    command_id: pathId,
   }),
-  execute: async ({ sandbox_id, command_id }) => {
-    const result = await vercel().sandboxes.getCommandLogs({
-      ...TEAM,
-      sandboxId: sandbox_id,
-      cmdId: command_id,
-    });
-    return JSON.stringify(result);
-  },
+  execute: (input) => readVercelStream({ kind: "logs", ...input }),
 });

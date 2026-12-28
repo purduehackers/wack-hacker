@@ -1,25 +1,14 @@
 /**
- * The only thing that writes the render aggregate.
- *
- * Both directions live here because they are one record seen from two sides — the
- * agent publishes what it wants shown, the bot paints it and records what landed —
- * and splitting them by process would put the revision fence, the one rule making
- * them safe to run concurrently, in two files.
- *
- * Painting Discord is not atomic: several HTTP calls, any of which can fail or be
- * overtaken. So a paint holds a lease and checkpoints after every externally
- * visible change, and a process dying mid-paint leaves a projection describing
- * exactly how far it got, which is what stops a retry duplicating messages.
- *
- * `publish` and `settleAndPark` also write the delivery record, through the same
- * `writeRecord` the delivery writer uses. Deliberate rather than a layering slip:
- * publishing is the only signal frequent enough to prove a turn is alive, and
- * parking both ends the turn and fixes the final frame — split across two round
- * trips, either could half-happen.
+ * @fileoverview Coordinate the agent and Discord renderer by dispatch revision.
+ * The agent publishes each frame and renews the delivery lease in one script.
+ * The bot holds a separate paint lease and saves progress after each Discord
+ * write so retries can reuse the messages that already exist.
  */
 
+import { panic } from "better-result";
 import { z } from "zod";
 
+import { encodeStored } from "../../json.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import type { ParkedPayload, RenderIntent } from "../../wire.ts";
 import { evalFlag } from "../io.ts";
@@ -35,28 +24,22 @@ import {
   renderOutcomeKey,
   renderProjectionKey,
   renderTargetKey,
+  taskControlKey,
 } from "../keys.ts";
 import { LeaseDuration, RECORD_TTL_MS } from "../lease.ts";
+import { OFFER_CONTROLS_LUA, REVISION_LUA, type RenderControls } from "../records/cancellation.ts";
 import { DELIVERY_RECORD_LUA } from "../records/delivery.ts";
 import type { RenderProjection } from "../records/render.ts";
-import { projectionCodec, RENDER_TTL_SECONDS } from "../records/render.ts";
+import { RENDER_TTL_SECONDS, renderProjectionSchema } from "../records/render.ts";
 
 /**
- * Say what should be on screen, and prove the turn is still alive doing it.
- *
- * Fenced on the revision: a lower one is a straggler and is dropped, and the same
- * one with different content is a bug in the publisher rather than a race, so it
- * is refused loudly instead of silently picking a winner.
- *
- * The equal-revision branch is phase-blind — a terminal frame arriving at a
- * revision a streaming frame already used is refused like any other reuse. That
- * case is real, because agent state can crash after a publish it never recorded,
- * and `settleAndPark` is what handles it: it bumps the revision rather than
- * colliding. The one thing phase decides here is the reverse, above: a streaming
- * frame may never overwrite a settled one.
+ * Reject old revisions and conflicting content at the same revision.
+ * Return the stored revision so a publisher can recover after a crash.
+ * A streaming frame can never replace a terminal frame.
  */
 const PUBLISH = `
 ${DELIVERY_RECORD_LUA}
+${OFFER_CONTROLS_LUA}
 -- render:publish
 local raw = redis.call("GET", KEYS[3])
 if not raw then return 0 end
@@ -79,6 +62,10 @@ if current then
   if stored >= wanted then return -stored end
 end
 redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[4]))
+if ARGV[10] == "1" then
+  local intent = cjson.decode(ARGV[2])
+  offerControls(KEYS[5], intent.sessionId, intent.eveTurnId, intent.phase, tonumber(ARGV[4]))
+end
 -- Proof of life. The turn holds its conversation for as long as it keeps
 -- painting, and no longer — except while it is waiting on a person, when the
 -- caller sends the longer duration because nothing will paint until they answer.
@@ -91,17 +78,14 @@ return 3
 `;
 
 /**
- * Fix the final frame and hand the conversation to a person, atomically.
- *
- * The revision arithmetic is the subtle part. The agent's own state can crash
- * after a publish it never recorded, so a terminal intent has to fence above what
- * Redis holds rather than above what the agent remembers — otherwise it lands at a
- * revision the last streaming frame already used and is rejected as a reuse.
- * Returns the revision it actually settled at, which the caller needs because it
- * may not be the one it asked for.
+ * Park the delivery and commit its final frame together. A crash can leave
+ * the agent behind Redis, so choose a revision above the last streaming
+ * frame and return the actual revision to the agent.
  */
 const SETTLE_AND_PARK = `
 ${DELIVERY_RECORD_LUA}
+${OFFER_CONTROLS_LUA}
+${REVISION_LUA}
 -- render:settle-and-park
 local raw = redis.call("GET", KEYS[1])
 if not raw then return 0 end
@@ -120,9 +104,7 @@ if desired then
   if decoded.phase == "streaming" then
     if currentRevision >= requestedRevision then
       settledRevision = currentRevision + 1
-      local terminal = cjson.decode(ARGV[8])
-      terminal.revision = settledRevision
-      redis.call("SET", KEYS[4], cjson.encode(terminal), "EX", tonumber(ARGV[10]))
+      redis.call("SET", KEYS[4], atRevision(ARGV[8], settledRevision), "EX", tonumber(ARGV[10]))
     else
       redis.call("SET", KEYS[4], ARGV[8], "EX", tonumber(ARGV[10]))
     end
@@ -138,6 +120,10 @@ else
 end
 redis.call("DEL", KEYS[6])
 redis.call("SADD", KEYS[5], ARGV[9])
+if ARGV[14] == "1" then
+  local final = cjson.decode(redis.call("GET", KEYS[4]))
+  offerControls(KEYS[7], final.sessionId, final.eveTurnId, final.phase, tonumber(ARGV[10]))
+end
 
 record.phase = "parked"
 record.sessionId = ARGV[3]
@@ -151,11 +137,11 @@ redis.call("SADD", KEYS[3], ARGV[6])
 return settledRevision
 `;
 
-/** `SET NX PX` is the whole transition; a holder wanting to hold on calls `renew`. */
+/** Acquire a fresh lease with `SET NX PX`. Existing holders call `renew`. */
 const CLAIM = `
 -- render:claim
-if redis.call("SET", KEYS[1], ARGV[1], "PX", tonumber(ARGV[2]), "NX") then return 1 end
-return 0
+if redis.call("SET", KEYS[1], ARGV[1], "PX", tonumber(ARGV[2]), "NX") then return ARGV[1] end
+return nil
 `;
 
 const RENEW = `
@@ -165,11 +151,7 @@ redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[2]))
 return 1
 `;
 
-/**
- * Record progress without giving up the lease, after every mutation Discord can
- * see, so a crash leaves a projection matching the channel rather than one
- * predating the last message posted.
- */
+/** Save the projection after each Discord write and extend the paint lease. */
 const CHECKPOINT = `
 -- render:checkpoint
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
@@ -179,12 +161,8 @@ return 1
 `;
 
 /**
- * Finish the paint, and say whether it caught up.
- *
- * A paint that lands behind the current intent is not finished: the dispatch stays
- * advertised so the sweep drains the rest. Only a terminal paint that caught up
- * records an outcome, because that outcome is what releases the delivery, and
- * releasing on a half-painted turn strands everything queued behind it.
+ * Keep the dispatch in the ready set if a newer intent arrives during paint.
+ * Only a terminal frame at the latest revision can release the delivery.
  */
 const COMPLETE = `
 -- render:complete
@@ -208,9 +186,8 @@ return 0
 `;
 
 /**
- * Give up on a paint that can never land — a deleted message, or a 4xx that will
- * not improve on retry. Intent, target and projection are bounded rather than
- * deleted so a late reader can still see what was attempted.
+ * Stop retries after a permanent Discord failure. Keep the records until
+ * expiry so late readers can still inspect the last attempt.
  */
 const DISCARD = `
 -- render:discard
@@ -236,14 +213,9 @@ export interface PaintCompletion {
 }
 
 /**
- * `accepted` is whether the intent is now the desired state; `shouldWake` is
- * whether anyone needs telling. They differ when the dispatch was already
- * advertised, where waking again would only add a redundant pass.
- *
- * `behindRevision` is set when the publish was refused because Redis already
- * holds that revision or a later one. It carries what Redis holds, so a caller
- * whose own counter has fallen behind can resync and try again rather than
- * retrying the same rejected number forever.
+ * An accepted intent only needs a wakeup if the renderer needs another pass.
+ * On a revision conflict, `behindRevision` gives the publisher the current
+ * Redis revision so it can advance its counter and retry.
  */
 export interface RenderPublication {
   readonly accepted: boolean;
@@ -251,6 +223,7 @@ export interface RenderPublication {
   readonly behindRevision?: number;
 }
 
+/** Publish render intents and track Discord writes under a single revision fence. */
 export class RenderWriter {
   private readonly redis: RedisClient;
 
@@ -259,14 +232,9 @@ export class RenderWriter {
   }
 
   /** Agent side: say what should be on screen. */
-  async publish(intent: RenderIntent): Promise<RenderPublication> {
-    // A turn showing buttons is suspended on a person, and it deliberately does
-    // not park — an input request is a resumption of this turn, not a boundary
-    // where an unrelated queued message may enter. So nothing refreshes its hold
-    // until the answer arrives, and on the ordinary turn lease the sweep expired
-    // it after thirty minutes and printed "it went quiet for too long" over a
-    // question the person was still reading. Waiting on someone is what the
-    // person lease is for.
+  async publish(intent: RenderIntent, controls?: RenderControls): Promise<RenderPublication> {
+    // A question suspends the turn without parking it. Use the longer person
+    // lease because the agent cannot refresh the turn while it waits for an answer.
     const waitingOnPerson =
       (intent.inputRequests?.length ?? 0) > 0 || (intent.authorizations?.length ?? 0) > 0;
     const outcome = Number(
@@ -277,6 +245,7 @@ export class RenderWriter {
           AGENT_RENDER_READY_SET_KEY,
           activeKey(intent.continuationKey),
           renderOutcomeKey(intent.dispatchId),
+          taskControlKey(intent.dispatchId),
         ],
         [
           intent.revision,
@@ -288,6 +257,7 @@ export class RenderWriter {
           intent.messageId,
           Date.now(),
           waitingOnPerson ? LeaseDuration.Person : LeaseDuration.Turn,
+          Number(controls?.capability === "exact-turn-cancel-v1"),
         ],
       ),
     );
@@ -296,12 +266,15 @@ export class RenderWriter {
   }
 
   /**
-   * Agent side: fix the final frame and hand the conversation to a person.
-   *
-   * Returns the revision it settled at, or nothing if the record had moved on.
+   * Commit the final frame and hand the conversation to a person.
+   * Return the settled revision if the delivery still owns the turn.
    */
-  async settleAndPark(intent: RenderIntent, parked: ParkedPayload): Promise<number | undefined> {
-    if (intent.phase === "streaming") throw new Error("cannot settle a streaming render intent");
+  async settleAndPark(
+    intent: RenderIntent,
+    parked: ParkedPayload,
+    controls?: RenderControls,
+  ): Promise<number | undefined> {
+    if (intent.phase === "streaming") return panic("cannot settle a streaming render intent");
     const outcome = Number(
       await this.redis.eval(
         SETTLE_AND_PARK,
@@ -312,6 +285,7 @@ export class RenderWriter {
           renderIntentKey(intent.dispatchId),
           AGENT_RENDER_READY_SET_KEY,
           renderOutcomeKey(intent.dispatchId),
+          taskControlKey(intent.dispatchId),
         ],
         [
           parked.dispatchId,
@@ -327,25 +301,25 @@ export class RenderWriter {
           Date.now(),
           LeaseDuration.Person,
           RECORD_TTL_MS,
+          Number(controls?.capability === "exact-turn-cancel-v1"),
         ],
       ),
     );
     if (outcome === -2) {
-      throw new Error("terminal render revision was reused with different content");
+      return panic("terminal render revision was reused with different content");
     }
-    return outcome > 0 ? outcome : undefined;
+    return z.int().positive().safeParse(outcome).data;
   }
 
   /** Bot side: take the paint lease if nobody holds it. */
   async claim(dispatchId: string): Promise<string | undefined> {
     const token = crypto.randomUUID();
-    const acquired = await evalFlag(
-      this.redis,
+    const raw = await this.redis.eval(
       CLAIM,
       [renderClaimKey(dispatchId)],
       [token, LeaseDuration.Paint],
     );
-    return acquired ? token : undefined;
+    return z.literal(token).safeParse(raw).data;
   }
 
   /** Still holding it? The renderer asks before every Discord write. */
@@ -411,7 +385,7 @@ export class RenderWriter {
     return evalFlag(this.redis, RELEASE, [renderClaimKey(dispatchId)], [claimToken]);
   }
 
-  /** Record that this dispatch can never be painted. */
+  /** Stop the renderer from retrying this dispatch after a permanent failure. */
   async discard(dispatchId: string): Promise<void> {
     await this.redis.eval(
       DISCARD,
@@ -427,7 +401,7 @@ export class RenderWriter {
   }
 }
 
-/** `appliedRevision` is stamped at write time, never carried by the caller. */
+/** Stamp the applied revision when the renderer writes the projection. */
 function encodeProjection(projection: RenderProjection, appliedRevision: number): string {
-  return z.encode(projectionCodec, { ...projection, appliedRevision });
+  return encodeStored(renderProjectionSchema, { ...projection, appliedRevision });
 }

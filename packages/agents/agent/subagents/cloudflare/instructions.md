@@ -8,8 +8,7 @@ before anything else.
 
 ## Skills
 
-Load the skill that matches the request. Each one carries the operational detail
-for its surface; this file only covers what is true across all of them.
+Use `eve__skill` to load the instructions for the requested operation.
 
 ## Inbound and outbound are different systems
 

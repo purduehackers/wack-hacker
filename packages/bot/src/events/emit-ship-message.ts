@@ -1,20 +1,16 @@
 /**
- * Mirrors `#ship` posts to the public gallery at ships.purduehackers.com.
+ * @fileoverview Mirror `#ship` posts and deletions to ships.purduehackers.com.
  *
- * Two handlers, kept together because they are the two halves of one behaviour:
- * a post creates a ship, and deleting that post removes it. Splitting them
- * across files would make it easy to change one and forget the other.
- *
- * Forwarded snapshots are folded into the content and attachment list for the
- * same reason as in `auto-thread`: a forwarded post carries its work in the
- * snapshot, and reading only the message body would mirror an empty ship.
+ * Forwarded posts can carry their text and media entirely in a snapshot.
+ * Include both sources when building the gallery entry.
  */
 
 import { DISCORD_IDS } from "@repo/shared/discord";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
-import type { Message } from "discord.js";
+import { Result } from "better-result";
+import { calculateUserDefaultAvatarIndex } from "discord.js";
+import type { Attachment, Message } from "discord.js";
 
 import { defineEvent } from "../framework/events.ts";
 import type { ShipAttachmentInput, ShipsClient } from "../integrations/ships.ts";
@@ -23,36 +19,29 @@ import { shipPostIssue } from "../utils/ship-post.ts";
 
 const URL_PATTERN = /https?:\/\/\S+/i;
 
-/** The gallery truncates titles; do it here so the ellipsis is ours. */
+/** Truncate long titles here so the gallery keeps the ellipsis. */
 const MAX_TITLE_CHARS = 100;
 
-/** Discord's default avatars, indexed by the user's snowflake. */
-const DEFAULT_AVATAR_COUNT = 6;
-
-function isMedia(contentType: string | undefined): boolean {
-  if (contentType === undefined) return false;
-  return contentType.startsWith("image/") || contentType.startsWith("video/");
+interface MediaDimensions {
+  width?: number;
+  height?: number;
 }
 
 function shipAttachments(message: Message): readonly ShipAttachmentInput[] {
   const collected: ShipAttachmentInput[] = [];
 
-  const add = (attachment: {
-    url: string;
-    contentType: string | null;
-    name: string;
-    width: number | null;
-    height: number | null;
-  }): void => {
-    const type = attachment.contentType ?? undefined;
-    if (!isMedia(type)) return;
-
+  const add = (attachment: Attachment): void => {
+    const { contentType, width, height } = attachment;
+    if (!contentType || !(contentType.startsWith("image/") || contentType.startsWith("video/")))
+      return;
+    const dimensions: MediaDimensions = {};
+    if (width !== null) dimensions.width = width;
+    if (height !== null) dimensions.height = height;
     collected.push({
       sourceUrl: attachment.url,
-      type: type ?? "application/octet-stream",
+      type: contentType,
       filename: attachment.name,
-      ...(attachment.width === null ? {} : { width: attachment.width }),
-      ...(attachment.height === null ? {} : { height: attachment.height }),
+      ...dimensions,
     });
   };
 
@@ -64,10 +53,8 @@ function shipAttachments(message: Message): readonly ShipAttachmentInput[] {
   return collected;
 }
 
-/** First line, truncated. `undefined` when the post is media with no text. */
-function shipTitle(content: string): string | undefined {
-  const firstLine = content.split("\n")[0]?.trim() ?? "";
-  if (firstLine === "") return undefined;
+function shipTitle(content: string): string {
+  const firstLine = content.split("\n", 1)[0]?.trim() ?? "";
   return firstLine.length > MAX_TITLE_CHARS
     ? `${firstLine.slice(0, MAX_TITLE_CHARS)}...`
     : firstLine;
@@ -77,11 +64,11 @@ function avatarUrlFor(userId: string, avatarHash: string | null): string {
   if (avatarHash !== null) {
     return `https://cdn.discordapp.com/avatars/${userId}/${avatarHash}.png?size=128`;
   }
-  // Discord's own fallback: the snowflake's timestamp bits pick the colour.
-  const index = Number(BigInt(userId) >> 22n) % DEFAULT_AVATAR_COUNT;
+  const index = calculateUserDefaultAvatarIndex(userId);
   return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
 }
 
+/** Share eligible posts only when the author allows public uploads. */
 export function emitShipMessage(ships: ShipsClient, redis: RedisClient) {
   return defineEvent({
     name: "emit-ship-message",
@@ -93,8 +80,7 @@ export function emitShipMessage(ships: ShipsClient, redis: RedisClient) {
       if (await isOptedOut(redis, message.author.id)) return Result.ok(undefined);
 
       const shipText = postContent(message);
-      // A direct attachment meets the mirror's work-evidence check even if the
-      // gallery cannot render it. The explanation rule is checked separately.
+      // A direct attachment counts as work even if the gallery cannot render it.
       if (!URL_PATTERN.test(shipText) && message.attachments.size === 0)
         return Result.ok(undefined);
       if (shipPostIssue(shipText) !== undefined) return Result.ok(undefined);
@@ -105,7 +91,7 @@ export function emitShipMessage(ships: ShipsClient, redis: RedisClient) {
         username: message.member?.displayName ?? message.author.username,
         avatarUrl: avatarUrlFor(message.author.id, message.author.avatar),
         messageId: message.id,
-        title: shipTitle(shipText),
+        title: shipTitle(shipText) || undefined,
         content: shipText,
         attachments,
       });
@@ -115,6 +101,7 @@ export function emitShipMessage(ships: ShipsClient, redis: RedisClient) {
   });
 }
 
+/** Remove the matching gallery entry when Discord deletes the original post. */
 export function deleteShipMessage(ships: ShipsClient) {
   return defineEvent({
     name: "delete-ship-message",
@@ -123,8 +110,7 @@ export function deleteShipMessage(ships: ShipsClient) {
     handle: async (message) => {
       if (message.channelId !== DISCORD_IDS.channels.SHIP) return Result.ok(undefined);
 
-      // A 404 comes back as `deleted: false` rather than an error: most
-      // deletions in #ship are of posts that were never mirrored.
+      // The client treats a missing entry as a successful no-op.
       const removed = await ships.deleteShipByMessageId(message.id);
       return Result.map(removed, () => undefined);
     },

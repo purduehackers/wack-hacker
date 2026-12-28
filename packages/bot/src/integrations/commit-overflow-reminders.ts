@@ -1,5 +1,5 @@
 /**
- * Daily Commit Overflow reminders.
+ * @fileoverview Send daily Commit Overflow reminders in each project thread.
  *
  * A season day ends at 6 am Indianapolis time. Twelve hours before that, at
  * 6 pm, the bot pings each builder in their project thread if they have not
@@ -11,7 +11,7 @@
 import { remindersEnabled } from "@repo/shared/commit-overflow";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { messageOf, Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { panic, Result } from "better-result";
 import type { Client, ThreadChannel } from "discord.js";
 
 import type { Schedule } from "../framework/schedules.ts";
@@ -40,10 +40,11 @@ export const days = Array.from(
 
 function part(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes) {
   const found = parts.find((entry) => entry.type === type);
-  if (found === undefined) throw new Error(`Intl omitted ${type} for ${TIME_ZONE}`);
+  if (found === undefined) return panic(`Intl omitted ${type} for ${TIME_ZONE}`);
   return Number(found.value);
 }
 
+/** Count updates before 6 am toward the previous day, starting on opening day. */
 export function dayOf(timestamp: number) {
   const parts = dayFormatter.formatToParts(timestamp);
   const stamp = new Date(
@@ -58,11 +59,13 @@ export function dayOf(timestamp: number) {
   return stamp < START && timestamp < FIRST_DAY_ENDS ? START : stamp;
 }
 
+/** Get the next 6 am reset for a winter season day in Indianapolis. */
 export function dayEnds(day: string) {
   const next = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
   return Date.parse(`${next}T06:00:00-05:00`);
 }
 
+/** Include the opt-out hint after two consecutive missed days since the builder joined. */
 export function reminderPlan(input: {
   readonly today: string;
   readonly committed: ReadonlySet<string>;
@@ -81,12 +84,14 @@ export function reminderPlan(input: {
   return { ping: true, hint: missed >= 2 };
 }
 
+/** Show plain command text when Discord has no registered command to link. */
 export function notificationsMention(commandId: string | undefined) {
   return commandId === undefined
     ? "`/commit-overflow notifications enable:false`"
     : `</commit-overflow notifications:${commandId}> enable:false`;
 }
 
+/** Report the time left until reset, even when the bot starts late. */
 export function timeLeft(now: number, today: string) {
   const remaining = Math.max(0, dayEnds(today) - now);
   const totalMinutes = Math.floor(remaining / 60_000);
@@ -99,6 +104,7 @@ export function timeLeft(now: number, today: string) {
   return parts.join(" and ");
 }
 
+/** Tell the builder how to mark an update before the next reset. */
 export function reminderMessage(
   owner: string,
   today: string,
@@ -111,6 +117,7 @@ export function reminderMessage(
   return hint ? `${line}\n\n-# HINT: ${HINT} ${notificationsMention(commandId)}.` : line;
 }
 
+/** Allow catch-up from 6 pm until reset, or earlier on opening day. */
 export function shouldCatchUp(now: number) {
   const today = dayOf(now);
   if (!days.includes(today) || now >= dayEnds(today)) return false;
@@ -119,11 +126,20 @@ export function shouldCatchUp(now: number) {
   return part(dayFormatter.formatToParts(now), "hour") >= 18;
 }
 
-async function notificationsCommandId(client: Client<true>) {
-  const guild =
-    client.guilds.cache.get(DISCORD_GUILD_ID) ?? (await client.guilds.fetch(DISCORD_GUILD_ID));
-  const registered = await guild.commands.fetch();
-  return registered.find((entry) => entry.name === "commit-overflow")?.id;
+function reminderFailure(cause: unknown) {
+  return new Transient({ operation: "remind Commit Overflow builders", detail: messageOf(cause) });
+}
+
+function notificationsCommandId(client: Client<true>) {
+  return Result.tryPromise({
+    try: async () => {
+      const guild =
+        client.guilds.cache.get(DISCORD_GUILD_ID) ?? (await client.guilds.fetch(DISCORD_GUILD_ID));
+      const registered = await guild.commands.fetch();
+      return registered.find((entry) => entry.name === "commit-overflow")?.id;
+    },
+    catch: reminderFailure,
+  });
 }
 
 export interface ReminderRedis {
@@ -140,7 +156,7 @@ export interface ReminderDeps {
   readonly redis: ReminderRedis;
   readonly bridge: Bridge;
   readonly now?: () => number;
-  readonly commandId?: string;
+  readonly commandId?: string | undefined;
 }
 
 function joinedDay(thread: ThreadChannel) {
@@ -152,66 +168,83 @@ function claimKey(thread: string, day: string) {
   return `wack:commit-overflow:reminded:v1:${thread}:${day}`;
 }
 
-export async function remindThread(thread: ThreadChannel, deps: ReminderDeps) {
-  if (!seasonThread(thread) || !thread.ownerId || thread.archived) return false;
+/** Reserve one reminder per thread and day. Release the claim if delivery fails. */
+export async function remindThread(
+  thread: ThreadChannel,
+  deps: ReminderDeps,
+): Promise<Result<boolean, Transient>> {
+  if (!seasonThread(thread) || !thread.ownerId || thread.archived) return Result.ok(false);
   const owner = thread.ownerId;
-  if (await deps.bridge.optedOut(owner)) return false;
   const collected = await collectThread(thread, deps.bridge.optedOut, false, deps.bridge.grant);
-  if (!collected) return false;
+  if (collected.isErr()) return collected;
+  if (!collected.value) return Result.ok(false);
+  const enabled = await Result.tryPromise({
+    try: () => remindersEnabled(deps.redis, owner),
+    catch: reminderFailure,
+  });
+  if (Result.isError(enabled)) return enabled;
   const now = (deps.now ?? Date.now)();
   const today = dayOf(now);
   const committed = new Set(
-    collected.snapshot.posts.map((post) => dayOf(post.posted)).filter((day) => days.includes(day)),
+    collected.value.snapshot.posts
+      .map((post) => dayOf(post.posted))
+      .filter((day) => days.includes(day)),
   );
   const plan = reminderPlan({
     today,
     committed,
     joined: joinedDay(thread),
-    enabled: await remindersEnabled(deps.redis, owner),
+    enabled: enabled.value,
   });
-  if (!plan.ping) return false;
+  if (!plan.ping) return Result.ok(false);
   const key = claimKey(thread.id, today);
-  if ((await deps.redis.set(key, "1", { nx: true, ex: CLAIM_TTL_SECONDS })) !== "OK") return false;
-  try {
-    await thread.send({
-      content: reminderMessage(owner, today, plan.hint, deps.commandId, now),
-      allowedMentions: { users: [owner] },
-    });
-    return true;
-  } catch (cause) {
-    await deps.redis.del(key);
-    throw cause;
-  }
+  const claimed = await Result.tryPromise({
+    try: () => deps.redis.set(key, "1", { nx: true, ex: CLAIM_TTL_SECONDS }),
+    catch: reminderFailure,
+  });
+  if (Result.isError(claimed)) return claimed;
+  if (claimed.value !== "OK") return Result.ok(false);
+  const sent = await Result.tryPromise({
+    try: () =>
+      thread.send({
+        content: reminderMessage(owner, today, plan.hint, deps.commandId, now),
+        allowedMentions: { users: [owner] },
+      }),
+    catch: reminderFailure,
+  });
+  if (Result.isOk(sent)) return Result.ok(true);
+  const released = await Result.tryPromise({
+    try: () => deps.redis.del(key),
+    catch: reminderFailure,
+  });
+  return Result.isError(released) ? released : sent;
 }
 
+/** Visit every project even if one thread fails to receive its reminder. */
 export async function runReminders(
   client: Client<true>,
   bridge: Bridge,
   redis: ReminderDeps["redis"],
 ) {
-  if (!days.includes(dayOf(Date.now()))) return { sent: 0, skipped: 0, failures: 0 };
+  if (!days.includes(dayOf(Date.now()))) return Result.ok({ sent: 0, skipped: 0, failures: 0 });
   const commandId = await notificationsCommandId(client);
+  if (Result.isError(commandId)) return commandId;
   const seasonThreads = await listForumThreads(client);
+  if (Result.isError(seasonThreads)) return seasonThreads;
   let sent = 0;
   let skipped = 0;
   let failures = 0;
-  for (const project of seasonThreads) {
-    try {
-      const reminded = await remindThread(project, {
-        redis,
-        bridge,
-        ...(commandId === undefined ? {} : { commandId }),
-      });
-      if (reminded) sent++;
-      else skipped++;
-    } catch {
-      failures++;
-    }
+  for (const project of seasonThreads.value) {
+    const reminded = await remindThread(project, { redis, bridge, commandId: commandId.value });
+    if (Result.isError(reminded)) failures++;
+    else if (reminded.value) sent++;
+    else skipped++;
   }
-  if (failures > 0) throw new Error(`Could not remind ${failures} threads`);
-  return { sent, skipped, failures };
+  if (failures > 0) return Result.err(reminderFailure(`Could not remind ${failures} threads`));
+  return Result.ok({ sent, skipped, failures });
 }
 
+/** On startup, send missed reminders in the background outside preview mode. */
 export function catchUpReminders(
   client: Client<true>,
   bridge: Bridge,
@@ -219,29 +252,24 @@ export function catchUpReminders(
   report: (cause: unknown) => void,
 ) {
   if (bridge.preview || !shouldCatchUp(Date.now())) return;
-  void runReminders(client, bridge, redis).then(
-    (result) =>
-      console.info(
-        `Commit Overflow reminder catch-up sent ${result.sent}, skipped ${result.skipped}`,
-      ),
-    report,
-  );
+  void Result.tryPromise(() => runReminders(client, bridge, redis)).then((attempt) => {
+    const result = Result.flatten(attempt);
+    if (Result.isError(result)) return report(result.error);
+    console.info(
+      `Commit Overflow reminder catch-up sent ${result.value.sent}, skipped ${result.value.skipped}`,
+    );
+  });
 }
 
+/** Schedule reminders twelve hours before each daily reset. */
 export function reminderSchedule(bridge: Bridge, redis: ReminderDeps["redis"]): Schedule {
   return {
     name: "commit-overflow.remind",
     cron: "0 18 * * *",
-    run: ({ client }) =>
-      Result.tryPromise({
-        try: async () => {
-          await runReminders(client, bridge, redis);
-        },
-        catch: (cause) =>
-          new Transient({
-            operation: "remind Commit Overflow builders",
-            detail: messageOf(cause),
-          }),
-      }),
+    run: async ({ client }) => {
+      const result = await runReminders(client, bridge, redis);
+      if (Result.isError(result)) return result;
+      return Result.ok(undefined);
+    },
   };
 }

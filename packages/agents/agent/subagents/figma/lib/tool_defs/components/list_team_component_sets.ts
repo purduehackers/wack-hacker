@@ -1,9 +1,8 @@
-import type { GetTeamComponentSetsResponse } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
-import { summarizeComponent } from "../../constants.ts";
+import { teamComponentSets } from "../../responses.ts";
 
 export const list_team_component_sets = defineTool({
   description:
@@ -19,12 +18,14 @@ export const list_team_component_sets = defineTool({
     if (cursor) params.set("after", cursor);
     const qs = params.toString();
 
-    const data = await figma.get<GetTeamComponentSetsResponse>(
+    const result = await figma.request(
+      "GET",
       `/v1/teams/${figma.teamId}/component_sets${qs ? `?${qs}` : ""}`,
+      teamComponentSets,
     );
-    return {
-      componentSets: data.meta.component_sets.map(summarizeComponent),
-      cursor: data.meta.cursor,
-    };
+    return result.map(({ meta: { component_sets, ...page } }) => ({
+      componentSets: component_sets,
+      ...page,
+    }));
   },
 });

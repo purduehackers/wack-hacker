@@ -1,9 +1,8 @@
-import { updateAnIssue, unwrapResult } from "@sentry/api";
+import type { UpdateOrganizationIssueData } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { toolJsonObject } from "../../../../../lib/schema.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
 export const update_issue = defineTool({
@@ -19,8 +18,18 @@ export const update_issue = defineTool({
       .describe("Assign to user ('username'), team ('team:slug'), or '' to unassign"),
     has_seen: z.boolean().optional().describe("Mark as seen/unseen"),
     is_bookmarked: z.boolean().optional().describe("Bookmark/unbookmark"),
-    priority: z.enum(["critical", "high", "medium", "low"]).optional(),
-    status_details: toolJsonObject
+    priority: z.enum(["high", "medium", "low"]).optional(),
+    status_details: z
+      .strictObject({
+        inNextRelease: z.boolean().exactOptional(),
+        inRelease: z.string().exactOptional(),
+        inCommit: z.strictObject({ commit: z.string(), repository: z.string() }).exactOptional(),
+        ignoreDuration: z.int().exactOptional(),
+        ignoreCount: z.int().exactOptional(),
+        ignoreWindow: z.int().exactOptional(),
+        ignoreUserCount: z.int().exactOptional(),
+        ignoreUserWindow: z.int().exactOptional(),
+      })
       .optional()
       .describe(
         "Status details (e.g. { inNextRelease: true } for resolve, { ignoreDuration: 30 } for ignore)",
@@ -31,24 +40,24 @@ export const update_issue = defineTool({
       .describe("Substatus for ignored issues"),
   }),
   execute: async ({ issue_id, ...input }) => {
-    const body = {
-      ...(input.status === undefined ? {} : { status: input.status }),
-      ...(input.assigned_to === undefined ? {} : { assignedTo: input.assigned_to }),
-      ...(input.has_seen === undefined ? {} : { hasSeen: input.has_seen }),
-      ...(input.is_bookmarked === undefined ? {} : { isBookmarked: input.is_bookmarked }),
-      ...(input.priority === undefined ? {} : { priority: input.priority }),
-      ...(input.status_details === undefined ? {} : { statusDetails: input.status_details }),
-      ...(input.substatus === undefined ? {} : { substatus: input.substatus }),
-    };
-    const result = await updateAnIssue({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        issue_id,
-      },
-      body,
-    });
-    const { data } = unwrapResult(result, "updateIssue");
-    return JSON.stringify(data);
+    const body: NonNullable<UpdateOrganizationIssueData["body"]> = {};
+    if (input.status !== undefined) body.status = input.status;
+    if (input.assigned_to !== undefined) body.assignedTo = input.assigned_to;
+    if (input.has_seen !== undefined) body.hasSeen = input.has_seen;
+    if (input.is_bookmarked !== undefined) body.isBookmarked = input.is_bookmarked;
+    if (input.priority !== undefined) body.priority = input.priority;
+    if (input.status_details !== undefined) body.statusDetails = input.status_details;
+    if (input.substatus !== undefined) body.substatus = input.substatus;
+    const result = await sentryCall(
+      "updateIssue",
+      sentry.updateOrganizationIssue({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          issue_id,
+        },
+        body,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

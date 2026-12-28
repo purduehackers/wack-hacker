@@ -4,8 +4,7 @@ import { z } from "zod";
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion } from "../../client.ts";
-import { parseCover, parseIcon } from "../../constants.ts";
-import { isUpdatePageProperties } from "../../notion-input.ts";
+import { invalidNotionInput, isUpdatePageProperties, pageDecoration } from "../../notion-input.ts";
 
 export const update_page = defineTool({
   description: `Update a page's properties, icon, cover, or archived status. Only include fields to change. For database entries, properties must match the database schema. Set archived: true to soft-delete.`,
@@ -19,17 +18,14 @@ export const update_page = defineTool({
   }),
   execute: async ({ page_id, properties, icon, cover, archived }) => {
     if (properties !== undefined && !isUpdatePageProperties(properties)) {
-      return { error: "Invalid Notion page property update" };
+      return invalidNotionInput("Specify a supported type for each page property");
     }
-    const parsedIcon = parseIcon(icon);
-    const parsedCover = parseCover(cover);
     const params: UpdatePageParameters = {
       page_id,
-      ...(properties === undefined ? {} : { properties }),
-      ...(archived === undefined ? {} : { in_trash: archived }),
-      ...(parsedIcon === undefined ? {} : { icon: parsedIcon }),
-      ...(parsedCover === undefined ? {} : { cover: parsedCover }),
+      ...pageDecoration(icon, cover),
     };
+    if (properties !== undefined) params.properties = properties;
+    if (archived !== undefined) params.in_trash = archived;
 
     const page = await notion.pages.update(params);
     return {

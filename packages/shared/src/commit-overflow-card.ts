@@ -1,14 +1,10 @@
 /**
- * A builder's Commit Overflow card, shared by the `/commit-overflow view`
- * command and the agent's Commit Overflow specialist so both show the same
- * thing.
- *
- * `profileSchema` is the site's `profile` read from `/api/discord`.
- * `projectEmbed` turns it into the same public profile embed as last year:
- * the member's name, total commits, commit days, and current and longest
- * streaks.
+ * @fileoverview Build the Commit Overflow profile card for Discord.
+ * Validate the profile from `/api/discord` and show the member's commit
+ * count, active days and streaks.
  */
 
+import { panic, Result } from "better-result";
 import { z } from "zod";
 
 import type { RenderEmbed } from "./wire.ts";
@@ -61,6 +57,10 @@ export type CardAuthor = {
   readonly iconUrl?: string;
 };
 
+interface CardAttribution {
+  author?: { name: string; icon_url?: string };
+}
+
 const dateName = (day: string) =>
   new Date(day + "T12:00:00Z").toLocaleDateString("en-US", {
     month: "short",
@@ -70,6 +70,7 @@ const dateName = (day: string) =>
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/** Use the site's calendar so the season day matches the public profile. */
 export function seasonDay(input: Pick<Profile, "today" | "start" | "end" | "activity">) {
   if (input.today < input.start) return `Starts ${dateName(input.start)}`;
   if (input.today > input.end) return "Season over";
@@ -77,18 +78,17 @@ export function seasonDay(input: Pick<Profile, "today" | "start" | "end" | "acti
   return `Day ${index + 1} of ${input.activity.length}`;
 }
 
+/** Keep the same public profile fields for the slash command and the agent. */
 export function projectEmbed(input: EmbedInput, author?: CardAuthor) {
   const streak = `${plural(input.stats.current, "day")}${input.stats.current >= 3 ? " 🔥" : ""}`;
+  const attribution: CardAttribution = {};
+  if (author !== undefined) {
+    attribution.author = { name: author.name };
+    if (author.iconUrl !== undefined) attribution.author.icon_url = author.iconUrl;
+  }
   return {
     color: GREEN,
-    ...(author === undefined
-      ? {}
-      : {
-          author: {
-            name: author.name,
-            ...(author.iconUrl === undefined ? {} : { icon_url: author.iconUrl }),
-          },
-        }),
+    ...attribution,
     title: "Commit Overflow Profile",
     fields: [
       { name: "Total Commits", value: String(input.updates), inline: true },
@@ -106,7 +106,9 @@ export function projectEmbed(input: EmbedInput, author?: CardAuthor) {
 /** Discord's CDN avatar, or the default one Discord picks for an account without one. */
 export function avatarUrl(user: { readonly id: string; readonly avatar: string | null }) {
   if (!user.avatar) {
-    return `https://cdn.discordapp.com/embed/avatars/${(BigInt(user.id) >> 22n) % 6n}.png`;
+    const id = Result.try(() => BigInt(user.id));
+    if (Result.isError(id)) return panic("Invalid Discord user ID", id.error);
+    return `https://cdn.discordapp.com/embed/avatars/${(id.value >> 22n) % 6n}.png`;
   }
   return `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=256`;
 }

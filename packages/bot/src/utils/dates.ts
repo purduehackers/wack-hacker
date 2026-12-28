@@ -1,20 +1,11 @@
 /**
- * Wall-clock helpers for the one timezone this bot cares about.
+ * @fileoverview Use the Indiana wall clock for schedules and Hack Night dates.
  *
- * The process runs in UTC. Hack night being an Indiana event is a fact about
- * the domain, not about whichever host happens to run the image, so the zone
- * lives here in version control rather than in a container's `TZ` — the bot
- * runs on Vercel Sandbox, on persistent container hosts, and on laptops, and
- * only one of those was ever configured.
- *
- * `minuteId` is why this matters rather than being a style preference: it is a
- * cross-process coordination key. Two bot instances claim a schedule fire by
- * racing `SET NX` on the same key, so if they ever disagreed about local time
- * their keys would not collide, both claims would win, and the schedule would
- * fire twice with no error anywhere. Deriving it from ambient host config makes
- * that correctness property unasserted; deriving it from `TIME_ZONE` makes it
- * a property of the code.
+ * Every bot instance must use the same `minuteId` in its Redis claim.
+ * Host time zones can produce different keys and let two instances fire the same schedule.
  */
+import { panic } from "better-result";
+
 export const TIME_ZONE = "America/Indiana/Indianapolis";
 
 const formatter = new Intl.DateTimeFormat("en-US", {
@@ -47,7 +38,7 @@ function wallClock(at: Date): WallClock {
   const formatted = new Map(formatter.formatToParts(at).map((part) => [part.type, part.value]));
   const read = (name: Intl.DateTimeFormatPartTypes): number => {
     const raw = formatted.get(name);
-    if (raw === undefined) throw new Error(`Intl omitted ${name} for ${TIME_ZONE}`);
+    if (raw === undefined) return panic(`Intl omitted ${name} for ${TIME_ZONE}`);
     return Number(raw);
   };
   return {
@@ -76,18 +67,9 @@ function offsetMs(at: Date): number {
 }
 
 /**
- * `at` as a Date whose *local component getters* read this zone's wall clock.
+ * Adapt Indiana time for Lightning Time, which reads the host's local Date getters.
  *
- * For libraries that are ambient-local: `@purduehackers/time` derives Lightning
- * Time from `getHours()`/`getMinutes()`/`getSeconds()`/`getMilliseconds()` on
- * the Date handed to it, so a raw instant reports whichever zone the host runs
- * in — UTC here — and the hack night countdown renders `2~a~9|a` instead of
- * `f~f~f|0`, never reaching `0~0~0|0`. Feeding it a Date built from this zone's
- * parts through the local constructor makes those getters read Indiana on any
- * host, since the constructor is the exact inverse of the getters.
- *
- * The instant this Date names is meaningless; only its components are. Never
- * compare it, store it, or subtract it — convert, read, discard.
+ * Use the return value only for display. Use the original instant for comparisons and storage.
  */
 export function wallClockDate(at: Date): Date {
   const { year, month, day, hour, minute, second } = wallClock(at);
@@ -113,15 +95,10 @@ export function nextMidnight(at: Date): Date {
 }
 
 /**
- * The Friday of the hack night week containing `at`.
+ * Find the Friday that starts the Hack Night week containing `at`.
  *
- * `(weekday + 2) % 7` maps Sunday to 2 and Saturday to 1, so both weekend days
- * walk back to the Friday that started the event rather than forward to the
- * next one.
- *
- * The result is anchored at noon UTC, which reads as 07:00 or 08:00 in this
- * zone and therefore as the same calendar date — the only thing any consumer
- * takes from it. Anchoring this way keeps the zone conversion one-directional.
+ * Saturday and Sunday belong to the preceding Friday.
+ * Noon UTC keeps the same calendar date in Indiana throughout the year.
  */
 export function fridayOfWeek(at: Date): Date {
   const { year, month, day } = calendarDate(at);

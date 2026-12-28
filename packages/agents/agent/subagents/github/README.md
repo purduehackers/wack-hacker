@@ -52,12 +52,12 @@ rather than the current default branch.
 
 Reachable without loading a skill.
 
-| Tool                | Risk | Role   | What it does                                                                                                           |
-| ------------------- | ---- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `get_repository`    | read | public | Get full details for a repository — description, branches, topics, visibility, license, issue/wiki/pages status, and … |
-| `list_repositories` | read | public | List repositories in the purduehackers org.                                                                            |
-| `search_code`       | read | public | Search code across purduehackers repositories using grep.app.                                                          |
-| `search_issues`     | read | public | Search issues and pull requests across purduehackers repos.                                                            |
+| Tool                | Risk | Role      | What it does                                                                                                           |
+| ------------------- | ---- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `get_repository`    | read | organizer | Get full details for a repository — description, branches, topics, visibility, license, issue/wiki/pages status, and … |
+| `list_repositories` | read | organizer | List repositories in the purduehackers org.                                                                            |
+| `search_code`       | read | organizer | Search code across purduehackers repositories using grep.app.                                                          |
+| `search_issues`     | read | organizer | Search issues and pull requests across purduehackers repos.                                                            |
 
 ## `actions`
 
@@ -66,11 +66,11 @@ List and manage workflows, workflow runs, jobs, and artifacts.
 | Tool                  | Risk        | Role      | What it does                                                                                                           |
 | --------------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `cancel_workflow_run` | destructive | organizer | Cancel a workflow run that is currently in progress or queued.                                                         |
-| `download_artifact`   | read        | public    | Get the download URL for a workflow artifact by its ID.                                                                |
-| `get_workflow_run`    | read        | public    | Get detailed information about a specific workflow run, including its status, conclusion, triggering event, branch, c… |
-| `list_workflow_jobs`  | read        | public    | List jobs for a workflow run.                                                                                          |
-| `list_workflow_runs`  | read        | public    | List workflow runs for a repository.                                                                                   |
-| `list_workflows`      | read        | public    | List CI/CD workflows defined in a repository's .github/workflows directory.                                            |
+| `download_artifact`   | read        | organizer | Get the download URL for a workflow artifact by its ID.                                                                |
+| `get_workflow_run`    | read        | organizer | Get detailed information about a specific workflow run, including its status, conclusion, triggering event, branch, c… |
+| `list_workflow_jobs`  | read        | organizer | List jobs for a workflow run.                                                                                          |
+| `list_workflow_runs`  | read        | organizer | List workflow runs for a repository.                                                                                   |
+| `list_workflows`      | read        | organizer | List CI/CD workflows defined in a repository's .github/workflows directory.                                            |
 | `rerun_workflow`      | destructive | organizer | Re-run a completed workflow run.                                                                                       |
 | `trigger_workflow`    | destructive | organizer | Trigger a workflow_dispatch event to manually run a workflow.                                                          |
 
@@ -78,13 +78,13 @@ List and manage workflows, workflow runs, jobs, and artifacts.
 
 Manage direct repository collaborators and pending invitations (admin only for writes).
 
-| Tool                     | Risk        | Role   | What it does                                            |
-| ------------------------ | ----------- | ------ | ------------------------------------------------------- |
-| `add_collaborator`       | destructive | admin  | Add a user as a direct collaborator on a repository.    |
-| `cancel_repo_invitation` | destructive | admin  | Revoke a pending collaborator invitation by ID.         |
-| `list_collaborators`     | read        | public | List collaborators with direct access to a repository.  |
-| `list_repo_invitations`  | read        | admin  | List pending collaborator invitations for a repository. |
-| `remove_collaborator`    | destructive | admin  | Remove a collaborator from a repository.                |
+| Tool                     | Risk        | Role      | What it does                                            |
+| ------------------------ | ----------- | --------- | ------------------------------------------------------- |
+| `add_collaborator`       | destructive | admin     | Add a user as a direct collaborator on a repository.    |
+| `cancel_repo_invitation` | destructive | admin     | Revoke a pending collaborator invitation by ID.         |
+| `list_collaborators`     | read        | organizer | List collaborators with direct access to a repository.  |
+| `list_repo_invitations`  | read        | admin     | List pending collaborator invitations for a repository. |
+| `remove_collaborator`    | destructive | admin     | Remove a collaborator from a repository.                |
 
 ## `contents`
 
@@ -92,13 +92,13 @@ Read and write file contents; browse directory trees; view commits and diffs.
 
 | Tool                    | Risk        | Role      | What it does                                                                                                           |
 | ----------------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `compare_commits`       | read        | public    | Compare two commits, branches, or tags.                                                                                |
+| `compare_commits`       | read        | organizer | Compare two commits, branches, or tags.                                                                                |
 | `create_or_update_file` | write       | organizer | Create or update a file in a repository.                                                                               |
 | `delete_file`           | destructive | organizer | Delete a file from a repository by creating a commit that removes it.                                                  |
-| `get_commit`            | read        | public    | Get full details for a single commit, including message, author, date, stats (additions/deletions), and a list of cha… |
-| `get_directory_tree`    | read        | public    | Get the full recursive directory tree of a repository.                                                                 |
-| `get_file_content`      | read        | public    | Get the content of a file or list entries in a directory.                                                              |
-| `list_commits`          | read        | public    | List commits for a repository, optionally filtered by branch, file path, or date range.                                |
+| `get_commit`            | read        | organizer | Get full details for a single commit, including message, author, date, stats (additions/deletions), and a list of cha… |
+| `get_directory_tree`    | read        | organizer | Get the full recursive directory tree of a repository.                                                                 |
+| `get_file_content`      | read        | organizer | Get the content of a file or list entries in a directory.                                                              |
+| `list_commits`          | read        | organizer | List commits for a repository, optionally filtered by branch, file path, or date range.                                |
 
 ## `deployments`
 
@@ -108,9 +108,9 @@ Manage deployments, deployment statuses, and GitHub Pages.
 | -------------------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `create_deployment`        | destructive | organizer | Create a new deployment for a repository.                                                                              |
 | `create_deployment_status` | write       | organizer | Create a status update for an existing deployment.                                                                     |
-| `get_pages_info`           | read        | public    | Get the GitHub Pages configuration for a repository, including the published URL, status, source branch/path, and HTT… |
-| `list_deployments`         | read        | public    | List deployments for a repository.                                                                                     |
-| `list_pages_builds`        | read        | public    | List GitHub Pages builds for a repository.                                                                             |
+| `get_pages_info`           | read        | organizer | Get the GitHub Pages configuration for a repository, including the published URL, status, source branch/path, and HTT… |
+| `list_deployments`         | read        | organizer | List deployments for a repository.                                                                                     |
+| `list_pages_builds`        | read        | organizer | List GitHub Pages builds for a repository.                                                                             |
 | `trigger_pages_build`      | destructive | organizer | Manually trigger a GitHub Pages build for a repository.                                                                |
 
 ## `environments`
@@ -121,8 +121,8 @@ Manage deployment environments — protection rules, wait timers, required revie
 | ------------------------------ | ----------- | --------- | ---------------------------------------------------------------------------- |
 | `create_or_update_environment` | destructive | organizer | Create or update a deployment environment.                                   |
 | `delete_environment`           | destructive | organizer | Delete a deployment environment.                                             |
-| `get_environment`              | read        | public    | Get details for a single deployment environment, including protection rules. |
-| `list_environments`            | read        | public    | List deployment environments for a repository.                               |
+| `get_environment`              | read        | organizer | Get details for a single deployment environment, including protection rules. |
+| `list_environments`            | read        | organizer | List deployment environments for a repository.                               |
 
 ## `issues`
 
@@ -134,7 +134,7 @@ Create, update, and manage issues; manage labels and milestones.
 | `create_issue`         | write       | organizer | Create a new issue in a repository.                                        |
 | `create_issue_comment` | write       | organizer | Add a new comment to an issue.                                             |
 | `delete_issue_comment` | destructive | organizer | Permanently delete an issue comment by its ID.                             |
-| `list_issue_comments`  | read        | public    | List comments on an issue.                                                 |
+| `list_issue_comments`  | read        | organizer | List comments on an issue.                                                 |
 | `lock_issue`           | write       | organizer | Lock the conversation on an issue or PR so only collaborators can comment. |
 | `manage_labels`        | destructive | organizer | Create, update, or delete a label in a repository.                         |
 | `manage_milestones`    | destructive | organizer | Create, update, or delete a milestone in a repository.                     |
@@ -161,14 +161,14 @@ View organization members and teams; manage team membership and webhooks.
 | `add_team_member`    | destructive | admin     | Add a user to a team or update their team role.                              |
 | `create_webhook`     | destructive | organizer | Create a webhook for a repository.                                           |
 | `delete_webhook`     | destructive | organizer | Delete a repository webhook.                                                 |
-| `get_org_member`     | read        | public    | Get organization membership details for a GitHub user.                       |
-| `get_team`           | read        | public    | Get details for a team by slug.                                              |
+| `get_org_member`     | read        | organizer | Get organization membership details for a GitHub user.                       |
+| `get_team`           | read        | organizer | Get details for a team by slug.                                              |
 | `invite_org_member`  | destructive | admin     | Invite a GitHub user to the purduehackers organization or update their role. |
-| `list_org_members`   | read        | public    | List members of the purduehackers organization.                              |
-| `list_org_webhooks`  | read        | public    | List webhooks configured for the purduehackers organization.                 |
-| `list_repo_webhooks` | read        | public    | List webhooks configured for a repository.                                   |
-| `list_team_members`  | read        | public    | List members of a team.                                                      |
-| `list_teams`         | read        | public    | List teams in the purduehackers organization.                                |
+| `list_org_members`   | read        | organizer | List members of the purduehackers organization.                              |
+| `list_org_webhooks`  | read        | organizer | List webhooks configured for the purduehackers organization.                 |
+| `list_repo_webhooks` | read        | organizer | List webhooks configured for a repository.                                   |
+| `list_team_members`  | read        | organizer | List members of a team.                                                      |
+| `list_teams`         | read        | organizer | List teams in the purduehackers organization.                                |
 | `remove_org_member`  | destructive | admin     | Remove a user from the purduehackers organization.                           |
 | `remove_team_member` | destructive | admin     | Remove a user from a team.                                                   |
 | `update_webhook`     | destructive | organizer | Update a repository webhook's URL, events, secret, or active status.         |
@@ -180,9 +180,9 @@ List, inspect, and manage organization packages.
 | Tool                     | Risk        | Role      | What it does                                                                                                           |
 | ------------------------ | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `delete_package_version` | destructive | organizer | Delete a specific version of a package from the purduehackers organization.                                            |
-| `get_package`            | read        | public    | Get detailed information about a specific package in the purduehackers organization, including its ID, name, type, vi… |
-| `list_package_versions`  | read        | public    | List all versions of a package in the purduehackers organization.                                                      |
-| `list_packages`          | read        | public    | List packages in the purduehackers organization filtered by package type (npm, docker, container, etc.).               |
+| `get_package`            | read        | organizer | Get detailed information about a specific package in the purduehackers organization, including its ID, name, type, vi… |
+| `list_package_versions`  | read        | organizer | List all versions of a package in the purduehackers organization.                                                      |
+| `list_packages`          | read        | organizer | List packages in the purduehackers organization filtered by package type (npm, docker, container, etc.).               |
 
 ## `projects`
 
@@ -192,9 +192,9 @@ Manage GitHub Projects v2 — list projects, view and manage items.
 | --------------------- | ----------- | --------- | ----------------------------------------------------------------- |
 | `create_project_item` | write       | organizer | Add an existing issue or pull request to a GitHub Project v2.     |
 | `delete_project_item` | destructive | organizer | Remove an item from a GitHub Project v2.                          |
-| `get_project`         | read        | public    | Get detailed information about a GitHub Project v2 by its number. |
-| `list_org_projects`   | read        | public    | List GitHub Projects v2 in the purduehackers organization.        |
-| `list_project_items`  | read        | public    | List items in a GitHub Project v2.                                |
+| `get_project`         | read        | organizer | Get detailed information about a GitHub Project v2 by its number. |
+| `list_org_projects`   | read        | organizer | List GitHub Projects v2 in the purduehackers organization.        |
+| `list_project_items`  | read        | organizer | List items in a GitHub Project v2.                                |
 | `update_project_item` | write       | organizer | Update a field value on a project item in a GitHub Project v2.    |
 
 ## `pull-requests`
@@ -206,9 +206,9 @@ Create, update, review, and merge pull requests.
 | `close_pull_request`         | write       | organizer | Close a pull request without merging.                          |
 | `create_pr_review`           | write       | organizer | Submit a review on a pull request.                             |
 | `create_pull_request`        | write       | organizer | Create a new pull request in a repository.                     |
-| `list_pr_comments`           | read        | public    | List review comments (inline code comments) on a pull request. |
-| `list_pr_files`              | read        | public    | List files changed in a pull request.                          |
-| `list_pr_reviews`            | read        | public    | List reviews on a pull request.                                |
+| `list_pr_comments`           | read        | organizer | List review comments (inline code comments) on a pull request. |
+| `list_pr_files`              | read        | organizer | List files changed in a pull request.                          |
+| `list_pr_reviews`            | read        | organizer | List reviews on a pull request.                                |
 | `merge_pull_request`         | destructive | organizer | Merge a pull request.                                          |
 | `remove_requested_reviewers` | destructive | organizer | Remove previously-requested reviewers from a pull request.     |
 | `request_reviewers`          | write       | organizer | Request reviewers on a pull request.                           |
@@ -233,26 +233,26 @@ Manage GitHub releases — list, create, update, and delete releases and their a
 | --------------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------- |
 | `create_release`      | write       | organizer | Create a new release for a repository.                                                         |
 | `delete_release`      | destructive | organizer | Delete a release by ID.                                                                        |
-| `get_release`         | read        | public    | Get full details for a release including its body, assets, author, and timestamps.             |
-| `list_release_assets` | read        | public    | List assets (attached files) on a release.                                                     |
-| `list_releases`       | read        | public    | List releases for a repository, newest first.                                                  |
+| `get_release`         | read        | organizer | Get full details for a release including its body, assets, author, and timestamps.             |
+| `list_release_assets` | read        | organizer | List assets (attached files) on a release.                                                     |
+| `list_releases`       | read        | organizer | List releases for a repository, newest first.                                                  |
 | `update_release`      | write       | organizer | Update an existing release's tag name, title, body, draft/prerelease status, or target branch. |
 
 ## `repositories`
 
 Create, update, and delete repositories; manage branches and branch protection.
 
-| Tool                       | Risk        | Role      | What it does                                                                                                          |
-| -------------------------- | ----------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `archive_repository`       | destructive | organizer | Archive a repository — makes it read-only.                                                                            |
-| `create_repository`        | write       | organizer | Create a new repository in the purduehackers organization.                                                            |
-| `delete_branch_protection` | destructive | organizer | Remove all branch protection rules from a branch, making it unprotected.                                              |
-| `delete_repository`        | destructive | organizer | Permanently delete a repository.                                                                                      |
-| `get_branch_protection`    | read        | public    | Get branch protection rules — required status checks, review requirements, admin enforcement, and push restrictions.  |
-| `list_branches`            | read        | public    | List branches for a repository.                                                                                       |
-| `set_branch_protection`    | destructive | organizer | Set or update branch protection rules — status checks, admin enforcement, review requirements, and push restrictions. |
-| `transfer_repository`      | destructive | organizer | Transfer a repository to a different owner (user or org).                                                             |
-| `update_repository`        | destructive | organizer | Update repository settings — description, visibility, archive status, default branch, and merge strategies.           |
+| Tool                       | Risk        | Role      | What it does                                                                                                         |
+| -------------------------- | ----------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `archive_repository`       | destructive | organizer | Archive a repository — makes it read-only.                                                                           |
+| `create_repository`        | write       | organizer | Create a new repository in the purduehackers organization.                                                           |
+| `delete_branch_protection` | destructive | organizer | Remove all branch protection rules from a branch, making it unprotected.                                             |
+| `delete_repository`        | destructive | organizer | Permanently delete a repository.                                                                                     |
+| `get_branch_protection`    | read        | organizer | Get branch protection rules — required status checks, review requirements, admin enforcement, and push restrictions. |
+| `list_branches`            | read        | organizer | List branches for a repository.                                                                                      |
+| `set_branch_protection`    | destructive | organizer | Replace branch protection rules for status checks, admin enforcement, reviews, and push restrictions.                |
+| `transfer_repository`      | destructive | organizer | Transfer a repository to a different owner (user or org).                                                            |
+| `update_repository`        | destructive | organizer | Update repository settings — description, visibility, archive status, default branch, and merge strategies.          |
 
 ## `secrets-and-variables`
 
@@ -268,10 +268,10 @@ Manage repository and organization secrets and variables for GitHub Actions.
 | `delete_org_variable`            | destructive | organizer | Delete an Actions variable from the organization.          |
 | `delete_repo_secret`             | destructive | organizer | Delete an Actions secret from a repository.                |
 | `delete_repo_variable`           | destructive | organizer | Delete an Actions variable from a repository.              |
-| `list_org_secrets`               | read        | public    | List Actions secrets for the purduehackers organization.   |
-| `list_org_variables`             | read        | public    | List Actions variables for the purduehackers organization. |
-| `list_repo_secrets`              | read        | public    | List Actions secrets for a repository.                     |
-| `list_repo_variables`            | read        | public    | List Actions variables for a repository.                   |
+| `list_org_secrets`               | read        | organizer | List Actions secrets for the purduehackers organization.   |
+| `list_org_variables`             | read        | organizer | List Actions variables for the purduehackers organization. |
+| `list_repo_secrets`              | read        | organizer | List Actions secrets for a repository.                     |
+| `list_repo_variables`            | read        | organizer | List Actions variables for a repository.                   |
 
 ## `tags-refs`
 
@@ -281,7 +281,7 @@ Manage git refs (branches and tags) — list, create, update, and delete.
 | ------------ | ----------- | --------- | ----------------------------------------------------------- |
 | `create_ref` | write       | organizer | Create a new branch or tag.                                 |
 | `delete_ref` | destructive | organizer | Delete a git ref (branch or tag).                           |
-| `get_ref`    | read        | public    | Get a single git ref (branch or tag) by its full name (e.g. |
-| `list_refs`  | read        | public    | List git refs (branches or tags) matching a prefix.         |
-| `list_tags`  | read        | public    | List tags for a repository.                                 |
+| `get_ref`    | read        | organizer | Get a single git ref (branch or tag) by its full name (e.g. |
+| `list_refs`  | read        | organizer | List git refs (branches or tags) matching a prefix.         |
+| `list_tags`  | read        | organizer | List tags for a repository.                                 |
 | `update_ref` | destructive | organizer | Update a ref to point to a different commit SHA.            |

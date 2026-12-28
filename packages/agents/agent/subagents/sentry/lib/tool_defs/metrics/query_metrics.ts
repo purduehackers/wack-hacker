@@ -29,7 +29,7 @@ export const query_metrics = defineTool({
     query: z.string().optional().describe("Tag filter query (e.g. 'environment:production')"),
   }),
   execute: async ({ mri, op, project_slug, stat_period, interval, group_by, query }) => {
-    const data = await sentryGet(`/organizations/${sentryOrg()}/metrics/data/`, {
+    return sentryGet(`/organizations/${sentryOrg()}/metrics/data/`, {
       field: `${op}(${mri})`,
       statsPeriod: stat_period ?? "24h",
       interval: interval ?? "1h",
@@ -37,6 +37,5 @@ export const query_metrics = defineTool({
       groupBy: group_by,
       query,
     });
-    return JSON.stringify(data);
   },
 });

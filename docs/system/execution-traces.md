@@ -67,7 +67,7 @@ Different continuation keys run independently.
 ## 3. Streaming output to Discord
 
 ```text
-Eve lifecycle event (message.appended/actions.requested/input.requested/...)
+Eve lifecycle event (content.delta, call.requested, interaction.opened)
 └─ Discord channel event handler                      packages/agents/agent/channels/discord.ts
    ├─ mutate plain DiscordChannelState                 packages/agents/agent/lib/discord/state.ts
    └─ publishDesiredRender()
@@ -95,7 +95,7 @@ checkpoints so another process can converge after an ambiguous Discord response.
 ## 4. Terminal output and next queued turn
 
 ```text
-Eve session.waiting/completed/failed
+Eve turn.settled or failed session.ended
 └─ settleAndNotifyParked()                             packages/agents/agent/channels/discord.ts
    └─ renderPublisher.settleAndPark()
       └─ SETTLE_SCRIPT: terminal intent + active parked + marker + ready sets
@@ -129,23 +129,19 @@ Discord InteractionCreate
          ├─ store.hitl.claim()                        packages/shared/src/conversations/hitl.ts
          └─ AgentClient.sendInteraction()             retry same interaction ID
             └─ POST /discord/interaction
-               └─ conversations.interactions.claim() packages/shared/src/conversations/interaction.ts
+               └─ conversations.interaction.claim()
                   ├─ bind response/auth digest + ingress atomically
-                  └─ Eve send({inputResponses}, current auth)
-               └─ interactions.accept(session ack)
+                  └─ Eve respond([answer], { auth, idempotencyKey })
+               └─ interaction.accept(session ack)
          └─ store.hitl.complete()
 ```
 
-Question inputs can follow this path today. If forwarding exhausts its retries
-after the claim, later clicks remain rejected and reset is the practical
-recovery. The component identifier chooses a record; it never supplies
-authority. Tool approvals are intended to require the
-requester for self mode, or a different current approver plus a still-authorized
-requester for second-party mode. The current projection requires a policy record
-for every tool approval even though only second-party domain approval writes
-one, and proxied child requests use a root/child session key mismatch. Those
-tool-approval paths fail closed before controls are published; see
-[Eve, policy, and integrations](eve-policy-and-integrations.md#known-discord-approval-projection-limitation).
+If forwarding exhausts its retries after the claim, later clicks remain
+rejected and reset is the practical recovery. Self approval requires the
+requester. Second-party approval requires both a distinct current approver and
+a still-authorized requester. For delegated requests the child session owns
+the policy and the parent interaction routes the answer. See
+[Discord approval controls](eve-policy-and-integrations.md#discord-approval-controls).
 
 ## 6. Private provider authorization
 
@@ -200,9 +196,6 @@ request is not session-ID-fenced; this is current behavior.
 
 ### Creation
 
-The following is the intended post-approval stack. Normal Discord use currently
-cannot project the self-approval control, as described in trace 5.
-
 ```text
 model -> schedule_task
 └─ approveScheduleMutation()                         packages/agents/agent/lib/schedule/owner.ts
@@ -245,8 +238,7 @@ model selects tool
 └─ inline Eve defineTool executor                    packages/agents/agent/subagents/<domain>/tools/catalog.ts
    └─ guardToolExecution()
       └─ DOMAIN_RUNTIME.executeTool(name,input,ctx)   packages/agents/agent/lib/policy/domain-runtime.ts
-         ├─ requirePrincipal(current auth)
-         ├─ resolveExecutionAuthority()
+         ├─ executionAuthorityOf() -> requirePrincipal(current auth)
          ├─ decideCapability(role/risk/budget/source)
          ├─ provider configuration check
          ├─ DomainToolSpec.input.safeParse()
@@ -261,9 +253,6 @@ configuration is checked here rather than hiding the catalog.
 
 ## 10. Second-party destructive provider tool
 
-This is the intended authority/execution stack after approval. Current proxied
-Discord child approvals fail at policy-record lookup before the UI stage.
-
 ```text
 Eve tool approval callback
 └─ DOMAIN_RUNTIME.approvalForTool()
@@ -272,9 +261,11 @@ Eve tool approval callback
    ├─ audit requested
    └─ return user-approval
 ⇢ render/input request + separate approver click (trace 5)
+⇢ DOMAIN_RUNTIME.approvalResponseForTool()
+   └─ authorizeApproval()                            verify both users and the binding
 ⇢ Eve tool executor replay
 └─ DOMAIN_RUNTIME.executeTool()
-   └─ resolveExecutionAuthority()
+   └─ executionAuthorityOf()
       ├─ current approver is distinct and sufficiently privileged
       ├─ read durable session/call/tool/risk/requester binding
       ├─ current requester role from forwarded fresh raw roles
@@ -285,7 +276,7 @@ Eve tool approval callback
    └─ audit executed/failed as requester, decidedBy approver
 ```
 
-The approval path and domain `actions.requested` hook are separate audit
+The approval path and domain `call.requested` hook are separate audit
 producers; confirmation-gated calls can currently produce two Requested rows
 with different IDs before later lifecycle states.
 

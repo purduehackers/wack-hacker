@@ -1,10 +1,11 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIAutoModerationRuleResult } from "discord-api-types/v10";
+import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordObject, discordRest } from "../../client.ts";
-import { discordSnowflakeSchema, summarizeAutoModRule } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { discordSnowflakeSchema } from "../../constants.ts";
+import { autoModRule, summarizeAutoModRule } from "../../moderation.ts";
 
 export const get_auto_mod_rule = defineTool({
   access: { risk: "read" },
@@ -12,11 +13,10 @@ export const get_auto_mod_rule = defineTool({
   input: z.strictObject({ rule_id: discordSnowflakeSchema }),
   execute: async (input) => {
     const rest = discordRest();
-    return summarizeAutoModRule(
-      discordObject<RESTGetAPIAutoModerationRuleResult>(
-        await rest.get(Routes.guildAutoModerationRule(DISCORD_GUILD_ID, input.rule_id)),
-        "get auto moderation rule",
-      ),
-    );
+    return discordResponse(
+      autoModRule,
+      await rest.get(Routes.guildAutoModerationRule(DISCORD_GUILD_ID, input.rule_id)),
+      "get auto moderation rule",
+    ).map(summarizeAutoModRule);
   },
 });

@@ -1,8 +1,8 @@
-import { listAnOrganization_sTeams, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const list_teams = defineTool({
   description:
@@ -12,12 +12,15 @@ export const list_teams = defineTool({
     cursor: z.string().optional().describe("Pagination cursor"),
   }),
   execute: async ({ cursor }) => {
-    const result = await listAnOrganization_sTeams({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      query: cursor === undefined ? {} : { cursor },
-    });
-    const { data } = unwrapResult(result, "listTeams");
+    const result = await sentryCall(
+      "listTeams",
+      sentry.listOrganizationTeams({
+        path: { organization_id_or_slug: sentryOrg() },
+        query: cursor === undefined ? {} : { cursor },
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const data = result.value;
     return JSON.stringify(
       data.map((t) => ({
         id: t.id,

@@ -9,9 +9,9 @@
 import { messageOf, Transient } from "@repo/shared/errors";
 import type { KnownError } from "@repo/shared/errors";
 import type { RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
 import { instrument } from "@repo/shared/result/observe";
 import type { Reporter } from "@repo/shared/result/observe";
+import { Result } from "better-result";
 import { Cron } from "croner";
 import type { Client } from "discord.js";
 
@@ -64,6 +64,7 @@ async function claimScheduleFire(
   });
 }
 
+/** Start the jobs in Indiana time and return their next runs and a shared stop handle. */
 export function startScheduler(deps: SchedulerDeps): RunningScheduler {
   const jobs = deps.schedules.map((schedule) => {
     const job = new Cron(
@@ -73,7 +74,7 @@ export function startScheduler(deps: SchedulerDeps): RunningScheduler {
         timezone: TIME_ZONE,
         // A job that overruns its interval must not stack up a second copy.
         protect: true,
-        // croner would otherwise swallow a throw; everything is reported.
+        /** Croner consumes callback failures unless we forward them to the reporter. */
         catch: (cause: unknown) => {
           deps.reporter.captureDefect(cause, { op: `schedule.${schedule.name}` });
         },
@@ -91,7 +92,7 @@ export function startScheduler(deps: SchedulerDeps): RunningScheduler {
                 try: () => schedule.run({ client: deps.client }),
                 catch: (cause) => cause,
               });
-              return Result.isError(ran) ? Result.err(ran.error) : ran.value;
+              return Result.flatten(ran);
             }),
           { "schedule.name": schedule.name },
         );

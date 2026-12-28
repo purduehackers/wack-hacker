@@ -1,10 +1,6 @@
+/** @fileoverview Enforce the domain and tool permissions at discovery, approval and invocation. */
 import { AuditDecision } from "@repo/shared/db/enums";
-import {
-  UserRole,
-  roleAtLeast,
-  roleFromMemberRoles,
-  type UserRole as UserRoleValue,
-} from "@repo/shared/discord";
+import { UserRole, roleAtLeast, type UserRole as UserRoleValue } from "@repo/shared/discord";
 import {
   Forbidden,
   httpStatusOf,
@@ -13,12 +9,21 @@ import {
   serializeError,
   Transient,
   UpstreamError,
+  type Unauthenticated,
 } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
-import type { ApprovalContext, ApprovalStatus, ToolContext } from "eve/tools";
+import { Err, isTaggedError, Ok, panic, Result } from "better-result";
+import type { ToolContext } from "eve/tools";
+import type {
+  ApprovalContext,
+  ApprovalResponseContext,
+  ApprovalResponseDecision,
+  ApprovalStatus,
+} from "eve/tools/approval";
 import { z } from "zod";
 
+import { qualifiedName } from "../catalog/names.ts";
 import { assertToolOutput, type JsonValue } from "../serialization.ts";
+import { authorizeApproval, expectedApproverRole, type ExecutionAuthority } from "./approval.ts";
 import type { DomainToolName, DomainToolRegistry, DomainToolSpec } from "./domain-tools.ts";
 import { decideCapability } from "./engine.ts";
 import { requirePrincipal } from "./principal.ts";
@@ -26,14 +31,12 @@ import { getApprovalPolicyStore, getAuditStore, readBudgetContext } from "./stor
 import {
   CapabilityKind,
   Confirmation,
-  PolicySource,
   RiskLevel,
   type CapabilityDecision,
   type CapabilityDescriptor,
   type PolicyPrincipal,
 } from "./types.ts";
 
-type AuditStore = import("./audit.ts").AuditStore;
 type ProviderFailure = RateLimited | Transient | UpstreamError;
 
 export interface DomainRuntimeAdapter<R extends DomainToolRegistry> {
@@ -41,35 +44,26 @@ export interface DomainRuntimeAdapter<R extends DomainToolRegistry> {
   readonly label: string;
   readonly service: string;
   readonly tools: R;
-  /**
-   * Lowest role that may discover this specialist. Organizer unless a domain
-   * is built for every member, like Commit Overflow; each tool still carries
-   * its own `minRole`.
-   */
+  /** Default to organizer access. Commit Overflow explicitly admits public members. */
   readonly subagentMinRole?: UserRoleValue;
-  /**
-   * Values for the env keys this domain's tools declare in `requires`.
-   *
-   * Passed explicitly rather than read from `env` by key, so the lookup stays
-   * a concrete object the type checker can see rather than an index into the
-   * whole environment.
-   */
+  /** Supply only the credentials that this domain's tools declare in `requires`. */
   readonly credentials?: Readonly<Record<string, string | undefined>>;
   readonly configurationError?: (
     name: DomainToolName<R>,
     input: unknown,
-  ) => UpstreamError | undefined;
+  ) => Result<void, UpstreamError>;
   readonly mapFailure?: (cause: unknown, operation: string) => ProviderFailure;
   readonly projectAuditInput?: (input: unknown, name: DomainToolName<R>) => unknown;
   readonly projectOutput?: (output: unknown, name: DomainToolName<R>) => JsonValue;
   readonly sanitizeErrorText?: (text: string) => string;
 }
 
-function standardFailure(
+/** Convert provider transport errors into the same failure types as explicit tool errors. */
+export function standardFailure(
   service: string,
   cause: unknown,
   operation: string,
-  sanitize: (text: string) => string,
+  sanitize: (text: string) => string = String,
 ): ProviderFailure {
   const status = httpStatusOf(cause);
   if (status === 429) return new RateLimited({ service, retryAfterMs: 1_000 });
@@ -99,7 +93,7 @@ function toolSpecOf<R extends DomainToolRegistry>(
   name: DomainToolName<R>,
 ): DomainToolSpec {
   const spec: DomainToolSpec | undefined = adapter.tools[name];
-  if (spec === undefined) throw new Error(`Unknown ${adapter.domain} tool: ${name}`);
+  if (spec === undefined) panic(`Unknown ${adapter.domain} tool: ${name}`);
   return spec;
 }
 
@@ -108,14 +102,27 @@ function descriptorOf<R extends DomainToolRegistry>(
   name: DomainToolName<R>,
 ): CapabilityDescriptor {
   const access = toolSpecOf(adapter, name).access;
-  return {
+  const descriptor = {
     kind: CapabilityKind.Tool,
     name,
     minRole:
       access.minRole ?? (access.risk === RiskLevel.Read ? UserRole.Public : UserRole.Organizer),
     risk: access.risk,
-    ...(access.confirm === undefined ? {} : { confirmation: access.confirm }),
-  };
+  } satisfies CapabilityDescriptor;
+  return access.confirm === undefined
+    ? descriptor
+    : { ...descriptor, confirmation: access.confirm };
+}
+
+function effectiveDescriptor<R extends DomainToolRegistry>(
+  adapter: DomainRuntimeAdapter<R>,
+  name: DomainToolName<R>,
+): CapabilityDescriptor {
+  const descriptor = descriptorOf(adapter, name);
+  const entryRole = adapter.subagentMinRole ?? UserRole.Organizer;
+  return roleAtLeast(descriptor.minRole, entryRole)
+    ? descriptor
+    : { ...descriptor, minRole: entryRole };
 }
 
 interface AuditEntry<R extends DomainToolRegistry> {
@@ -130,22 +137,15 @@ interface AuditEntry<R extends DomainToolRegistry> {
 async function recordAudit<R extends DomainToolRegistry>(entry: AuditEntry<R>): Promise<void> {
   const { adapter, principal, name, input, decision, decidedBy } = entry;
   const spec = toolSpecOf(adapter, name);
-  let store: Pick<AuditStore, "record">;
-  try {
-    store = await getAuditStore();
-  } catch (cause) {
-    console.warn(`${adapter.domain} audit store unavailable`, cause);
-    return;
-  }
-  const recorded = await store.record({
+  const recorded = await getAuditStore().record({
     principal,
     delegate: adapter.domain,
     tool: name,
     risk: spec.access.risk,
     input: adapter.projectAuditInput?.(input, name) ?? input,
     decision,
-    ...(spec.access.reason === undefined ? {} : { reason: spec.access.reason }),
-    ...(decidedBy === undefined ? {} : { decidedBy }),
+    reason: spec.access.reason,
+    decidedBy,
   });
   if (Result.isError(recorded)) {
     // Audit availability must not turn a completed upstream action into a replay.
@@ -153,17 +153,17 @@ async function recordAudit<R extends DomainToolRegistry>(entry: AuditEntry<R>): 
   }
 }
 
-async function visibleToolNamesOf<R extends DomainToolRegistry>(
+function visibleToolNamesOf<R extends DomainToolRegistry>(
   adapter: DomainRuntimeAdapter<R>,
   current: ApprovalContext["session"]["auth"]["current"],
   candidates: readonly string[],
-): Promise<DomainToolName<R>[]> {
+): DomainToolName<R>[] {
   const principal = requirePrincipal(current);
   if (Result.isError(principal)) return [];
-  const context = await readBudgetContext(principal.value, adapter.domain);
+  // The budget controls execution alone. Skip a Redis request for each catalog lookup.
   return candidates.filter((toolName): toolName is DomainToolName<R> => {
     if (!hasToolName(adapter, toolName)) return false;
-    const decision = decideCapability(principal.value, descriptorOf(adapter, toolName), context);
+    const decision = decideCapability(principal.value, effectiveDescriptor(adapter, toolName));
     return !Result.isError(decision) && decision.value.discover;
   });
 }
@@ -185,15 +185,16 @@ function approvalDenialReason<R extends DomainToolRegistry>(
 async function requestSecondPartyApproval<R extends DomainToolRegistry>(
   adapter: DomainRuntimeAdapter<R>,
   name: DomainToolName<R>,
+  descriptor: CapabilityDescriptor,
   ctx: ApprovalContext,
   principal: PolicyPrincipal,
 ): Promise<ApprovalStatus> {
-  const descriptor = descriptorOf(adapter, name);
   const stored = await getApprovalPolicyStore().putSecondParty(ctx.session.id, ctx.callId, {
+    domain: adapter.domain,
     requesterUserId: principal.userId,
     mode: "second-party",
     minApproverRole: expectedApproverRole(descriptor.minRole),
-    tool: name,
+    tool: descriptor.name,
     risk: descriptor.risk,
   });
   const entry = { adapter, principal, name, input: ctx.toolInput, decidedBy: undefined };
@@ -208,14 +209,16 @@ async function requestSecondPartyApproval<R extends DomainToolRegistry>(
 async function approvalFor<R extends DomainToolRegistry>(
   adapter: DomainRuntimeAdapter<R>,
   name: DomainToolName<R>,
+  descriptor: CapabilityDescriptor,
   ctx: ApprovalContext,
 ): Promise<ApprovalStatus> {
+  if (ctx.toolName !== descriptor.name) return { type: "denied", reason: "Tool name mismatch." };
   const principal = requirePrincipal(ctx.session.auth.current);
   if (Result.isError(principal)) {
     return { type: "denied", reason: principal.error.message };
   }
   const context = await readBudgetContext(principal.value, adapter.domain);
-  const decision = decideCapability(principal.value, descriptorOf(adapter, name), context);
+  const decision = decideCapability(principal.value, descriptor, context);
   const entry = {
     adapter,
     principal: principal.value,
@@ -229,78 +232,73 @@ async function approvalFor<R extends DomainToolRegistry>(
   }
   if (decision.value.approve === Confirmation.None) return "not-applicable";
   if (decision.value.approve === Confirmation.SecondParty) {
-    return await requestSecondPartyApproval(adapter, name, ctx, principal.value);
+    return await requestSecondPartyApproval(adapter, name, descriptor, ctx, principal.value);
   }
   await recordAudit({ ...entry, decision: AuditDecision.Requested });
   return "user-approval";
 }
 
-interface ExecutionAuthority {
-  readonly principal: PolicyPrincipal;
-  readonly decidedBy?: string;
+function readApproval(sessionId: string, callId: string) {
+  return getApprovalPolicyStore().read(sessionId, callId);
 }
 
-/** The role that may approve for a requester, since nobody self-approves as public. */
-function expectedApproverRole(requesterMinRole: UserRoleValue): Exclude<UserRoleValue, "public"> {
-  return requesterMinRole === UserRole.Public ? UserRole.Organizer : requesterMinRole;
+async function approvalResponseFor<R extends DomainToolRegistry>(
+  adapter: DomainRuntimeAdapter<R>,
+  capability: CapabilityDescriptor,
+  ctx: ApprovalResponseContext,
+): Promise<ApprovalResponseDecision> {
+  const authorized = await authorizeApproval(
+    {
+      capability,
+      domain: adapter.domain,
+      sessionId: ctx.session.id,
+      callId: ctx.request.callId,
+      toolName: ctx.request.toolName,
+      requester: ctx.request.principal,
+      responder: ctx.response.principal,
+    },
+    readApproval,
+  );
+  return Result.isError(authorized)
+    ? { status: "rejected", reason: authorized.error.message }
+    : { status: "allowed" };
 }
 
-/**
- * Who this call executes as.
- *
- * Without an approval in flight that is simply the caller. With one, the
- * approval is rebound to the requester who owns execution, and every
- * authority-bearing field is re-checked against the durable policy record and
- * the bot's freshly fetched Discord roles before the approver can resume it.
- */
 async function executionAuthorityOf<R extends DomainToolRegistry>(
   adapter: DomainRuntimeAdapter<R>,
-  name: DomainToolName<R>,
+  capability: CapabilityDescriptor,
   ctx: ToolContext,
-): Promise<ExecutionAuthority | undefined> {
-  const current = requirePrincipal(ctx.session.auth.current);
-  if (Result.isError(current)) return undefined;
-  const attributes = ctx.session.auth.current?.attributes;
-
-  const requesterId = z.string().safeParse(attributes?.approvalRequesterId).data;
-  if (requesterId === undefined) return { principal: current.value };
-  const freshMemberRoles = z
-    .array(z.string())
-    .safeParse(attributes?.approvalRequesterMemberRoles).data;
-  if (freshMemberRoles === undefined) return undefined;
-
-  const descriptor = descriptorOf(adapter, name);
-  const policy = await getApprovalPolicyStore().read(ctx.session.id, ctx.callId);
-  if (
-    Result.isError(policy) ||
-    policy.value === undefined ||
-    policy.value.requesterUserId !== requesterId ||
-    policy.value.tool !== name ||
-    policy.value.risk !== descriptor.risk ||
-    policy.value.minApproverRole !== expectedApproverRole(descriptor.minRole) ||
-    current.value.userId === requesterId ||
-    !roleAtLeast(current.value.role, policy.value.minApproverRole)
-  ) {
-    return undefined;
+): Promise<Result<ExecutionAuthority, Forbidden | Unauthenticated>> {
+  const requester = ctx.session.auth.current;
+  if (ctx.toolName !== capability.name) {
+    return Result.err(
+      new Forbidden({ required: capability.name, actual: ctx.toolName, subject: "tool identity" }),
+    );
   }
-
-  const requesterAccess = roleFromMemberRoles(freshMemberRoles);
-  if (!roleAtLeast(requesterAccess, descriptor.minRole)) return undefined;
-  return {
-    principal: { userId: requesterId, role: requesterAccess, source: PolicySource.Chat },
-    decidedBy: current.value.userId,
-  };
+  if (ctx.approval === undefined)
+    return requirePrincipal(requester).map((principal) => ({ principal }));
+  return authorizeApproval(
+    {
+      capability,
+      domain: adapter.domain,
+      sessionId: ctx.session.id,
+      callId: ctx.callId,
+      toolName: ctx.toolName,
+      requester,
+      responder: ctx.approval.responder,
+    },
+    readApproval,
+  );
 }
 
 /** The denial subject reported to the model when policy refuses execution. */
-function executionDenialSubject<R extends DomainToolRegistry>(
-  adapter: DomainRuntimeAdapter<R>,
-  name: DomainToolName<R>,
+function executionDenialSubject(
+  capability: CapabilityDescriptor,
   denial: CapabilityDecision["denial"],
 ): string {
   if (denial === "confirmation") return "a confirmation-free scheduled action";
   if (denial === "budget") return "available daily token budget";
-  return descriptorOf(adapter, name).minRole;
+  return capability.minRole;
 }
 
 /** Runs the provider call itself, mapping any thrown cause onto a provider failure. */
@@ -312,54 +310,60 @@ async function runToolExecution<R extends DomainToolRegistry>(
   ctx: ToolContext,
 ) {
   const operation = `execute ${adapter.label} tool ${name}`;
-  return await Result.tryPromise({
+  const failure = (cause: unknown) =>
+    adapter.mapFailure?.(cause, operation) ??
+    standardFailure(adapter.service, cause, operation, adapter.sanitizeErrorText);
+  const executed = await Result.tryPromise({
     try: async () => {
       const output = await spec.execute(parsedInput, ctx);
-      return adapter.projectOutput === undefined
-        ? assertToolOutput(output)
-        : adapter.projectOutput(output, name);
+      if (output instanceof Err) {
+        return Result.err(isTaggedError(output.error) ? output.error : failure(output.error));
+      }
+      const value = output instanceof Ok ? output.value : output;
+      return Result.ok(
+        adapter.projectOutput === undefined
+          ? assertToolOutput(value)
+          : adapter.projectOutput(value, name),
+      );
     },
-    catch: (cause) =>
-      adapter.mapFailure?.(cause, operation) ??
-      standardFailure(adapter.service, cause, operation, adapter.sanitizeErrorText ?? String),
+    catch: failure,
   });
+  return Result.flatten(executed);
 }
 
-/** Result stays internal; this is the plain JSON Eve boundary. */
+/** Only plain JSON crosses the Eve boundary. */
 async function executeToolFor<R extends DomainToolRegistry>(
   adapter: DomainRuntimeAdapter<R>,
   name: DomainToolName<R>,
+  capability: CapabilityDescriptor,
   input: unknown,
   ctx: ToolContext,
 ): Promise<unknown> {
-  const authority = await executionAuthorityOf(adapter, name, ctx);
-  if (authority === undefined) {
-    return denied(descriptorOf(adapter, name).minRole, "unauthorized", name);
-  }
-  const principal = authority.principal;
-  const entry = { adapter, principal, name, input, decidedBy: authority.decidedBy };
+  const authority = await executionAuthorityOf(adapter, capability, ctx);
+  if (Result.isError(authority)) return { ok: false, error: serializeError(authority.error) };
+  const { principal, decidedBy } = authority.value;
+  const entry = { adapter, principal, name, input, decidedBy };
   const policyContext = await readBudgetContext(principal, adapter.domain);
-  const decision = decideCapability(principal, descriptorOf(adapter, name), policyContext);
+  const decision = decideCapability(principal, capability, policyContext);
   if (Result.isError(decision)) {
     return { ok: false, error: serializeError(decision.error) };
   }
   if (!decision.value.execute || decision.value.approve === "deny") {
     await recordAudit({ ...entry, decision: AuditDecision.Denied });
-    return denied(
-      executionDenialSubject(adapter, name, decision.value.denial),
-      principal.role,
-      name,
-    );
+    return denied(executionDenialSubject(capability, decision.value.denial), principal.role, name);
   }
-  if (authority.decidedBy !== undefined) {
+  if (decision.value.approve !== Confirmation.None && decidedBy === undefined) {
+    await recordAudit({ ...entry, decision: AuditDecision.Denied });
+    return denied("confirmation", "missing", name);
+  }
+  if (decidedBy !== undefined) {
     await recordAudit({ ...entry, decision: AuditDecision.Approved });
   }
 
-  const configurationError =
-    missingCredential(adapter, name) ?? adapter.configurationError?.(name, input);
-  if (configurationError !== undefined) {
+  const configuration = checkConfiguration(adapter, name, input);
+  if (Result.isError(configuration)) {
     await recordAudit({ ...entry, decision: AuditDecision.Failed });
-    return { ok: false, error: serializeError(configurationError) };
+    return { ok: false, error: serializeError(configuration.error) };
   }
 
   const spec = toolSpecOf(adapter, name);
@@ -373,38 +377,65 @@ async function executeToolFor<R extends DomainToolRegistry>(
   const result = await runToolExecution(adapter, spec, name, parsed.data, ctx);
   if (Result.isError(result)) {
     await recordAudit({ ...entry, decision: AuditDecision.Failed });
-    return { ok: false, error: serializeError(result.error) };
+    const error = serializeError(result.error);
+    return {
+      ok: false,
+      error: {
+        tag: error.tag,
+        message: adapter.sanitizeErrorText?.(error.message) ?? error.message,
+      },
+    };
   }
   await recordAudit({ ...entry, decision: AuditDecision.Executed });
   return result.value;
 }
 
-/**
- * The error for a tool whose declared `requires` key is absent from the
- * environment the domain supplied.
- *
- * Checked before the domain's own `configurationError`, so a domain keeps the
- * hook only for conditions a single env key cannot express.
- */
-function missingCredential<R extends DomainToolRegistry>(
+function checkConfiguration<R extends DomainToolRegistry>(
   adapter: DomainRuntimeAdapter<R>,
   name: DomainToolName<R>,
-): UpstreamError | undefined {
-  const declared = toolSpecOf(adapter, name).requires;
-  if (declared === undefined) return undefined;
+  input: unknown,
+): Result<void, UpstreamError> {
+  const declared = toolSpecOf(adapter, name).requires ?? [];
   const required = Array.isArray(declared) ? declared : [declared];
   const missing = required.filter((key) => {
     const value = adapter.credentials?.[key];
     return value === undefined || value === "";
   });
-  if (missing.length === 0) return undefined;
-  return new UpstreamError({
-    service: adapter.service,
-    status: 401,
-    detail: `${missing.join(" and ")} is not configured`,
-  });
+  if (missing.length === 0)
+    return adapter.configurationError?.(name, input) ?? Result.ok(undefined);
+  return Result.err(
+    new UpstreamError({
+      service: adapter.service,
+      status: 401,
+      detail: `${missing.join(" and ")} is not configured`,
+    }),
+  );
 }
 
+/** Eve exposes local names in a specialist and qualified names at the root. Bind the name before reading any call. */
+function bindTools<R extends DomainToolRegistry>(
+  adapter: DomainRuntimeAdapter<R>,
+  surface: "root" | "specialist",
+) {
+  type Name = DomainToolName<R>;
+  function capability(name: Name) {
+    const descriptor = effectiveDescriptor(adapter, name);
+    return surface === "root"
+      ? { ...descriptor, name: qualifiedName(adapter.domain, name) }
+      : descriptor;
+  }
+
+  return {
+    approvalForTool: (name: Name, ctx: ApprovalContext) =>
+      approvalFor(adapter, name, capability(name), ctx),
+    approvalResponseForTool: (name: Name, ctx: ApprovalResponseContext) =>
+      approvalResponseFor(adapter, capability(name), ctx),
+    executeTool: (name: Name, input: unknown, ctx: ToolContext) =>
+      executeToolFor(adapter, name, capability(name), input, ctx),
+  };
+}
+
+/** Give each domain one policy for dynamic discovery, approvals, provider calls and auditing. */
 export function createDomainRuntime<const R extends DomainToolRegistry>(
   adapter: DomainRuntimeAdapter<R>,
 ) {
@@ -419,14 +450,13 @@ export function createDomainRuntime<const R extends DomainToolRegistry>(
   } as const satisfies CapabilityDescriptor;
 
   return {
-    approvalForTool: (name: Name, ctx: ApprovalContext): Promise<ApprovalStatus> =>
-      approvalFor(adapter, name, ctx),
+    ...bindTools(adapter, "specialist"),
+    root: bindTools(adapter, "root"),
+    tools: adapter.tools,
     descriptorForTool: (name: Name): CapabilityDescriptor => descriptorOf(adapter, name),
-    executeTool: (name: Name, input: unknown, ctx: ToolContext): Promise<unknown> =>
-      executeToolFor(adapter, name, input, ctx),
     isToolName: (value: string): value is Name => hasToolName(adapter, value),
     subagentDescriptor,
-    visibleToolNames: (
+    visibleToolNames: async (
       current: ApprovalContext["session"]["auth"]["current"],
       candidates: readonly string[],
     ): Promise<Name[]> => visibleToolNamesOf(adapter, current, candidates),

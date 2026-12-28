@@ -1,23 +1,14 @@
+import { RecoveryRequired } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { accountId, cloudflare } from "../../../../cloudflare/lib/client.ts";
 import { notion } from "../../client.ts";
-import {
-  COMPANIES_DATA_SOURCE_ID,
-  CONTACTS_DATA_SOURCE_ID,
-  OUTREACH_FROM_EMAIL,
-  OUTREACH_REPLY_TO_EMAIL,
-} from "../../constants.ts";
+import { OUTREACH_FROM_EMAIL, OUTREACH_REPLY_TO_EMAIL } from "../../constants.ts";
+import { checkRecipient } from "../../recipient.ts";
 
-/**
- * Records a completed send on the CRM row.
- *
- * Kept private rather than exposed as its own tool: the only correct time to
- * write these three properties is immediately after a send, and the previous
- * implementation's separate `set_company_last_outreach` / `set_contact_last_outreach`
- * tools let the model claim an email had been sent without one leaving the building.
- */
+/** Only a successful Cloudflare send can update these tracking fields. */
 async function recordSend(pageId: string, messageId: string, sentAt: string): Promise<void> {
   await notion.pages.update({
     page_id: pageId,
@@ -29,79 +20,49 @@ async function recordSend(pageId: string, messageId: string, sentAt: string): Pr
   });
 }
 
-/**
- * Refuses a send that must not happen.
- *
- * Two independent checks, both fail-closed. The page must belong to the CRM data
- * source the caller named, so a mistyped `target` cannot email a row from an
- * unrelated database; and `Do Not Contact` is honored, which is the only thing
- * standing between this tool and mailing someone who asked not to be contacted.
- *
- * Returns the reason a send was refused, or undefined when it may proceed.
- */
-async function refusalReason(
-  pageId: string,
-  target: "company" | "contact",
-): Promise<string | undefined> {
-  const page = await notion.pages.retrieve({ page_id: pageId });
-  if (!("properties" in page)) return "could not read the target page's properties";
-
-  const expected = target === "company" ? COMPANIES_DATA_SOURCE_ID : CONTACTS_DATA_SOURCE_ID;
-  const parent = page.parent;
-  const actual =
-    parent.type === "data_source_id"
-      ? parent.data_source_id
-      : parent.type === "database_id"
-        ? parent.database_id
-        : undefined;
-  if (actual !== undefined && actual !== expected) {
-    return `page ${pageId} does not belong to the ${target} data source`;
-  }
-
-  const doNotContact = page.properties["Do Not Contact"];
-  if (doNotContact?.type === "checkbox" && doNotContact.checkbox) {
-    return "Do Not Contact is set on this page";
-  }
-  return undefined;
-}
-
 export const send_outreach_email = defineTool({
   description: `Send one outreach email to one recipient and record the message id on the target Notion row ("Last Outreach ID", "Outreach Status" = Sent, "Outreach Last Event At"). Refuses to send when the row has "Do Not Contact" checked or does not belong to the named CRM data source. Sends from ${OUTREACH_FROM_EMAIL} with ${OUTREACH_REPLY_TO_EMAIL} as Reply-To. For mass campaigns use the broadcasts skill instead.`,
   access: { risk: "destructive", confirm: "second-party" },
-  // Cloudflare sends the mail; Notion holds the Do Not Contact flag this
-  // refuses on, and the row the message id is written back to.
-  requires: ["CLOUDFLARE_API_TOKEN", "NOTION_TOKEN"],
+  requires: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "NOTION_TOKEN"],
   input: z.strictObject({
     target: z.literal(["company", "contact"]).describe("Which CRM data source owns the page"),
     page_id: z.string().describe("Notion page id of the Company or Contact row"),
     to: z.email().describe("Recipient address — verify it with verify_email first"),
     subject: z.string().min(1),
     text: z.string().min(1).describe("Plain-text body"),
-    html: z.string().min(1).optional().describe("Optional HTML body"),
+    html: z.string().min(1).exactOptional().describe("Optional HTML body"),
   }),
-  execute: async ({ target, page_id, to, subject, text, html }) => {
-    const refusal = await refusalReason(page_id, target);
-    if (refusal !== undefined) return { sent: false, refused: refusal };
+  execute: async ({ target, page_id, ...message }) => {
+    const page = await notion.pages.retrieve({ page_id });
+    const allowed = checkRecipient(page, target, page_id);
+    if (Result.isError(allowed)) {
+      return { sent: false, refused: allowed.error.issues[0] ?? allowed.error.message };
+    }
 
+    const { to } = message;
     const result = await cloudflare().emailSending.send({
       account_id: accountId(),
       from: OUTREACH_FROM_EMAIL,
       reply_to: OUTREACH_REPLY_TO_EMAIL,
-      to,
-      subject,
-      text,
-      ...(html === undefined ? {} : { html }),
+      ...message,
     });
 
-    // A permanent bounce is reported in the success body rather than as an
-    // error, so an address Cloudflare already knows is dead would otherwise be
-    // recorded as a successful send.
+    // Cloudflare can report a permanent bounce in a successful response.
     if (result.permanent_bounces.includes(to)) {
       return { sent: false, refused: `${to} permanently bounced`, message_id: result.message_id };
     }
 
     const sentAt = new Date().toISOString();
-    await recordSend(page_id, result.message_id, sentAt);
+    const recorded = await Result.tryPromise({
+      try: () => recordSend(page_id, result.message_id, sentAt),
+      catch: () =>
+        new RecoveryRequired({
+          operation: "Record outreach email",
+          detail: `Cloudflare accepted message ${result.message_id} at ${sentAt} but Notion did not confirm the update`,
+          remediation: `Check the outreach fields on page ${page_id} and repair them without resending the email`,
+        }),
+    });
+    if (Result.isError(recorded)) return recorded;
     return {
       sent: true,
       message_id: result.message_id,

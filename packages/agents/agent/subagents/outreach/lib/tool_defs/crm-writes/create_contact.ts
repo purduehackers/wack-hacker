@@ -4,7 +4,7 @@ import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain
 import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion } from "../../client.ts";
 import { CONTACTS_DATA_SOURCE_ID } from "../../constants.ts";
-import { isCreateProperties } from "../../notion-input.ts";
+import { invalidNotionInput, isCreateProperties } from "../../notion-input.ts";
 
 export const create_contact = defineTool({
   description: `Create a new Contact row in the CRM. Provide at least a name; optionally link to a Company via the Company relation property and set any other schema properties.`,
@@ -19,7 +19,7 @@ export const create_contact = defineTool({
   execute: async ({ name, properties }) => {
     const additionalProperties = properties ?? {};
     if (!isCreateProperties(additionalProperties)) {
-      return { error: "Invalid Notion CRM properties" };
+      return invalidNotionInput("Supply a supported Notion property type for each contact field");
     }
     const page = await notion.pages.create({
       parent: { data_source_id: CONTACTS_DATA_SOURCE_ID },

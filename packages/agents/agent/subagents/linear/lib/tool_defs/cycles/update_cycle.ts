@@ -14,11 +14,10 @@ export const update_cycle = defineTool({
     ends_at: z.iso.datetime({ offset: true }).exactOptional().describe("ISO 8601 end"),
   }),
   execute: async ({ id, starts_at, ends_at, ...rest }) => {
-    const payload = await linear.updateCycle(id, {
-      ...rest,
-      ...(starts_at === undefined ? {} : { startsAt: new Date(starts_at) }),
-      ...(ends_at === undefined ? {} : { endsAt: new Date(ends_at) }),
-    });
+    const patch: Parameters<typeof linear.updateCycle>[1] = rest;
+    if (starts_at !== undefined) patch.startsAt = new Date(starts_at);
+    if (ends_at !== undefined) patch.endsAt = new Date(ends_at);
+    const payload = await linear.updateCycle(id, patch);
     const cycle = await payload.cycle;
     if (!cycle) return JSON.stringify({ error: "Failed to update cycle" });
     return JSON.stringify({ id: cycle.id, number: cycle.number, name: cycle.name });

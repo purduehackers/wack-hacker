@@ -1,65 +1,88 @@
-import { UpstreamError } from "@repo/shared/errors";
+import { RateLimited, Transient, UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
+import { z } from "zod";
 
 import { env } from "../../../env.ts";
 
+type FigmaError = RateLimited | Transient | UpstreamError;
 const BASE_URL = "https://api.figma.com";
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+
+/** Keep the original HTTP status if stream cleanup fails. Retrying a write could duplicate it. */
+async function discardBody(response: Response) {
+  const { body } = response;
+  if (body) await Result.tryPromise(() => body.cancel());
+}
+
+async function send(
+  method: Method,
+  path: string,
+  body?: unknown,
+): Promise<Result<Response, FigmaError>> {
+  const result = await Result.tryPromise({
+    try: () => {
+      const headers = new Headers({ "X-Figma-Token": env.FIGMA_ACCESS_TOKEN ?? "" });
+      const init: RequestInit = { method, headers };
+      if (body !== undefined) {
+        headers.set("Content-Type", "application/json");
+        init.body = JSON.stringify(body);
+      }
+      return fetch(BASE_URL + path, init);
+    },
+    catch: () => new Transient({ operation: `Figma ${method}`, detail: "Network request failed" }),
+  });
+  if (Result.isError(result)) return result;
+  const response = result.value;
+  if (response.ok) return result;
+  await discardBody(response);
+  const { status } = response;
+  if (status === 429) return Result.err(new RateLimited({ service: "Figma", retryAfterMs: 1_000 }));
+  if (status >= 500)
+    return Result.err(new Transient({ operation: `Figma ${method}`, detail: `HTTP ${status}` }));
+  return Result.err(
+    new UpstreamError({ service: "Figma", status, detail: `${method} request failed` }),
+  );
+}
 
 class FigmaClient {
   get teamId(): string {
     return env.FIGMA_TEAM_ID ?? "";
   }
 
-  async get<T = unknown>(path: string): Promise<T> {
-    return this.request<T>("GET", path);
-  }
-
-  async post<T = unknown>(path: string, body?: unknown): Promise<T> {
-    return this.request<T>("POST", path, body);
-  }
-
-  async put<T = unknown>(path: string, body?: unknown): Promise<T> {
-    return this.request<T>("PUT", path, body);
-  }
-
-  async delete<T = unknown>(path: string): Promise<T> {
-    return this.request<T>("DELETE", path);
-  }
-
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = {
-      "X-Figma-Token": env.FIGMA_ACCESS_TOKEN ?? "",
-    };
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-    }
-
-    const res = await fetch(`${BASE_URL}${path}`, {
-      method,
-      headers,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-
-    if (!res.ok) {
-      await res.body?.cancel();
-      throw new UpstreamError({
+  async request<S extends z.ZodType>(
+    method: Method,
+    path: string,
+    schema: S,
+    body?: unknown,
+  ): Promise<Result<z.output<S>, FigmaError>> {
+    const response = await send(method, path, body);
+    if (Result.isError(response)) return Result.err(response.error);
+    const invalidResponse = () =>
+      new UpstreamError({
         service: "Figma",
-        status: res.status,
-        detail: `${method} request failed`,
+        status: 502,
+        detail: `Invalid ${method} response`,
       });
-    }
+    const payload = await Result.tryPromise({
+      try: () => response.value.json(),
+      catch: invalidResponse,
+    });
+    if (Result.isError(payload)) return Result.err(payload.error);
+    const parsed = z.safeParse(schema, payload.value);
+    return parsed.success ? Result.ok(parsed.data) : Result.err(invalidResponse());
+  }
 
-    // The Figma package publishes generated response types but no runtime client or schemas,
-    // and `Response.json()` is typed `Promise<unknown>` here, so narrowing to `T` needs either
-    // this assertion or a runtime validator that would change what the client accepts. Keep the
-    // assertion at this one transport boundary; every caller supplies the generated response
-    // export for its concrete endpoint.
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- generated response boundary
-    return res.json() as Promise<T>;
+  /** Check only the status for deletes and reactions that can return an empty body. */
+  async confirm(
+    method: "DELETE" | "POST",
+    path: string,
+    body?: unknown,
+  ): Promise<Result<void, FigmaError>> {
+    const response = await send(method, path, body);
+    if (Result.isError(response)) return Result.err(response.error);
+    await discardBody(response.value);
+    return Result.ok(undefined);
   }
 }
 
 export const figma = new FigmaClient();
-
-export function figmaFileUrl(fileKey: string): string {
-  return `https://www.figma.com/file/${fileKey}`;
-}

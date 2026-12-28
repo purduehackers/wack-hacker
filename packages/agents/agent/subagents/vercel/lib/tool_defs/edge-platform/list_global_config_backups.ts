@@ -12,7 +12,7 @@ export const list_global_config_backups = defineTool({
     limit: pageLimit.optional(),
   }),
   execute: async ({ global_config_id, limit }) => {
-    const result = await vercel().edgeConfig.getEdgeConfigBackups({
+    const result = await vercel().globalConfig.getEdgeConfigBackups({
       ...TEAM,
       edgeConfigId: global_config_id,
       limit,

@@ -12,9 +12,9 @@ export const kill_sandbox_command = defineTool({
     command_id: z.string(),
   }),
   execute: async ({ sandbox_id, command_id }) => {
-    const result = await vercel().sandboxes.killCommand({
+    const result = await vercel().sandboxes.killSessionCommand({
       ...TEAM,
-      sandboxId: sandbox_id,
+      sessionId: sandbox_id,
       cmdId: command_id,
     });
     return JSON.stringify(result);

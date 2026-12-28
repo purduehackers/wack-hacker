@@ -1,5 +1,7 @@
+import { InvalidInput, Transient, Unauthenticated } from "@repo/shared/errors";
 import { isOptedOut } from "@repo/shared/privacy";
 import { getRedis } from "@repo/shared/redis";
+import { Result, type InferOk } from "better-result";
 import type { ToolContext } from "eve/tools";
 
 import { env } from "../../../env.ts";
@@ -7,43 +9,50 @@ import { findUser } from "../../../lib/commit-overflow/avatar.ts";
 import { discordRest } from "../../discord/lib/client.ts";
 import { requesterOf } from "./discord.ts";
 
-/** What every Commit Overflow tool needs: who is asking, and the clients to answer them. */
+export const NOT_IN_DISCORD = new Unauthenticated({
+  reason: "Commit Overflow tools only work in the Purdue Hackers Discord server.",
+});
+
+const UNKNOWN_MEMBER = new InvalidInput({
+  subject: "Discord member",
+  issues: [
+    "Commit Overflow information unavailable. Use an active Purdue Hackers member's mention, ID or exact username.",
+  ],
+});
+
+/** Resolve the caller before creating clients or reading private state. */
 export function toolContext(ctx: ToolContext, timeoutMs = 20_000) {
-  const requester = requesterOf(ctx);
+  const requester = requesterOf(ctx.session.auth.current);
+  if (!requester) return Result.err(NOT_IN_DISCORD);
   const redis = getRedis({ url: env.REDIS_URL });
-  return {
+  return Result.ok({
     requester,
     rest: discordRest(),
     redis,
     signal: AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(timeoutMs)]),
-    optedOut: (id: string) => isOptedOut(redis, id),
-  };
-}
-export type CommitContext = ReturnType<typeof toolContext>;
-export type RequestedContext = CommitContext & {
-  readonly requester: NonNullable<CommitContext["requester"]>;
-};
-
-export const inDiscord = (c: CommitContext): c is RequestedContext => c.requester !== undefined;
-
-export const NOT_IN_DISCORD = {
-  ok: false,
-  error: "Commit Overflow tools only work in the Purdue Hackers Discord server.",
-} as const;
-
-export const UNKNOWN_MEMBER = {
-  ok: false,
-  error:
-    "Commit Overflow information unavailable. Use an active Purdue Hackers member's mention, ID or exact username.",
-} as const;
-
-/** The requester, or one exact member. Opted-out members are treated as unknown. */
-export async function resolveMember(member: string | undefined, c: RequestedContext) {
-  const user = await findUser(member, {
-    rest: c.rest,
-    requesterId: c.requester.id,
-    signal: c.signal,
+    optedOut: (id: string) =>
+      Result.tryPromise({
+        try: () => isOptedOut(redis, id),
+        catch: () =>
+          new Transient({ operation: "Check member privacy", detail: "Redis unavailable" }),
+      }),
   });
-  if (!user || (await c.optedOut(user.id))) return undefined;
-  return user;
+}
+export type RequestedContext = InferOk<ReturnType<typeof toolContext>>;
+
+/** Give the same response for an unknown member and a member who opts out. */
+export function resolveMember(member: string | undefined, c: RequestedContext) {
+  return Result.gen(async function* () {
+    const result = await findUser(member, {
+      rest: c.rest,
+      requesterId: c.requester.id,
+      signal: c.signal,
+    });
+    const user = yield* result.mapError((error) =>
+      InvalidInput.is(error) ? UNKNOWN_MEMBER : error,
+    );
+    const privateMember = yield* Result.await(c.optedOut(user.id));
+    if (privateMember) return Result.err(UNKNOWN_MEMBER);
+    return Result.ok(user);
+  });
 }

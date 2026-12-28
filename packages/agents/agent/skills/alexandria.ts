@@ -32,11 +32,7 @@ export const skills = Object.entries(guides).map(([name, doc]) => ({
   tools: ["alexandria"],
 }));
 
-export default defineDynamic({
-  events: {
-    "turn.started": (_event, ctx) =>
-      isCoreToolVisible("alexandria", ctx.session.auth.current)
-        ? resolveIntegrationSkills(ctx.session.auth.current, skills)
-        : {},
-  },
+export default defineDynamic((ctx) => {
+  if (ctx.session.parent || !isCoreToolVisible("alexandria", ctx.session.auth.current)) return {};
+  return resolveIntegrationSkills(ctx.session.auth.current, skills, UserRole.Organizer);
 });

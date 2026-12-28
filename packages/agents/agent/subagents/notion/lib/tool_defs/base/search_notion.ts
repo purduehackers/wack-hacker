@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { notion, richTextToPlain } from "../../client.ts";
+import { pagination } from "../../notion-input.ts";
 import { cursorPaginationInputShape } from "../../shared-constants.ts";
 
 type SearchResult = SearchResponse["results"][number];
@@ -31,10 +32,9 @@ export const search_notion = defineTool({
   execute: async ({ query, filter, page_size, start_cursor }) => {
     const params: SearchParameters = {
       query,
-      page_size: page_size ?? 20,
-      ...(start_cursor === undefined ? {} : { start_cursor }),
-      ...(filter === undefined ? {} : { filter: { value: filter, property: "object" } }),
+      ...pagination(page_size ?? 20, start_cursor),
     };
+    if (filter !== undefined) params.filter = { value: filter, property: "object" };
     const { results, has_more, next_cursor } = await notion.search(params);
     return {
       results: results.map((r) => ({

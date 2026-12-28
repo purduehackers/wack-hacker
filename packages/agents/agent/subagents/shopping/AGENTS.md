@@ -18,9 +18,8 @@ The cart is **shared and global** — one row set for the whole team, not per
 user. `clear_cart` empties it for everyone and the rows are deleted rather than
 tombstoned, so nothing undoes it.
 
-`remove_from_cart` and `update_quantity` rewrite the entire item set inside one
-transaction: a quantity change is a delete plus re-insert, not an update in
-place. Anything added there must stay inside that transaction or it will race.
+`remove_from_cart` and `update_quantity` target one ASIN in the shared cart.
+Keep the item change, cart timestamp and snapshot in the same transaction.
 
 ## Adding a tool
 

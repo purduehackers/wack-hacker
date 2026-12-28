@@ -1,4 +1,3 @@
-import type { GetImagesResponse } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
@@ -26,7 +25,11 @@ export const get_images = defineTool({
       format,
       scale: String(scale),
     });
-    const data = await figma.get<GetImagesResponse>(`/v1/images/${file_key}?${params.toString()}`);
-    return data.images;
+    const result = await figma.request(
+      "GET",
+      `/v1/images/${file_key}?${params.toString()}`,
+      z.object({ images: z.record(z.string(), z.string().nullable()) }),
+    );
+    return result.map((data) => data.images);
   },
 });

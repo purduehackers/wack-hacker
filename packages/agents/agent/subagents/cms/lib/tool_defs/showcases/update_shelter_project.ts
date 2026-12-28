@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { documentId, payload, wrapPayloadError } from "../../client.ts";
-import { projectShelter, shelterProjectFields } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { shelterProjectFields } from "../../constants.ts";
+import { documentId } from "../../documents.ts";
+import { projectShelter } from "../../projections.ts";
 
 export const update_shelter_project = defineTool({
   description: "Update a shelter project. Only fields you pass are changed.",
@@ -12,19 +14,15 @@ export const update_shelter_project = defineTool({
     ...z.object(shelterProjectFields).partial().shape,
   }),
   execute: async ({ id, image_id, ...rest }) => {
-    try {
-      const data = {
-        ...rest,
-        ...(image_id !== undefined && { image: image_id }),
-      };
-      const doc = await payload.update({
-        collection: "shelter-projects",
-        id,
-        data,
-      });
-      return JSON.stringify(projectShelter(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const data = {
+      ...rest,
+      ...(image_id !== undefined && { image: image_id }),
+    };
+    const result = await payload.update({
+      collection: "shelter-projects",
+      id,
+      data,
+    });
+    return result.map((doc) => JSON.stringify(projectShelter(doc)));
   },
 });

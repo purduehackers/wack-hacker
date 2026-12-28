@@ -1,4 +1,7 @@
-/** `/phack` creates a short redirect on phack.rs for an organizer. */
+/**
+ * @fileoverview Organizers use /phack to create short links on phack.rs.
+ * Retry random slugs only when the writer confirms a collision.
+ */
 
 import { UserRole, roleAtLeast } from "@repo/shared/discord";
 import { Forbidden } from "@repo/shared/errors";
@@ -34,17 +37,6 @@ builder
       .setMaxLength(64),
   );
 
-function destinationFrom(input: string): string | undefined {
-  try {
-    const url = new URL(input);
-    if (url.protocol !== "https:") return undefined;
-    if (url.username || url.password) return undefined;
-    return url.href;
-  } catch {
-    return undefined;
-  }
-}
-
 function randomSlug(): string {
   let slug = "";
   while (slug.length < RANDOM_SLUG_LENGTH) {
@@ -68,8 +60,8 @@ async function run(
     );
   }
 
-  const destination = destinationFrom(interaction.options.getString("destination", true).trim());
-  if (destination === undefined) {
+  const destination = URL.parse(interaction.options.getString("destination", true).trim());
+  if (destination?.protocol !== "https:" || destination.username || destination.password) {
     return Result.ok("Enter a full https:// URL without embedded credentials.");
   }
 
@@ -86,7 +78,7 @@ async function run(
   const attempts = providedSlug === undefined ? MAX_RANDOM_SLUG_ATTEMPTS : 1;
   for (let index = 0; index < attempts; index++) {
     const slug = providedSlug ?? randomSlug();
-    const created = await writer.create(slug, destination);
+    const created = await writer.create(slug, destination.href);
     if (Result.isError(created)) return created;
     if (created.value === "created") {
       return Result.ok(`Created https://phack.rs/${slug}.`);
@@ -101,6 +93,7 @@ async function run(
   return Result.ok("Could not find an unused random slug. Try again.");
 }
 
+/** Validate HTTPS destinations and report the result privately to the organizer. */
 export function phackCommand(writer: PhackLinkWriter): SlashCommand {
   return {
     builder,

@@ -15,14 +15,13 @@ export const create_webhook = defineTool({
     events: z.array(z.string()).describe("Events to subscribe to (e.g. ['push', 'pull_request'])"),
     active: z.boolean().optional(),
   }),
-  execute: async ({ repo, url, content_type, secret, events, active }) => {
+  execute: async ({ repo, content_type, events, active, ...config }) => {
     const { data } = await octokit().rest.repos.createWebhook({
       owner: env.GITHUB_ORG,
       repo,
       config: {
-        url,
+        ...config,
         content_type: content_type ?? "json",
-        ...(secret === undefined ? {} : { secret }),
       },
       events,
       active: active ?? true,

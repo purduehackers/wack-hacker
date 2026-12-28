@@ -1,7 +1,10 @@
+import { serializeError } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { approveScheduleMutation, requireScheduleMutationOwner } from "../lib/schedule/owner.ts";
+import { coreToolFailure } from "../lib/policy/core-tools.ts";
+import { requireScheduleMutationOwner, scheduleMutationApproval } from "../lib/schedule/owner.ts";
 import { getScheduleStore } from "../lib/schedule/store.ts";
 import { storedJson } from "../lib/schema.ts";
 import { guardToolExecution } from "../lib/serialization.ts";
@@ -18,16 +21,7 @@ const scheduleShape = z.discriminatedUnion("type", [
   }),
 ]);
 
-/**
- * The nested schedule, as an object or as JSON text of one.
- *
- * Models routinely serialize a nested tool argument as a string rather than an
- * object, and reliably so for a discriminated union. Eve validates
- * `inputSchema` before the executor runs, so such a call never reaches this
- * file: the model just sees a type error about a shape it has already decided
- * how to emit, and retries it unchanged. Accepting both is the same boundary
- * parse this package already does for values Redis hands back either way.
- */
+// Models may send the nested schedule as JSON text. Parse it before Eve validates the input.
 const schedule = storedJson(scheduleShape);
 
 export default defineTool({
@@ -38,26 +32,33 @@ export default defineTool({
     prompt: z.string().trim().min(1).max(8_000),
     schedule,
   }),
-  approval: (ctx) => approveScheduleMutation("schedule_task", ctx),
+  approval: scheduleMutationApproval("schedule_task"),
   async execute({ description, prompt, schedule }, ctx) {
     return guardToolExecution(async () => {
-      const owner = requireScheduleMutationOwner(ctx, "schedule_task");
-      const scheduleStore = await getScheduleStore();
+      const owner = await requireScheduleMutationOwner(ctx, "schedule_task");
+      if (Result.isError(owner)) return { ok: false, error: serializeError(owner.error) };
+      const store = await getScheduleStore();
+      if (Result.isError(store)) return coreToolFailure("Scheduler", store.error);
       const created = await (schedule.type === "once"
-        ? scheduleStore.create(owner, {
+        ? store.value.create(owner.value, {
             type: schedule.type,
             description,
             prompt,
             runAt: new Date(schedule.runAt),
           })
-        : scheduleStore.create(owner, {
+        : store.value.create(owner.value, {
             type: schedule.type,
             description,
             prompt,
             cron: schedule.cron,
             timezone: schedule.timezone,
           }));
-      return created.unwrap("create scheduled task");
+      if (Result.isError(created)) {
+        return created.error._tag === "InvalidInput"
+          ? { ok: false, error: serializeError(created.error) }
+          : coreToolFailure("Scheduler", created.error);
+      }
+      return created.value;
     });
   },
 });

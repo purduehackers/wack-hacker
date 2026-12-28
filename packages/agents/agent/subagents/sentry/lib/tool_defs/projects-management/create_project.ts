@@ -1,8 +1,8 @@
-import { createANewProject, unwrapResult } from "@sentry/api";
+import type { CreateTeamProjectData } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const create_project = defineTool({
   description:
@@ -15,19 +15,19 @@ export const create_project = defineTool({
     platform: z.string().optional().describe("Platform identifier (e.g. 'javascript-nextjs')"),
   }),
   execute: async ({ team_slug, name, slug, platform }) => {
-    const result = await createANewProject({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        team_id_or_slug: team_slug,
-      },
-      body: {
-        name,
-        ...(slug === undefined ? {} : { slug }),
-        ...(platform === undefined ? {} : { platform }),
-      },
-    });
-    const { data } = unwrapResult(result, "createProject");
-    return JSON.stringify(data);
+    const body: NonNullable<CreateTeamProjectData["body"]> = { name };
+    if (slug !== undefined) body.slug = slug;
+    if (platform !== undefined) body.platform = platform;
+    const result = await sentryCall(
+      "createProject",
+      sentry.createTeamProject({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          team_id_or_slug: team_slug,
+        },
+        body,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

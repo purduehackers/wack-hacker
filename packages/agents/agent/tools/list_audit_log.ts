@@ -1,7 +1,9 @@
 import { createClient } from "@libsql/client/http";
 import type { actionAudit } from "@repo/shared/db";
 import { UserRole } from "@repo/shared/discord";
-import { UpstreamError } from "@repo/shared/errors";
+import { UpstreamError, httpStatusOf } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
@@ -34,8 +36,7 @@ export const auditLogInputSchema = z.strictObject({
   limit: z.int().min(1).max(100).optional().describe("Max rows to return (default 25)"),
 });
 
-// `id` stays a bare string: `lib/policy/domain-audit-hook.ts` mints composite
-// `<eventId>:<callId>` ids, so a uuid format here would reject most real rows.
+// Domain audit IDs combine the event and call IDs and can contain a colon.
 const auditRowSchema = z.strictObject({
   id: z.string(),
   at: z.iso.datetime(),
@@ -56,9 +57,7 @@ const auditRowSchema = z.strictObject({
 let auditClient: ReturnType<typeof createClient> | undefined;
 
 function getAuditClient() {
-  auditClient ??= createClient({
-    ...tursoConfig(),
-  });
+  auditClient ??= createClient(tursoConfig());
   return auditClient;
 }
 
@@ -66,13 +65,16 @@ function protectAuditRow(row: z.output<typeof auditRowSchema>) {
   return { ...row, inputPreview: redactAuditPreview(row.inputPreview) };
 }
 
+/** Fetch the newest matching audit entries and redact input previews before returning them. */
 export async function queryAuditLog(input: z.output<typeof auditLogInputSchema>) {
   if (env.TURSO_DATABASE_URL.length === 0) {
-    throw new UpstreamError({
-      service: "Turso",
-      status: 503,
-      detail: "integration is not configured",
-    });
+    return Result.err(
+      new UpstreamError({
+        service: "Turso",
+        status: 503,
+        detail: "integration is not configured",
+      }),
+    );
   }
 
   const conditions: string[] = [];
@@ -90,8 +92,10 @@ export async function queryAuditLog(input: z.output<typeof auditLogInputSchema>)
     args.push(input.decision);
   }
 
-  const result = await getAuditClient().execute({
-    sql: `SELECT
+  const result = await Result.tryPromise({
+    try: () =>
+      getAuditClient().execute({
+        sql: `SELECT
       id,
       at,
       user_id AS userId,
@@ -110,57 +114,49 @@ export async function queryAuditLog(input: z.output<typeof auditLogInputSchema>)
     ${conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`}
     ORDER BY at DESC
     LIMIT ?`,
-    args: [...args, input.limit ?? 25],
+        args: [...args, input.limit ?? 25],
+      }),
+    catch: (cause) =>
+      new UpstreamError({
+        service: "Turso",
+        status: httpStatusOf(cause) ?? 502,
+        detail: "audit query failed",
+      }),
   });
+  if (Result.isError(result)) return Result.err(result.error);
 
-  const candidates = result.rows.map((row) => ({
-    id: row["id"],
-    at: row["at"],
-    userId: row["userId"],
-    role: row["role"],
-    source: row["source"],
-    delegate: row["delegate"],
-    tool: row["tool"],
-    risk: row["risk"],
-    inputHash: row["inputHash"],
-    inputPreview: row["inputPreview"],
-    reason: row["reason"],
-    decision: row["decision"],
-    decidedBy: row["decidedBy"],
-    traceId: row["traceId"],
-  }));
+  // libSQL exposes both numeric and named fields. Validate only the requested columns.
+  const columns = auditRowSchema.keyof().options;
+  const candidates = result.value.rows.map((row) =>
+    Object.fromEntries(columns.map((key) => [key, row[key]])),
+  );
   const parsed = z.array(auditRowSchema).safeParse(candidates);
   if (!parsed.success) {
-    throw new UpstreamError({
-      service: "Turso",
-      status: 502,
-      detail: `audit rows were invalid: ${z.prettifyError(parsed.error)}`,
-    });
+    return Result.err(
+      new UpstreamError({
+        service: "Turso",
+        status: 502,
+        detail: `audit rows were invalid: ${z.prettifyError(parsed.error)}`,
+      }),
+    );
   }
-  if (parsed.data.length === 0) return "No audit rows match.";
-  return parsed.data.map(protectAuditRow);
+  return Result.ok(
+    parsed.data.length === 0 ? "No audit rows match." : parsed.data.map(protectAuditRow),
+  );
 }
 
-export default defineDynamic({
-  events: {
-    "turn.started": (_event, ctx) => {
-      if (!isCoreToolVisible("list_audit_log", ctx.session.auth.current)) return undefined;
-      return defineTool({
-        description:
-          "Read the durable action audit log: policy-gated tool executions, approval requests, and who approved or denied them. Rows are returned newest first. Use this to answer questions like 'who deleted X' or 'what destructive actions ran yesterday'.",
-        inputSchema: auditLogInputSchema,
-        execute: async (input, toolCtx) => {
-          return guardToolExecution(async () => {
-            const authorization = await authorizeCoreTool("list_audit_log", toolCtx);
-            if (!authorization.allowed) return authorization.output;
-            try {
-              return await queryAuditLog(input);
-            } catch (cause) {
-              return coreToolFailure("Turso", cause);
-            }
-          });
-        },
-      });
-    },
-  },
+export default defineDynamic((ctx) => {
+  if (!isCoreToolVisible("list_audit_log", ctx.session.auth.current)) return wireNull;
+  return defineTool({
+    description:
+      "Read the durable action audit log: policy-gated tool executions, approval requests, and who approved or denied them. Rows are returned newest first. Use this to answer questions like 'who deleted X' or 'what destructive actions ran yesterday'.",
+    inputSchema: auditLogInputSchema,
+    execute: async (input, toolCtx) =>
+      guardToolExecution(async () => {
+        const authorization = await authorizeCoreTool("list_audit_log", toolCtx);
+        if (!authorization.allowed) return authorization.output;
+        const result = await queryAuditLog(input);
+        return Result.isError(result) ? coreToolFailure("Turso", result.error) : result.value;
+      }),
+  });
 });

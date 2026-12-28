@@ -1,17 +1,34 @@
-/* oxlint-disable unicorn/no-null -- Discord's JSON API uses null for explicit absence/field clearing. */
-
 import { makeURLSearchParams } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import {
-  Routes,
-  type RESTGetAPIAuditLogQuery,
-  type RESTGetAPIAuditLogResult,
-} from "discord-api-types/v10";
-import { z } from "zod";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
+import { Routes, type RESTGetAPIAuditLogQuery } from "discord-api-types/v10";
+import { json, z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordObject, discordRest } from "../../client.ts";
-import { discordSnowflakeSchema, responseString } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { discordSnowflakeSchema } from "../../constants.ts";
+import { userNameSchema } from "../../members.ts";
+
+const changeValue = json().optional();
+const changeSchema = z.object({
+  key: z.string().min(1),
+  old_value: changeValue,
+  new_value: changeValue,
+});
+const auditLogSchema = z.object({
+  users: z.array(userNameSchema),
+  audit_log_entries: z.array(
+    z.object({
+      id: discordSnowflakeSchema,
+      action_type: z.int(),
+      user_id: discordSnowflakeSchema.nullish(),
+      target_id: z.string().nullish(),
+      reason: z.string().nullish(),
+      changes: z.array(changeSchema).optional(),
+    }),
+  ),
+});
 
 export const get_audit_log = defineTool({
   access: { risk: "read" },
@@ -26,36 +43,27 @@ export const get_audit_log = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    const raw = discordObject<RESTGetAPIAuditLogResult>(
-      await rest.get(Routes.guildAuditLog(DISCORD_GUILD_ID), {
-        query: makeURLSearchParams<RESTGetAPIAuditLogQuery>({
-          limit: input.limit ?? 50,
-          ...(input.user_id === undefined ? {} : { user_id: input.user_id }),
-          ...(input.action_type === undefined ? {} : { action_type: input.action_type }),
-          ...(input.before === undefined ? {} : { before: input.before }),
-          ...(input.after === undefined ? {} : { after: input.after }),
-        }),
-      }),
+    const query: RESTGetAPIAuditLogQuery = { limit: input.limit ?? 50 };
+    if (input.user_id !== undefined) query.user_id = input.user_id;
+    if (input.action_type !== undefined) query.action_type = input.action_type;
+    if (input.before !== undefined) query.before = input.before;
+    if (input.after !== undefined) query.after = input.after;
+    const log = discordResponse(
+      auditLogSchema,
+      await rest.get(Routes.guildAuditLog(DISCORD_GUILD_ID), { query: makeURLSearchParams(query) }),
       "get audit log",
     );
+    if (Result.isError(log)) return log;
     const userNames = new Map(
-      discordArray<RESTGetAPIAuditLogResult["users"]>(raw.users, "get audit log users").map(
-        (user) => [user.id, user.global_name ?? user.username],
-      ),
+      log.value.users.map((user) => [user.id, user.global_name ?? user.username]),
     );
-    return discordArray<RESTGetAPIAuditLogResult["audit_log_entries"]>(
-      raw.audit_log_entries,
-      "get audit log entries",
-    ).map((entry) => {
-      const executorId = responseString.safeParse(entry.user_id).data;
-      return {
-        id: entry.id,
-        actionType: entry.action_type,
-        executor: executorId === undefined ? null : (userNames.get(executorId) ?? executorId),
-        targetId: entry.target_id ?? null,
-        reason: entry.reason ?? null,
-        changes: entry.changes,
-      };
-    });
+    return log.value.audit_log_entries.map((entry) => ({
+      id: entry.id,
+      actionType: entry.action_type,
+      executor: entry.user_id ? (userNames.get(entry.user_id) ?? entry.user_id) : wireNull,
+      targetId: entry.target_id ?? wireNull,
+      reason: entry.reason ?? wireNull,
+      changes: entry.changes,
+    }));
   },
 });

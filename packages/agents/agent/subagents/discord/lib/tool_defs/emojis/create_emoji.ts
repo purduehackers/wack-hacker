@@ -1,14 +1,13 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import {
-  Routes,
-  type RESTPostAPIGuildEmojiJSONBody,
-  type RESTPostAPIGuildEmojiResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTPostAPIGuildEmojiJSONBody } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import { emojiName, httpUrl, imageDataUri, roleId, summarizeEmoji } from "../../constants.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
+import { emojiName, httpUrl, roleId } from "../../constants.ts";
+import { emojiSchema, summarizeEmoji } from "../../emojis.ts";
+import { imageDataUri } from "../../images.ts";
 
 export const create_emoji = defineTool({
   access: { risk: "write" },
@@ -21,16 +20,19 @@ export const create_emoji = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    const created = discordObject<RESTPostAPIGuildEmojiResult>(
+    const image = await imageDataUri(input.url);
+    if (Result.isError(image)) return image;
+    const created = discordResponse(
+      emojiSchema,
       await rest.post(Routes.guildEmojis(DISCORD_GUILD_ID), {
         body: compact<RESTPostAPIGuildEmojiJSONBody>({
           name: input.name,
-          image: await imageDataUri(input.url),
+          image: image.value,
           roles: input.roles,
         }),
       }),
       "create guild emoji",
     );
-    return summarizeEmoji(created);
+    return created.map(summarizeEmoji);
   },
 });

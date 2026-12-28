@@ -1,10 +1,6 @@
 /**
- * The transition tables, and the one question worth asking them.
- *
- * `allows*` is deliberately all that is exported besides the machines: this
- * layer must never look like it can *perform* a transition. Redis performs
- * transitions; these tables say which ones are legal, and the lockstep check in
- * `check:invariants` keeps the two honest about each other.
+ * @fileoverview The invariant probe predicts each legal transition here.
+ * It compares the prediction with the phase that Redis actually records.
  */
 
 import { transition } from "xstate";
@@ -19,35 +15,29 @@ export type { DeliveryContext, DeliveryEvent } from "./delivery.ts";
 export { RenderPhase } from "./render.ts";
 export type { RenderContext, RenderEvent } from "./render.ts";
 
-/** Where a legal transition lands, or nothing when the event is refused. */
+/** Look up the next delivery phase if the current state permits the event. */
 export function allowsDelivery(
   phase: DeliveryPhase,
   context: DeliveryContext,
   event: DeliveryEvent,
 ): DeliveryPhase | undefined {
   const snapshot = deliveryMachine.resolveState({ value: phase, context });
-  if (!snapshot.can(event)) return undefined;
-  return phaseOf(Delivery, transition(deliveryMachine, snapshot, event)[0].value);
+  const next = snapshot.can(event) ? transition(deliveryMachine, snapshot, event)[0] : undefined;
+  return phaseOf(Delivery, next?.value);
 }
 
+/** Look up the next render phase if the current state permits the event. */
 export function allowsRender(
   phase: RenderPhase,
   context: RenderContext,
   event: RenderEvent,
 ): RenderPhase | undefined {
   const snapshot = renderMachine.resolveState({ value: phase, context });
-  if (!snapshot.can(event)) return undefined;
-  return phaseOf(Render, transition(renderMachine, snapshot, event)[0].value);
+  const next = snapshot.can(event) ? transition(renderMachine, snapshot, event)[0] : undefined;
+  return phaseOf(Render, next?.value);
 }
 
-/**
- * Narrow xstate's `StateValue` back to our phase union.
- *
- * `StateValue` admits nested records for hierarchical machines. Ours are flat,
- * so anything other than a known phase name means a table grew a shape this was
- * not written for — reported as "no transition" rather than guessed at, so the
- * lockstep check fails loudly instead of agreeing by accident.
- */
+/** Both machines use flat states. Reject nested XState values and unknown phases. */
 function phaseOf<T extends string>(known: Record<string, T>, value: unknown): T | undefined {
   return Object.values(known).find((candidate) => candidate === value);
 }

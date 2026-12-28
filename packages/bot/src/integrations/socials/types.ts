@@ -1,27 +1,23 @@
-import { z } from "zod";
+import type { KnownError } from "@repo/shared/errors";
+import type { Result } from "better-result";
+import type { z } from "zod";
+
+import type { socialPostSchema } from "./schemas.ts";
 
 export type SocialPlatform = "blog" | "youtube" | "instagram";
-
-export const socialPostSchema = z.object({
-  id: z.string().min(1),
-  url: z.url({ protocol: /^https$/u }),
-  title: z.string(),
-  text: z.string(),
-  publishedAt: z.iso.datetime({ offset: true }),
-  imageUrl: z.url({ protocol: /^https$/u }).optional(),
-});
 export type SocialPost = z.output<typeof socialPostSchema>;
+export type SocialResult<T = void> = Promise<Result<T, KnownError>>;
 
-/** Adapters own discovery; baseline, deduplication, retries, and Discord are shared. */
+/** Adapters discover posts. The scheduler handles checkpoints, retries, and delivery. */
 export interface SocialSource {
   readonly id: SocialPlatform;
   readonly account: string;
   readonly name: string;
   readonly profileUrl: string;
-  /** Feeds can drop old entries; paginated APIs can reach the requested boundary. */
+  /** Feeds can drop old entries. Paginated APIs can reach the requested boundary. */
   readonly history: "window" | "paginated";
   /** Return all available posts since this time, including the boundary. */
-  readonly read: (since: Date) => Promise<readonly SocialPost[]>;
+  readonly read: (since: Date) => SocialResult<readonly SocialPost[]>;
 }
 
 export type SocialFetch = (url: URL, init: RequestInit) => Promise<Response>;

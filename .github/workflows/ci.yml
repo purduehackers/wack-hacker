@@ -18,8 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SKIP_ENV_VALIDATION: "1"
+    services:
+      redis:
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - run: bunx oxfmt --check .
       # `--deny-warnings` is CLI-only — oxlint's config has no equivalent — and it is the
@@ -32,9 +42,25 @@ jobs:
             *--deny-warnings*) ;;
             *) echo "::error::lint script lost --deny-warnings; warn-level rules would stop gating CI"; exit 1 ;;
           esac
+          bun -e '
+            import oxray from "@rayhanadev/ox";
+            const { rules } = Bun.JSONC.parse(await Bun.file(".oxlintrc.json").text());
+            for (const rule of Object.keys(oxray.rules)) {
+              if (rules["rayhanadev/" + rule] === "error") continue;
+              console.error("::error::Enable Oxray rule " + rule);
+              process.exitCode = 1;
+            }
+          '
+          if git grep -nE '(oxlint|eslint)-disable|@ts-(ignore|nocheck|expect-error)' -- '*.ts' '*.tsx' '*.js' '*.mjs'; then
+            echo "::error::Fix the violation without a lint or type suppression"
+            exit 1
+          fi
       # oxlint is type-aware (tsgolint), so it reports TS errors too — there is no separate tsc pass.
       - run: bun run lint
-      - run: bun test
+      - name: Test with isolated Redis
+        run: bun test
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
       # Cross-file invariants a code review cannot see: a skill referencing a tool the registry
       # does not define, a tool no role can reach, a half-wired subagent. Each package script does
       # one thing, so CI composes them here rather than one script invoking another.
@@ -51,8 +77,43 @@ jobs:
           cd packages/shared
           TURSO_DATABASE_URL="file:$database" bunx drizzle-kit check
           TURSO_DATABASE_URL="file:$database" bun run db:migrate
+          TURSO_DATABASE_URL="file:$database" bun scripts/verify-database.ts
       - run: bun run build
-      - run: docker build --platform linux/amd64 -f packages/bot/Dockerfile -t wack-hacker-bot:ci .
+      - name: Check runtime dependencies outside the workspace
+        run: bun run check:sandbox-bundle "$(command -v node)"
+        working-directory: packages/agents
+      - name: Exercise real Discord turns with an offline model
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
+        run: bun packages/agents/scripts/check-discord-turn.ts
+      - name: Rehearse promotion, restart and rollback against the retained agent
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
+        run: |
+          set -euo pipefail
+          legacy=$(mktemp -d)
+          base=c07edcd123b1057cf4a0d84056183be94446eb74
+          git fetch --no-tags --depth=1 origin "$base"
+          git archive "$base" | tar -xf - -C "$legacy"
+          git -C "$legacy" apply --whitespace=error "$PWD/docs/operations/legacy-session-affinity-0.31.patch"
+          (cd "$legacy" && bun install --frozen-lockfile && cd packages/agents && bun run build --skip-sandbox-prewarm)
+          export LEGACY_AGENT_OUTPUT="$legacy/packages/agents/.output"
+          bun packages/bot/scripts/check-agent-routing.ts --with-legacy
+      - name: Verify the Vercel function, Discord endpoints and scheduled jobs
+        working-directory: packages/agents
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
+        run: |
+          VERCEL=1 VERCEL_ENV=preview NITRO_PRESET=vercel bun run build
+          bun run check:sandbox-bundle "$(command -v node)" .vercel/output/functions/__server.func
+          bun scripts/check-vercel-output.ts
+      - name: Exercise the production gateway on a private Docker network
+        env:
+          REDIS_SERVICE: ${{ job.services.redis.id }}
+        run: |
+          docker build --platform linux/amd64 -f packages/bot/Dockerfile -t wack-hacker-bot:ci .
+          redis_image=$(docker inspect --format '{{.Image}}' "$REDIS_SERVICE")
+          bash packages/bot/scripts/check-image.sh wack-hacker-bot:ci "$redis_image"
 
   # A schema change is the one thing CI cannot undo after the fact, so it is
   # reviewed before it merges rather than discovered when `main` applies it.
@@ -60,7 +121,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The reviewer diffs against the base branch, so a shallow clone has
           # nothing to compare with.
@@ -109,7 +170,7 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - run: bun run register-commands
         working-directory: packages/bot
@@ -120,3 +181,5 @@ jobs:
           # @repo/shared/discord, so a misconfigured secret cannot register elsewhere.
           CONFIRM_COMMAND_GUILD: "772576325897945119"
           REGISTER_COMMIT_OVERFLOW: ${{ vars.REGISTER_COMMIT_OVERFLOW }}
+          BADGES_URL: ${{ vars.BADGES_URL }}
+          BADGES_CHANNEL_ID: ${{ vars.BADGES_CHANNEL_ID }}

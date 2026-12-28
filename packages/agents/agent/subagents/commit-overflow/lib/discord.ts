@@ -1,19 +1,18 @@
+/**
+ * @fileoverview Discord project threads, post summaries and reactions for Commit Overflow.
+ * The bot publishes posts and adds ✅ after the site accepts them.
+ * A save grant lets the agent mark an update with 🟩 on the owner's behalf.
+ */
 import type { REST } from "@discordjs/rest";
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
-import { httpStatusOf } from "@repo/shared/errors";
+import { InvalidInput, UpstreamError, type Transient } from "@repo/shared/errors";
 import { discordSnowflake } from "@repo/shared/formats";
+import { Result } from "better-result";
 import { ChannelType, MessageType, Routes } from "discord-api-types/v10";
 import type { ToolContext } from "eve/tools";
 import { z } from "zod";
 
-/**
- * Discord reads and reactions for Commit Overflow threads.
- *
- * The bot owns publishing: it collects a thread, sends the site a full
- * snapshot, and adds ✅ to each accepted post. This module only finds the right
- * message and adds or removes Wack Hacker's own 🟩, which the bot honors while
- * a save grant exists for that message.
- */
+import { discordFailure } from "../../../lib/commit-overflow/avatar.ts";
 
 export const FORUM = DISCORD_IDS.channels.COMMIT_OVERFLOW;
 // The organizers' pinned guide is a forum thread, never a project.
@@ -56,7 +55,7 @@ const messageSchema = z.object({
   author: z.object({ id: discordSnowflake, bot: z.boolean().optional() }),
   attachments: z.array(attachmentSchema).default([]),
   reactions: z.array(reactionSchema).optional(),
-  // Forwards keep the original body here; the wrapper is often empty.
+  // Forwards keep the original body here. The wrapper is often empty.
   message_snapshots: z.array(snapshotSchema).default([]),
 });
 export type Message = z.output<typeof messageSchema>;
@@ -64,79 +63,126 @@ export type Message = z.output<typeof messageSchema>;
 const isMarker = (emoji: { id: string | null; name: string | null }) =>
   emoji.id === CUSTOM_MARKER || emoji.name === MARKER;
 
+/** Separate member reactions, the agent's own marker and site acceptance. */
 export function reactionState(message: Message) {
   const reactions = message.reactions ?? [];
   const marker = reactions.filter((r) => isMarker(r.emoji));
   return {
     /** Someone reacted with the marker. The bot decides whether it counts. */
     marked: marker.length > 0,
-    /** Wack Hacker's own marker, from a save it was asked to make. */
     savedByAgent: marker.some((r) => r.me),
     /** The site accepted the post and the bot acknowledged it. */
     published: reactions.some((r) => r.me && r.emoji.name === ACCEPTED),
   };
 }
 
-export const seasonThread = (thread: Thread) =>
-  thread.id !== ANNOUNCEMENT_THREAD &&
-  thread.guild_id === DISCORD_GUILD_ID &&
-  thread.parent_id === FORUM &&
-  thread.type === ChannelType.PublicThread;
+/** Exclude the pinned guide and threads outside this season's forum. */
+export function seasonThread(thread: Thread) {
+  return (
+    thread.id !== ANNOUNCEMENT_THREAD &&
+    thread.guild_id === DISCORD_GUILD_ID &&
+    thread.parent_id === FORUM &&
+    thread.type === ChannelType.PublicThread
+  );
+}
 
-export const messageLink = (thread: string, message?: string) =>
-  `https://discord.com/channels/${DISCORD_GUILD_ID}/${thread}${message ? "/" + message : ""}`;
+/** Link to the thread or one specific update in the Purdue Hackers server. */
+export function messageLink(thread: string, message?: string) {
+  return `https://discord.com/channels/${DISCORD_GUILD_ID}/${thread}${message ? "/" + message : ""}`;
+}
 
 const linkPattern =
   /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})\/?$/u;
-/** A message link, or a bare ID in the thread the conversation is in. */
+const messageRef = z.object({ channel: discordSnowflake, message: discordSnowflake });
+
+/** Accept links from the home server or bare message IDs in the current thread. */
 export function parseMessageRef(ref: string, contextChannel: string | undefined) {
-  const link = linkPattern.exec(ref.trim());
-  if (link) {
-    const [, guild, channel, message] = link;
-    return guild === DISCORD_GUILD_ID && channel && message ? { channel, message } : undefined;
+  const input = ref.trim();
+  const link = linkPattern.exec(input);
+  const parsed = messageRef.safeParse(
+    link ? { channel: link[2], message: link[3] } : { channel: contextChannel, message: input },
+  );
+  if (!parsed.success || (link && link[1] !== DISCORD_GUILD_ID)) {
+    return Result.err(
+      new InvalidInput({
+        subject: "message",
+        issues: ["That is not a Purdue Hackers Discord message link or message ID."],
+      }),
+    );
   }
-  const id = discordSnowflake.safeParse(ref.trim()).data;
-  return id && contextChannel ? { channel: contextChannel, message: id } : undefined;
+  return Result.ok(parsed.data);
 }
 
-/** The Discord member making this request, from the delivery's own attributes. */
-export function requesterOf(ctx: ToolContext) {
-  const current = ctx.session.auth.current;
-  if (current?.authenticator !== "discord") return undefined;
-  const attributes = current.attributes;
-  if (attributes.guildId !== DISCORD_GUILD_ID) return undefined;
-  const id = discordSnowflake.safeParse(current.principalId).data;
-  if (!id) return undefined;
-  const channel = z
-    .string()
-    .optional()
-    .parse(attributes.threadId ?? attributes.channelId);
-  const requestMessage = z.string().optional().parse(attributes.discordMessageId);
-  return { id, channel, requestMessage };
+const requesterSchema = z.object({
+  authenticator: z.literal("discord"),
+  guild: z.literal(DISCORD_GUILD_ID),
+  id: discordSnowflake,
+  channel: discordSnowflake.optional(),
+  requestMessage: z.string().optional(),
+});
+
+/** Trust only the authenticated Discord delivery for the home server. */
+export function requesterOf(current: ToolContext["session"]["auth"]["current"]) {
+  const attributes = current?.attributes;
+  return requesterSchema.safeParse({
+    authenticator: current?.authenticator,
+    guild: attributes?.guildId,
+    id: current?.principalId,
+    channel: attributes?.threadId || attributes?.channelId,
+    requestMessage: attributes?.discordMessageId,
+  }).data;
 }
 
-async function getOrMissing<T extends z.ZodType>(
+type DiscordError = Transient | UpstreamError;
+
+async function readDiscord<S extends z.ZodType>(
   rest: Rest,
   route: `/${string}`,
-  schema: T,
+  schema: S,
   signal: AbortSignal,
-): Promise<z.output<T> | undefined> {
-  try {
-    return schema.parse(await rest.get(route, { signal }));
-  } catch (cause) {
-    const status = httpStatusOf(cause);
-    if (status === 404 || status === 403) return undefined;
-    throw cause;
+  query?: URLSearchParams,
+): Promise<Result<z.output<S>, DiscordError>> {
+  const response = await Result.tryPromise({
+    try: () => rest.get(route, query ? { query, signal } : { signal }),
+    catch: discordFailure,
+  });
+  if (Result.isError(response)) return Result.err(response.error);
+  const parsed = schema.safeParse(response.value);
+  if (!parsed.success) {
+    return Result.err(
+      new UpstreamError({ service: "Discord", status: 502, detail: "Unexpected response format" }),
+    );
   }
+  return Result.ok(parsed.data);
 }
 
-export const fetchThread = (rest: Rest, id: string, signal: AbortSignal) =>
-  getOrMissing(rest, Routes.channel(id), threadSchema, signal);
+async function getOrMissing<S extends z.ZodType>(
+  rest: Rest,
+  route: `/${string}`,
+  schema: S,
+  signal: AbortSignal,
+): Promise<Result<z.output<S> | undefined, DiscordError>> {
+  const response = await readDiscord(rest, route, schema, signal);
+  if (
+    Result.isError(response) &&
+    UpstreamError.is(response.error) &&
+    (response.error.status === 403 || response.error.status === 404)
+  )
+    return Result.ok(undefined);
+  return response;
+}
 
-export const fetchMessage = (rest: Rest, channel: string, id: string, signal: AbortSignal) =>
-  getOrMissing(rest, Routes.channelMessage(channel, id), messageSchema, signal);
+/** Treat a private or missing thread as unavailable to this caller. */
+export function fetchThread(rest: Rest, id: string, signal: AbortSignal) {
+  return getOrMissing(rest, Routes.channel(id), threadSchema, signal);
+}
 
-/** Fresh roles, not the delivery's snapshot: an organizer may act for a builder. */
+/** Treat a private or deleted post as unavailable to this caller. */
+export function fetchMessage(rest: Rest, channel: string, id: string, signal: AbortSignal) {
+  return getOrMissing(rest, Routes.channelMessage(channel, id), messageSchema, signal);
+}
+
+/** Check current roles because an organizer can act on another member's behalf. */
 export async function isModerator(rest: Rest, user: string, signal: AbortSignal) {
   const member = await getOrMissing(
     rest,
@@ -144,65 +190,72 @@ export async function isModerator(rest: Rest, user: string, signal: AbortSignal)
     z.object({ roles: z.array(z.string()) }),
     signal,
   );
-  return (
-    member?.roles.some(
-      (role) => role === DISCORD_IDS.roles.ORGANIZER || role === DISCORD_IDS.roles.HACK_BISHOP,
-    ) ?? false
+  return member.map(
+    (value) =>
+      value?.roles.some(
+        (role) => role === DISCORD_IDS.roles.ORGANIZER || role === DISCORD_IDS.roles.HACK_BISHOP,
+      ) ?? false,
   );
 }
 
-const threadList = z.object({
-  threads: z.array(threadSchema),
-  has_more: z.boolean().optional(),
+const activeThreads = z.object({ threads: z.array(threadSchema) });
+const archivedThreads = z.object({
+  threads: z.array(
+    threadSchema.extend({
+      thread_metadata: z.object({ archived: z.boolean(), archive_timestamp: z.string() }),
+    }),
+  ),
+  has_more: z.boolean(),
 });
 
-/** A member has at most one project thread per season. */
-export async function findProjectThread(
+/** Try known threads before a forum search. A member has at most one project each season. */
+export function findProjectThread(
   rest: Rest,
   owner: string,
-  hint: string | undefined,
+  hints: readonly (string | undefined)[],
   signal: AbortSignal,
 ) {
-  if (hint) {
-    const thread = await fetchThread(rest, hint, signal);
-    if (thread && seasonThread(thread) && thread.owner_id === owner) return thread;
-  }
-  const active = threadList.parse(
-    await rest.get(Routes.guildActiveThreads(DISCORD_GUILD_ID), { signal }),
-  );
-  const live = active.threads.find((t) => seasonThread(t) && t.owner_id === owner);
-  if (live) return live;
-  let before: string | undefined;
-  for (let page = 0; page < 10; page++) {
-    const query = new URLSearchParams({ limit: "100", ...(before ? { before } : {}) });
-    const archived = z
-      .object({
-        threads: z.array(
-          threadSchema.extend({
-            thread_metadata: z.object({ archived: z.boolean(), archive_timestamp: z.string() }),
-          }),
-        ),
-        has_more: z.boolean(),
-      })
-      .parse(await rest.get(Routes.channelThreads(FORUM, "public"), { query, signal }));
-    const found = archived.threads.find((t) => seasonThread(t) && t.owner_id === owner);
-    if (found) return found;
-    before = archived.threads.at(-1)?.thread_metadata.archive_timestamp;
-    if (!archived.has_more || !before) break;
-  }
-  return undefined;
+  const matches = (thread: Thread) => seasonThread(thread) && thread.owner_id === owner;
+  return Result.gen(async function* () {
+    for (const hint of new Set(hints)) {
+      if (!hint) continue;
+      const thread = yield* Result.await(fetchThread(rest, hint, signal));
+      if (thread && matches(thread)) return Result.ok(thread);
+    }
+    const active = yield* Result.await(
+      readDiscord(rest, Routes.guildActiveThreads(DISCORD_GUILD_ID), activeThreads, signal),
+    );
+    const live = active.threads.find(matches);
+    if (live) return Result.ok(live);
+    for (let page = 0, before = ""; page < 10; page++) {
+      const query = new URLSearchParams({ limit: "100" });
+      if (before) query.set("before", before);
+      const archived = yield* Result.await(
+        readDiscord(rest, Routes.channelThreads(FORUM, "public"), archivedThreads, signal, query),
+      );
+      const found = archived.threads.find(matches);
+      if (found) return Result.ok(found);
+      before = archived.threads.at(-1)?.thread_metadata.archive_timestamp ?? "";
+      if (!archived.has_more || !before) break;
+    }
+    return Result.ok(undefined);
+  });
 }
 
 const PLAIN = new Set<number>([MessageType.Default, MessageType.Reply]);
 
-/** A post the bot would collect: the owner's own text, never the starter message or a system notice. */
-export const isOwnerPost = (thread: Thread, message: Message) =>
-  message.author.id === thread.owner_id &&
-  !message.author.bot &&
-  message.id !== thread.id &&
-  PLAIN.has(message.type);
+/** Keep the thread owner's own updates and exclude starter posts and system notices. */
+export function isOwnerPost(thread: Thread, message: Message) {
+  return (
+    message.channel_id === thread.id &&
+    message.author.id === thread.owner_id &&
+    !message.author.bot &&
+    message.id !== thread.id &&
+    PLAIN.has(message.type)
+  );
+}
 
-/** The owner's own posts, newest first. Never the starter message or system notices. */
+/** Return the owner's latest updates, without the request itself. */
 export async function ownerPosts(
   rest: Rest,
   thread: Thread,
@@ -210,14 +263,21 @@ export async function ownerPosts(
   options: { limit: number; exclude?: string | undefined },
 ) {
   const query = new URLSearchParams({ limit: "100" });
-  const page = z
-    .array(messageSchema)
-    .parse(await rest.get(Routes.channelMessages(thread.id), { query, signal }));
-  return page
-    .filter((m) => isOwnerPost(thread, m) && m.id !== options.exclude)
-    .slice(0, options.limit);
+  const page = await readDiscord(
+    rest,
+    Routes.channelMessages(thread.id),
+    z.array(messageSchema),
+    signal,
+    query,
+  );
+  return page.map((messages) =>
+    messages
+      .filter((m) => isOwnerPost(thread, m) && m.id !== options.exclude)
+      .slice(0, options.limit),
+  );
 }
 
+/** Include snapshots because a forwarded post can have an empty wrapper. */
 export function resolvedPost(message: Message) {
   const forwarded = message.message_snapshots;
   return {
@@ -230,6 +290,7 @@ export function resolvedPost(message: Message) {
   };
 }
 
+/** Provide a short excerpt and the state of each reaction for tool replies. */
 export function postSummary(thread: Thread, message: Message) {
   const resolved = resolvedPost(message);
   const text = resolved.content.replace(/\s+/gu, " ").trim();
@@ -243,12 +304,22 @@ export function postSummary(thread: Thread, message: Message) {
   };
 }
 
-export async function addMarker(rest: Rest, channel: string, message: string) {
-  await rest.put(Routes.channelMessageOwnReaction(channel, message, encodeURIComponent(MARKER)));
+/** Add the bot marker only after the save grant exists. */
+export function addMarker(rest: Rest, channel: string, message: string) {
+  return Result.tryPromise({
+    try: () =>
+      rest.put(Routes.channelMessageOwnReaction(channel, message, encodeURIComponent(MARKER))),
+    catch: discordFailure,
+  });
 }
 
-export async function removeOwnMarker(rest: Rest, channel: string, message: string) {
-  await rest.delete(Routes.channelMessageOwnReaction(channel, message, encodeURIComponent(MARKER)));
+/** Remove the bot marker after revocation of the save grant. */
+export function removeOwnMarker(rest: Rest, channel: string, message: string) {
+  return Result.tryPromise({
+    try: () =>
+      rest.delete(Routes.channelMessageOwnReaction(channel, message, encodeURIComponent(MARKER))),
+    catch: discordFailure,
+  });
 }
 
 /** Route segments for each marker reaction on a message, standard or custom. */
@@ -266,13 +337,13 @@ export async function removeUserMarker(
   emoji: string,
   user: string,
 ) {
-  try {
-    await rest.delete(Routes.channelMessageUserReaction(channel, message, emoji, user));
-    return true;
-  } catch (cause) {
-    if (httpStatusOf(cause) === 403) return false;
-    throw cause;
-  }
+  const removed = await Result.tryPromise({
+    try: () => rest.delete(Routes.channelMessageUserReaction(channel, message, emoji, user)),
+    catch: discordFailure,
+  });
+  if (Result.isOk(removed)) return Result.ok(true);
+  if (UpstreamError.is(removed.error) && removed.error.status === 403) return Result.ok(false);
+  return Result.err(removed.error);
 }
 
 /** Members other than bots who reacted with the 🟩 marker. */
@@ -284,12 +355,14 @@ export async function markerUsers(
   signal: AbortSignal,
 ) {
   const query = new URLSearchParams({ limit: "100" });
-  const users = z
-    .array(z.object({ id: discordSnowflake, bot: z.boolean().optional() }))
-    .parse(
-      await rest.get(Routes.channelMessageReaction(channel, message, emoji), { query, signal }),
-    );
-  return users.filter((u) => !u.bot).map((u) => u.id);
+  const users = await readDiscord(
+    rest,
+    Routes.channelMessageReaction(channel, message, emoji),
+    z.array(z.object({ id: discordSnowflake, bot: z.boolean().optional() })),
+    signal,
+    query,
+  );
+  return users.map((members) => members.filter((u) => !u.bot).map((u) => u.id));
 }
 
 /** Wait briefly for the bot's ✅, which follows a successful site sync. */
@@ -302,9 +375,10 @@ export async function awaitAcceptance(
 ) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
-    if (signal.aborted) return false;
+    if (signal.aborted) return Result.ok(false);
     const current = await fetchMessage(rest, channel, message, signal);
-    if (current && reactionState(current).published) return true;
+    if (Result.isError(current)) return Result.err(current.error);
+    if (current.value && reactionState(current.value).published) return Result.ok(true);
   }
-  return false;
+  return Result.ok(false);
 }

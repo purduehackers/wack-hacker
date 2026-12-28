@@ -1,3 +1,5 @@
+import { InvalidInput } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
@@ -13,15 +15,23 @@ export const update_attack_challenge_mode = defineTool({
     attackModeEnabled: z.boolean(),
     attackModeActiveUntil: epochMillis
       .optional()
-      .describe("Unix ms timestamp the challenge expires at"),
+      .describe("Provide the expiry in Unix milliseconds only when enabling challenge mode"),
   }),
   execute: async ({ project_id, attackModeEnabled, attackModeActiveUntil }) => {
+    if (attackModeEnabled !== (attackModeActiveUntil !== undefined)) {
+      return Result.err(
+        new InvalidInput({
+          subject: "attackModeActiveUntil",
+          issues: ["Provide the expiry when enabling challenge mode and omit it when disabling."],
+        }),
+      );
+    }
     const result = await vercel().security.updateAttackChallengeMode({
       ...TEAM,
       requestBody:
         attackModeActiveUntil !== undefined
-          ? { projectId: project_id, attackModeEnabled, attackModeActiveUntil }
-          : { projectId: project_id, attackModeEnabled },
+          ? { projectId: project_id, attackModeEnabled: true, attackModeActiveUntil }
+          : { projectId: project_id, attackModeEnabled: false },
     });
     return JSON.stringify(result);
   },

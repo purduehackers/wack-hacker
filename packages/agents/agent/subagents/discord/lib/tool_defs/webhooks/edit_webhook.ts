@@ -1,21 +1,13 @@
-import {
-  Routes,
-  type RESTPatchAPIWebhookJSONBody,
-  type RESTPatchAPIWebhookResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTPatchAPIWebhookJSONBody } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import {
-  channelId,
-  discordSnowflakeSchema,
-  guildChannel,
-  guildWebhook,
-  httpUrl,
-  imageDataUri,
-  summarizeWebhook,
-} from "../../constants.ts";
+import { guildChannel } from "../../channels.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
+import { channelId, discordSnowflakeSchema, httpUrl } from "../../constants.ts";
+import { imageDataUri } from "../../images.ts";
+import { webhookSchema, guildWebhook, summarizeWebhook } from "../../webhooks.ts";
 
 export const edit_webhook = defineTool({
   access: { risk: "destructive" },
@@ -28,20 +20,25 @@ export const edit_webhook = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    await guildWebhook(rest, input.webhook_id);
-    if (input.channel_id !== undefined) await guildChannel(rest, input.channel_id);
-    const avatar = input.avatar === undefined ? undefined : await imageDataUri(input.avatar);
-    return summarizeWebhook(
-      discordObject<RESTPatchAPIWebhookResult>(
-        await rest.patch(Routes.webhook(input.webhook_id), {
-          body: compact<RESTPatchAPIWebhookJSONBody>({
-            name: input.name,
-            avatar,
-            channel_id: input.channel_id,
-          }),
+    const webhook = await guildWebhook(rest, input.webhook_id);
+    if (Result.isError(webhook)) return webhook;
+    if (input.channel_id !== undefined) {
+      const channel = await guildChannel(rest, input.channel_id);
+      if (Result.isError(channel)) return channel;
+    }
+    const avatar =
+      input.avatar === undefined ? Result.ok(undefined) : await imageDataUri(input.avatar);
+    if (Result.isError(avatar)) return avatar;
+    return discordResponse(
+      webhookSchema,
+      await rest.patch(Routes.webhook(input.webhook_id), {
+        body: compact<RESTPatchAPIWebhookJSONBody>({
+          name: input.name,
+          avatar: avatar.value,
+          channel_id: input.channel_id,
         }),
-        "edit webhook",
-      ),
-    );
+      }),
+      "edit webhook",
+    ).map(summarizeWebhook);
   },
 });

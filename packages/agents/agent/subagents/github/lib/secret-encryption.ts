@@ -6,11 +6,8 @@ import { u32, u8 } from "@noble/hashes/utils.js";
 /**
  * NaCl sealed-box encryption for the GitHub Actions secrets API.
  *
- * GitHub will not accept a secret in the clear: the value must arrive sealed to
- * the repository's or organization's public key, which is `crypto_box_seal`
- * from libsodium. Nothing in the runtime ships libsodium, so the three
- * primitives it composes — X25519, HSalsa20, XSalsa20-Poly1305 — are assembled
- * here from `@noble`. This is the only place plaintext secret material exists.
+ * GitHub requires a sealed box for the repository or organization public key.
+ * The runtime uses the Noble libraries to implement the libsodium wire format.
  */
 
 // NaCl "expand 32-byte k" sigma constant

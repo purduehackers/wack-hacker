@@ -1,39 +1,45 @@
 /**
- * Validated environment for the agent deployment.
- *
- * Integration credentials remain optional at process start so local discovery
- * works without production access. Each capability fails closed when its own
- * required configuration is absent. A bare model id routes through the Vercel
- * AI Gateway and authenticates with project OIDC.
- *
- * The bot-container block at the bottom is different in kind from everything
- * above it. Those values are not read by reasoning or by any tool: they exist
- * to be injected into the Sandbox that `agent/schedules/bot-supervisor.ts`
- * starts. Keeping them optional here and required in
- * `bot/supervisor-config.ts` is what lets this deployment run normally with
- * supervision switched off.
+ * @fileoverview Validate agent settings at startup. Each integration checks its optional
+ * credentials on first use so local discovery works without production access.
+ * The supervisor checks the separate bot credentials before starting a sandbox.
  */
 
+import { badgeEnvironment, validateBadgeEnvironment } from "@repo/shared/env/badges";
+import { digestPinnedImage } from "@repo/shared/formats";
 import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
 
 const secret = z.string().min(1);
-/** Identifiers pasted into a dashboard pick up stray whitespace; slugs never contain it. */
+/** Trim stray whitespace from dashboard input. */
 const identifier = z.string().trim().min(1);
-/** Every URL below addresses an HTTP endpoint; a non-HTTP scheme is a misconfiguration. */
+/** Limit service endpoints to HTTP and HTTPS. */
 const httpUrl = z.url({ protocol: /^https?$/u });
 /** Decimal string in, unit fraction out — unlike `z.coerce.number`, which accepts `" 0x10 "`. */
 const unitFraction = z.codec(z.string().regex(z.regexes.number), z.number().min(0).max(1), {
   decode: (value) => Number.parseFloat(value),
   encode: (value) => value.toString(),
 });
-/** Digest-pinned container reference. A mutable tag has no digest and is rejected. */
-const digestPinnedImage = z.stringFormat("digest-pinned-image", /@sha256:[a-f0-9]{64}$/u);
+
+// Discovery builds can omit credentials. Keep schedule ownership explicit even when secrets are absent.
+const schedules = z.object({
+  AGENT_MAINTENANCE_ENABLED: z.stringbool().default(true),
+  BUFFER_SNAPSHOTS_ENABLED: z.stringbool().default(false),
+  BOT_SANDBOX_ENABLED: z
+    .stringbool({ truthy: ["true"], falsy: ["false"], case: "sensitive" })
+    .default(false),
+});
+const skipValidation = process.env["SKIP_ENV_VALIDATION"] === "1";
 
 export const env = createEnv({
   server: {
+    ...schedules.shape,
     /** Bearer the bot must present on every inbound channel route. */
     AGENT_INGRESS_SECRET: secret,
+    /** Local fixtures can name the running deployment without Vercel metadata. */
+    AGENT_EXECUTION_ID: identifier.optional(),
+    AGENT_EXECUTION_TARGETS: identifier.optional(),
+    VERCEL_DEPLOYMENT_ID: identifier.optional(),
+    VERCEL: identifier.optional(),
     /** Where to wake the bot for durable parked/render markers. */
     BOT_URL: httpUrl,
     /** Bearer the agent presents to the bot. */
@@ -50,7 +56,7 @@ export const env = createEnv({
     SENTRY_TRACES_SAMPLE_RATE: unitFraction.optional(),
     SENTRY_RELEASE: identifier.optional(),
 
-    /** Optional Phase-3/4 integration credentials; tools deny when absent. */
+    /** Each tool checks its integration credentials before use. */
     GLOBAL_CONFIG: httpUrl.optional(),
     CLOUDFLARE_API_TOKEN: secret.optional(),
     CLOUDFLARE_ACCOUNT_ID: identifier.optional(),
@@ -73,10 +79,8 @@ export const env = createEnv({
     HUNTER_API_KEY: secret.optional(),
     BUFFER_API_KEY: secret.optional(),
     BUFFER_ORGANIZATION_IDS: identifier.optional(),
-    BUFFER_SNAPSHOTS_ENABLED: z.stringbool().default(false),
     ARTIFACT_READ_WRITE_TOKEN: secret.optional(),
     ARTIFACT_PUBLIC_READ_WRITE_TOKEN: secret.optional(),
-    CHART_ATTACHMENTS_ENABLED: z.stringbool().default(false),
     /**
      * Release upload and source maps, managed by the Vercel Sentry integration.
      * Its scopes are `project:read`, `project:releases`, `project:write` — the
@@ -91,21 +95,14 @@ export const env = createEnv({
     PHACK_TOKEN: secret.optional(),
     PHACK_URL: httpUrl.default("https://phack.rs"),
 
-    /**
-     * Bot Sandbox supervision. Off by default; enabling it without the full
-     * bot-container set below fails the reconcile loudly rather than starting
-     * a half-configured bot.
-     */
-    BOT_SANDBOX_ENABLED: z
-      .stringbool({ truthy: ["true"], falsy: ["false"], case: "sensitive" })
-      .default(false),
-    /** Digest-pinned VCR reference. Mutable tags are rejected. */
+    /** Immutable VCR image digest. */
     BOT_IMAGE: digestPinnedImage.optional(),
-    /** Injected into the bot container; never read by this process. */
+    /** Only the bot container uses these credentials. */
     DISCORD_BOT_TOKEN: secret.optional(),
     DISCORD_BOT_CLIENT_ID: secret.optional(),
     AGENT_URL: httpUrl.optional(),
     DASHBOARD_GLOBAL_CONFIG: secret.optional(),
+    ...badgeEnvironment,
     COMMIT_OVERFLOW_SECRET: z.string().min(32).optional(),
     COMMIT_OVERFLOW_PREVIEW: secret.optional(),
     SHIP_API_KEY: secret.optional(),
@@ -114,32 +111,22 @@ export const env = createEnv({
     AI_GATEWAY_API_KEY: secret.optional(),
     INSTAGRAM_USER_ID: identifier.optional(),
     INSTAGRAM_ACCESS_TOKEN: secret.optional(),
-    /**
-     * Omit `VERCEL_TOKEN` to use the deployment's OIDC identity for the Sandbox
-     * API. `VERCEL_PROJECT_ID` is injected by Vercel itself, so its presence
-     * means nothing about intent — only the token does.
-     */
+    /** Omit VERCEL_TOKEN for OIDC. Vercel supplies a project ID in either mode. */
     VERCEL_TOKEN: secret.optional(),
     VERCEL_TEAM_ID: secret.optional(),
     VERCEL_PROJECT_ID: secret.optional(),
   },
-  runtimeEnv: process.env,
+  createFinalSchema: (shape) => z.object(shape).superRefine(validateBadgeEnvironment),
+  runtimeEnv: skipValidation ? { ...process.env, ...schedules.parse(process.env) } : process.env,
   emptyStringAsUndefined: true,
-  skipValidation: process.env["SKIP_ENV_VALIDATION"] === "1",
+  skipValidation,
 });
 
 export type AgentEnv = typeof env;
 
-/**
- * Turso connection settings, in the shape `getDb`/`createClient` take.
- *
- * `TURSO_AUTH_TOKEN` is optional and `exactOptionalPropertyTypes` refuses a
- * present-but-undefined key, so the conditional spread is mandatory rather than
- * stylistic — which is why four call sites had each written their own copy.
- */
-export function tursoConfig(): { readonly url: string; readonly authToken?: string } {
-  return {
-    url: env.TURSO_DATABASE_URL,
-    ...(env.TURSO_AUTH_TOKEN === undefined ? {} : { authToken: env.TURSO_AUTH_TOKEN }),
-  };
+/** Turso accepts local database URLs without an auth token. */
+export function tursoConfig() {
+  const url = env.TURSO_DATABASE_URL;
+  const authToken = env.TURSO_AUTH_TOKEN;
+  return authToken === undefined ? { url } : { url, authToken };
 }

@@ -39,12 +39,12 @@ weeks, so they are for looking at now, not for embedding in anything durable.
 
 Reachable without loading a skill.
 
-| Tool                 | Risk | Role   | What it does                                        |
-| -------------------- | ---- | ------ | --------------------------------------------------- |
-| `get_file`           | read | public | Get a Figma file's metadata and document structure. |
-| `list_project_files` | read | public | List files in a specific project.                   |
-| `list_projects`      | read | public | List all projects in the team.                      |
-| `search_files`       | read | public | Search for files by name across all team projects.  |
+| Tool                 | Risk | Role      | What it does                                        |
+| -------------------- | ---- | --------- | --------------------------------------------------- |
+| `get_file`           | read | organizer | Get a Figma file's metadata and document structure. |
+| `list_project_files` | read | organizer | List files in a specific project.                   |
+| `list_projects`      | read | organizer | List all projects in the team.                      |
+| `search_files`       | read | organizer | Search for files by name across all team projects.  |
 
 ## `comments`
 
@@ -56,22 +56,22 @@ List, create, and delete comments and reactions on files.
 | `create_comment`  | write       | organizer | Post a comment on a Figma file.                          |
 | `delete_comment`  | destructive | organizer | Delete a comment from a Figma file.                      |
 | `delete_reaction` | destructive | organizer | Remove an emoji reaction from a comment on a Figma file. |
-| `list_comments`   | read        | public    | List comments on a Figma file.                           |
+| `list_comments`   | read        | organizer | List comments on a Figma file.                           |
 
 ## `components`
 
 Browse published components, component sets, and styles across the team and files.
 
-| Tool                       | Risk | Role   | What it does                                                          |
-| -------------------------- | ---- | ------ | --------------------------------------------------------------------- |
-| `get_component`            | read | public | Get full details of a published component by its key.                 |
-| `get_component_set`        | read | public | Get full details of a published component set by its key.             |
-| `get_style`                | read | public | Get full details of a published style by its key.                     |
-| `list_file_components`     | read | public | List components in a specific Figma file.                             |
-| `list_file_styles`         | read | public | List styles in a specific Figma file.                                 |
-| `list_team_component_sets` | read | public | List published component sets (variant groups) across the team.       |
-| `list_team_components`     | read | public | List published components across the team.                            |
-| `list_team_styles`         | read | public | List published styles (colors, text, effects, grids) across the team. |
+| Tool                       | Risk | Role      | What it does                                                          |
+| -------------------------- | ---- | --------- | --------------------------------------------------------------------- |
+| `get_component`            | read | organizer | Get full details of a published component by its key.                 |
+| `get_component_set`        | read | organizer | Get full details of a published component set by its key.             |
+| `get_style`                | read | organizer | Get full details of a published style by its key.                     |
+| `list_file_components`     | read | organizer | List components in a specific Figma file.                             |
+| `list_file_styles`         | read | organizer | List styles in a specific Figma file.                                 |
+| `list_team_component_sets` | read | organizer | List published component sets (variant groups) across the team.       |
+| `list_team_components`     | read | organizer | List published components across the team.                            |
+| `list_team_styles`         | read | organizer | List published styles (colors, text, effects, grids) across the team. |
 
 ## `dev-resources`
 
@@ -81,18 +81,18 @@ Manage dev resource links attached to design nodes.
 | ---------------------- | ----------- | --------- | --------------------------------------------------------------------------------- |
 | `create_dev_resources` | write       | organizer | Attach dev resource links to nodes in a Figma file.                               |
 | `delete_dev_resource`  | destructive | organizer | Delete a dev resource from a Figma file.                                          |
-| `list_dev_resources`   | read        | public    | List dev resources (links to code, docs, etc.) attached to nodes in a Figma file. |
+| `list_dev_resources`   | read        | organizer | List dev resources (links to code, docs, etc.) attached to nodes in a Figma file. |
 | `update_dev_resource`  | write       | organizer | Update an existing dev resource's URL or name.                                    |
 
 ## `nodes`
 
 Inspect specific nodes within a file and export images.
 
-| Tool              | Risk | Role   | What it does                                                                             |
-| ----------------- | ---- | ------ | ---------------------------------------------------------------------------------------- |
-| `get_file_nodes`  | read | public | Get specific nodes from a Figma file by their IDs.                                       |
-| `get_image_fills` | read | public | Get download URLs for all images used as fills in a Figma file (photos, textures, etc.). |
-| `get_images`      | read | public | Export nodes from a Figma file as images.                                                |
+| Tool              | Risk | Role      | What it does                                                                             |
+| ----------------- | ---- | --------- | ---------------------------------------------------------------------------------------- |
+| `get_file_nodes`  | read | organizer | Get specific nodes from a Figma file by their IDs.                                       |
+| `get_image_fills` | read | organizer | Get download URLs for all images used as fills in a Figma file (photos, textures, etc.). |
+| `get_images`      | read | organizer | Export nodes from a Figma file as images.                                                |
 
 ## `variables`
 
@@ -100,17 +100,17 @@ Inspect and modify design variables and collections.
 
 | Tool                      | Risk        | Role      | What it does                                                                                  |
 | ------------------------- | ----------- | --------- | --------------------------------------------------------------------------------------------- |
-| `get_local_variables`     | read        | public    | Get all local variables and variable collections in a Figma file, including unpublished ones. |
-| `get_published_variables` | read        | public    | Get published variables and variable collections in a Figma file.                             |
+| `get_local_variables`     | read        | organizer | Get all local variables and variable collections in a Figma file, including unpublished ones. |
+| `get_published_variables` | read        | organizer | Get published variables and variable collections in a Figma file.                             |
 | `modify_variables`        | destructive | organizer | Bulk create, update, or delete variables and variable collections in a Figma file.            |
 
 ## `versions`
 
 View file version history.
 
-| Tool            | Risk | Role   | What it does                          |
-| --------------- | ---- | ------ | ------------------------------------- |
-| `list_versions` | read | public | List version history of a Figma file. |
+| Tool            | Risk | Role      | What it does                          |
+| --------------- | ---- | --------- | ------------------------------------- |
+| `list_versions` | read | organizer | List version history of a Figma file. |
 
 ## `webhooks`
 

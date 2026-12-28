@@ -1,33 +1,34 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { actionAudit, getDb } from "@repo/shared/db";
 import type { Db, TursoConfig } from "@repo/shared/db";
 import type { AuditDecision } from "@repo/shared/db/enums";
 import { Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { sliceText } from "@repo/shared/text";
+import { Result } from "better-result";
 
 import { createRedactor } from "../json.ts";
 import { countAgentEvent, currentTraceId } from "../telemetry.ts";
 import type { PolicyPrincipal, RiskLevel } from "./types.ts";
 
 const MAX_PREVIEW = 1_000;
+const TRUNCATED = "…[truncated]";
 
-/** Tighter caps than the Eve JSON boundary: the preview lands in a 1000-char column. */
-const redact = createRedactor({
+/** Protect both the audit record and its Discord notification before serialization. */
+export const redactAuditInput = createRedactor({
   sensitiveKey:
     /authorization|cookie|credential|password|secret|token|api[-_]?key|private[-_]?key/iu,
   maxArrayItems: 50,
   maxEntries: 100,
 });
 
-function auditInput(input: unknown): { readonly hash: string; readonly preview: string } {
-  const serialized = JSON.stringify(redact(input)) ?? "null";
+function auditInput(input: unknown) {
+  const serialized = JSON.stringify(redactAuditInput(input)) ?? "null";
   return {
     hash: createHash("sha256").update(serialized).digest("hex"),
     preview:
       serialized.length <= MAX_PREVIEW
         ? serialized
-        : `${serialized.slice(0, MAX_PREVIEW)}…[truncated]`,
+        : `${sliceText(serialized, MAX_PREVIEW - TRUNCATED.length)}${TRUNCATED}`,
   };
 }
 
@@ -39,9 +40,9 @@ export interface ActionAuditRecord {
   readonly tool: string;
   readonly risk: RiskLevel;
   readonly input: unknown;
-  readonly reason?: string;
+  readonly reason?: string | undefined;
   readonly decision: AuditDecision;
-  readonly decidedBy?: string;
+  readonly decidedBy?: string | undefined;
   readonly traceId?: string;
 }
 
@@ -57,6 +58,8 @@ export class AuditStore {
   async record(record: ActionAuditRecord): Promise<Result<void, Transient>> {
     return Result.tryPromise({
       try: async () => {
+        // Keep libSQL off the startup path for turns without tool calls.
+        const { actionAudit, getDb } = await import("@repo/shared/db");
         const protectedInput = auditInput(record.input);
         this.db ??= getDb(this.config);
         await this.db.insert(actionAudit).values({

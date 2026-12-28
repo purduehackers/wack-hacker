@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { payload, wrapPayloadError } from "../../client.ts";
-import { projectUser, userFields } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { userFields } from "../../constants.ts";
+import { projectUser } from "../../projections.ts";
 
 export const create_user = defineTool({
   description:
@@ -10,14 +11,10 @@ export const create_user = defineTool({
   access: { risk: "destructive", minRole: "admin" },
   input: z.strictObject(userFields),
   execute: async ({ email, password, roles }) => {
-    try {
-      const doc = await payload.create({
-        collection: "users",
-        data: { email, password, roles },
-      });
-      return JSON.stringify(projectUser(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const result = await payload.create({
+      collection: "users",
+      data: { email, password, roles },
+    });
+    return result.map((doc) => JSON.stringify(projectUser(doc)));
   },
 });

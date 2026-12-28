@@ -1,9 +1,10 @@
 import { InvalidInput } from "@repo/shared/errors";
+import { Result } from "better-result";
 import Parser from "rss-parser";
 import { z } from "zod";
 
 import { socialRequest } from "../http.ts";
-import { socialPostSchema } from "../types.ts";
+import { socialPostSchema } from "../schemas.ts";
 import type { SocialFetch, SocialPost, SocialSource } from "../types.ts";
 
 interface FeedFields {
@@ -25,25 +26,27 @@ interface FeedSourceOptions {
   readonly feedUrl: string;
 }
 
-function normalizeItem(item: Parser.Item & ItemFields, source: FeedSourceOptions): SocialPost {
+function normalizeItem(
+  item: Parser.Item & ItemFields,
+  source: FeedSourceOptions,
+): Result<SocialPost, InvalidInput> {
+  const invalid = (issue: string) =>
+    new InvalidInput({ subject: `${source.id} item`, issues: [issue] });
   const url = URL.parse(item.link ?? "");
   const allowedHost = source.id === "youtube" ? "www.youtube.com" : "blog.purduehackers.com";
   const published = Date.parse(item.isoDate ?? item.pubDate ?? "");
   if (url?.protocol !== "https:" || url.hostname !== allowedHost || !Number.isFinite(published)) {
-    throw new InvalidInput({
-      subject: `${source.id} item`,
-      issues: ["missing canonical URL or date"],
-    });
+    return Result.err(invalid("missing canonical URL or date"));
   }
   const id = source.id === "youtube" ? url.searchParams.get("v") : (item.guid ?? url.href);
-  if (!id) throw new InvalidInput({ subject: `${source.id} item`, issues: ["missing stable ID"] });
+  if (!id) return Result.err(invalid("missing stable ID"));
   const media = mediaSchema.safeParse(item.media);
   const imageUrl = media.success
     ? media.data["media:thumbnail"]?.[0]?.$.url
     : item.enclosure?.type?.startsWith("image/")
       ? item.enclosure.url
       : undefined;
-  return socialPostSchema.parse({
+  const post = socialPostSchema.safeParse({
     id,
     url: url.href,
     title: item.title ?? `New ${source.name} post`,
@@ -53,6 +56,8 @@ function normalizeItem(item: Parser.Item & ItemFields, source: FeedSourceOptions
     publishedAt: new Date(published).toISOString(),
     imageUrl,
   });
+  if (!post.success) return Result.err(invalid("unexpected post format"));
+  return Result.ok(post.data);
 }
 
 /** One maintained RSS/Atom parser for both feeds, with a bounded native transport. */
@@ -66,36 +71,42 @@ function createFeedSource(options: FeedSourceOptions, request?: SocialFetch): So
     name: options.name,
     profileUrl: options.profileUrl,
     history: "window",
-    read: async (_since) => {
-      const xml = await socialRequest(options.id, new URL(options.feedUrl), request);
-      let feed: FeedFields & Parser.Output<ItemFields>;
-      try {
-        feed = await parser.parseString(xml);
-      } catch {
-        throw new InvalidInput({ subject: `${options.id} feed`, issues: ["invalid RSS/Atom"] });
-      }
-      // YouTube's Atom IDs currently omit the channel ID's leading "UC".
-      const channelIds = new Set([
-        `yt:channel:${options.account}`,
-        `yt:channel:${options.account.slice(2)}`,
-      ]);
-      if (options.id === "youtube" && !channelIds.has(feed.id ?? "")) {
-        throw new InvalidInput({
-          subject: "YouTube feed",
-          issues: ["unexpected channel identity"],
-        });
-      }
-      if (feed.items.length === 0) {
-        throw new InvalidInput({
-          subject: `${options.id} feed`,
-          issues: ["unexpected empty feed"],
-        });
-      }
-      return feed.items.map((item) => normalizeItem(item, options));
-    },
+    read: () =>
+      Result.gen(async function* () {
+        const subject = `${options.id} feed`;
+        const url = URL.parse(options.feedUrl);
+        if (!url) return Result.err(new InvalidInput({ subject, issues: ["invalid feed URL"] }));
+        const xml = yield* Result.await(socialRequest(options.id, url, request));
+        const feed = yield* Result.await(
+          Result.tryPromise({
+            try: () => parser.parseString(xml),
+            catch: () => new InvalidInput({ subject, issues: ["invalid RSS/Atom"] }),
+          }),
+        );
+        // YouTube's Atom IDs currently omit the channel ID's leading "UC".
+        const channelIds = new Set([
+          `yt:channel:${options.account}`,
+          `yt:channel:${options.account.slice(2)}`,
+        ]);
+        if (options.id === "youtube" && !channelIds.has(feed.id ?? "")) {
+          return Result.err(
+            new InvalidInput({
+              subject: "YouTube feed",
+              issues: ["unexpected channel identity"],
+            }),
+          );
+        }
+        if (feed.items.length === 0) {
+          return Result.err(new InvalidInput({ subject, issues: ["unexpected empty feed"] }));
+        }
+        const posts: SocialPost[] = [];
+        for (const item of feed.items) posts.push(yield* normalizeItem(item, options));
+        return Result.ok(posts);
+      }),
   };
 }
 
+/** Read the Purdue Hackers blog feed and reject links outside its host. */
 export function createBlogSource(request?: SocialFetch): SocialSource {
   return createFeedSource(
     {
@@ -109,6 +120,7 @@ export function createBlogSource(request?: SocialFetch): SocialSource {
   );
 }
 
+/** Accept only videos from the Purdue Hackers YouTube channel. */
 export function createYouTubeSource(request?: SocialFetch): SocialSource {
   const account = "UCaiaDVdWSIhv0sIzdiA0l2w";
   return createFeedSource(

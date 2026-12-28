@@ -8,6 +8,7 @@ import { ChannelType } from "discord.js";
 import { defineEvent } from "../framework/events.ts";
 import { wallClockDate } from "../utils/dates.ts";
 
+/** Alert organizers when someone asks for entry to BHEE during Hack Night. */
 export function bheePing(model: Experimental_DecisionModel) {
   return defineEvent({
     name: "bhee-ping",
