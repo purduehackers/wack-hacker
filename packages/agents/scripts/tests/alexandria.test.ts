@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 
 import { DISCORD_IDS } from "@repo/shared/discord";
 import { z } from "zod";
@@ -22,16 +22,16 @@ async function loadArchive() {
     REDIS_URL: "redis://localhost",
   };
   const missing = Object.entries(defaults).filter(([key]) => process.env[key] === undefined);
-  try {
-    for (const [key, value] of missing) process.env[key] = value;
-    return await Promise.all([
-      import("../../agent/lib/policy/core-tools.ts"),
-      import("../../agent/skills/alexandria.ts"),
-      import("../../agent/tools/alexandria.ts"),
-    ]);
-  } finally {
+  // CI skips validation, so the imported env still reads process.env at test time.
+  afterAll(() => {
     for (const [key] of missing) Reflect.deleteProperty(process.env, key);
-  }
+  });
+  for (const [key, value] of missing) process.env[key] = value;
+  return Promise.all([
+    import("../../agent/lib/policy/core-tools.ts"),
+    import("../../agent/skills/alexandria.ts"),
+    import("../../agent/tools/alexandria.ts"),
+  ]);
 }
 
 const [{ isCoreToolVisible }, { skills }, { archiveInput }] = await loadArchive();
