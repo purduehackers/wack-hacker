@@ -2,13 +2,18 @@
 
 import { createHash } from "node:crypto";
 
-import type { RenderProjection, StoredRenderProjection } from "@repo/shared/conversations";
+import type {
+  ConversationStore,
+  RenderProjection,
+  StoredRenderProjection,
+} from "@repo/shared/conversations";
 import { Transient, UpstreamError } from "@repo/shared/errors";
 import { Result } from "@repo/shared/result";
 import { sliceText, splitText } from "@repo/shared/text";
 import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
-import type { RESTPostAPIChannelMessageJSONBody } from "discord.js";
+import { MessageFlags, ComponentType, type RESTPostAPIChannelMessageJSONBody } from "discord.js";
 
+import { approvalKey, approvalReceipt } from "../hitl/components.ts";
 import type { ArtifactLoader } from "./attachments.ts";
 import type { DiscordError, DiscordRest } from "./discord-rest.ts";
 
@@ -21,7 +26,6 @@ const MAX_MESSAGES = 5;
  * end of that range and cannot collide with a chunk.
  */
 const HITL_NONCE_INDEX = MAX_MESSAGES + 1;
-const LIVE_CONTINUES = "-# response continues…";
 const TRUNCATED = "-# response truncated";
 
 /**
@@ -52,8 +56,6 @@ interface RenderInput {
   readonly artifacts?: readonly RenderArtifact[];
   readonly embeds?: readonly RenderEmbed[];
   readonly text: string;
-  readonly activity: string;
-  readonly footer?: string;
   readonly notice?: string;
   readonly components?: NonNullable<RESTPostAPIChannelMessageJSONBody["components"]>;
   readonly mentionUserIds?: readonly string[];
@@ -62,33 +64,8 @@ interface RenderInput {
   readonly terminal: boolean;
 }
 
-function renderBody(input: Omit<RenderInput, "terminal">): string {
-  const sections: string[] = [];
-  if (input.activity !== "") sections.push(`-# ${input.activity}`);
-  // Sits under the agent's own status line: it is a child's report of what it
-  // is doing, which is narrower than what this turn is doing.
-  if (input.subagentActivity !== undefined && input.subagentActivity !== "") {
-    sections.push(`-# ↳ ${input.subagentActivity}`);
-  }
-  if (input.text !== "") sections.push(input.text);
-  if (input.footer !== undefined && input.footer !== "") sections.push(`-# ${input.footer}`);
-  if (input.notice !== undefined && input.notice !== "") sections.push(input.notice);
-  return sections.join("\n");
-}
-
-/**
- * The streaming body alone. The notice that used to be appended here now has its
- * own message, so a mention inside it arrives as a new message and pings.
- */
-function liveChunk(input: RenderInput): string {
-  const { notice: _notice, terminal: _terminal, hitlKey: _hitlKey, ...bodyInput } = input;
-  const body = renderBody(bodyInput);
-  if (body.length <= MAX_MESSAGE_CHARS) return body;
-  return `${sliceText(body, MAX_MESSAGE_CHARS - LIVE_CONTINUES.length - 2)}\n\n${LIVE_CONTINUES}`;
-}
-
 function finalChunks(input: RenderInput): readonly string[] {
-  const chunks = splitText(renderBody(input), MAX_MESSAGE_CHARS);
+  const chunks = splitText(input.text, MAX_MESSAGE_CHARS);
   if (chunks.length <= MAX_MESSAGES) return chunks;
   const visible = chunks.slice(0, MAX_MESSAGES);
   const last = visible.at(-1) ?? "";
@@ -137,6 +114,7 @@ function requestNonce(messageId: string, key: string): string {
 type RenderWriteError = DiscordError | Transient;
 
 interface RendererDeps {
+  readonly latestClaim: () => ReturnType<ConversationStore["hitl"]["latest"]>;
   readonly loadArtifact?: ArtifactLoader;
   readonly rest: DiscordRest;
   readonly channelId: string;
@@ -205,14 +183,13 @@ async function createAnchor(
   const saved = await checkpoint(rendering);
   return Result.isError(saved) || responseMatches
     ? saved
-    : writeAnchor(rendering, content, components, false);
+    : writeAnchor(rendering, content, components);
 }
 
 async function writeAnchor(
   rendering: RenderContext,
   content: string,
   components: NonNullable<RESTPostAPIChannelMessageJSONBody["components"]>,
-  allowRecreate: boolean,
 ): Promise<Result<undefined, RenderWriteError>> {
   const { deps, state } = rendering;
   const contentHash = anchorHash(content, components);
@@ -231,7 +208,7 @@ async function writeAnchor(
     state.anchorContentHash = contentHash;
     return checkpoint(rendering);
   }
-  if (!(allowRecreate && isMissingMessage(edited.error))) {
+  if (!isMissingMessage(edited.error)) {
     return edited;
   }
 
@@ -306,6 +283,23 @@ async function writeOverflow(
   return Result.ok(undefined);
 }
 
+// A V2 message cannot be emptied. Rebuild the same receipt after a crash,
+// and never paint an outcome while the forward to Eve is still ambiguous.
+async function closeApproval(
+  { deps }: RenderContext,
+  key: string,
+  id: string,
+): Promise<Result<undefined, RenderWriteError>> {
+  const claim = await deps.latestClaim();
+  const matching = claim !== undefined && approvalKey(claim.requestId) === key ? claim : undefined;
+  if (matching?.status === "forwarding") {
+    return Result.err(
+      new Transient({ operation: "settle approval", detail: "Waiting for Eve acknowledgement" }),
+    );
+  }
+  return deps.rest.editMessage(deps.channelId, id, "", [approvalReceipt(matching?.receipt)]);
+}
+
 /**
  * Take the controls off the message carrying the current request and forget it.
  *
@@ -324,7 +318,9 @@ async function retireRequestMessage(
   if (state.hitlMessageId === undefined) return Result.ok(undefined);
   const owned = await verifyLease(rendering);
   if (Result.isError(owned)) return owned;
-  const cleared = await deps.rest.clearComponents(deps.channelId, state.hitlMessageId);
+  const cleared = state.hitlRequestKey?.startsWith("approval:")
+    ? await closeApproval(rendering, state.hitlRequestKey, state.hitlMessageId)
+    : await deps.rest.clearComponents(deps.channelId, state.hitlMessageId);
   if (Result.isError(cleared) && !isMissingMessage(cleared.error)) return cleared;
   delete state.hitlMessageId;
   delete state.hitlContentHash;
@@ -398,9 +394,11 @@ async function writeHitl(
   }
 
   const created = await deps.rest.postMessage(deps.channelId, {
-    content,
+    ...(components[0]?.type === ComponentType.Container
+      ? { flags: MessageFlags.IsComponentsV2 }
+      : { content }),
     components,
-    allowed_mentions: { users: [...mentionUserIds] },
+    allowed_mentions: { parse: [], users: [...mentionUserIds] },
     nonce:
       requestKey === undefined
         ? nonce(deps.sourceMessageId, HITL_NONCE_INDEX)
@@ -517,10 +515,6 @@ export function createRenderer(deps: RendererDeps, state: RendererProjection) {
         state.subagentActivity = input.subagentActivity;
       }
       if (!input.terminal) {
-        // The anchor keeps only the streamed body; the request gets its own
-        // message so its mention is delivered as a notification.
-        const anchor = await writeAnchor(rendering, liveChunk(input), [], false);
-        if (Result.isError(anchor)) return anchor;
         return writeHitl(
           rendering,
           input.notice,
@@ -540,7 +534,7 @@ export function createRenderer(deps: RendererDeps, state: RendererProjection) {
         if (Result.isError(hitl)) return hitl;
         return removeStaleOverflow(rendering, 0);
       }
-      const anchor = await writeAnchor(rendering, head, [], true);
+      const anchor = await writeAnchor(rendering, head, []);
       if (Result.isError(anchor)) return anchor;
       const attached = await writeArtifacts(rendering, input.artifacts ?? []);
       if (Result.isError(attached)) return attached;

@@ -138,6 +138,16 @@ async function indexTurn(
   return true;
 }
 
+function replyText(intent: RenderWork["intent"]): string {
+  if (intent.phase === "failed") {
+    return (
+      [intent.text, intent.footer].filter(Boolean).join("\n") || "I couldn't finish this request."
+    );
+  }
+  if (!intent.text && (intent.artifacts?.length || intent.embeds?.length)) return "Here you go.";
+  return intent.text;
+}
+
 async function paint(
   deps: ConversationFlowDeps,
   dispatchId: string,
@@ -159,6 +169,7 @@ async function paint(
   const renderer = createRenderer(
     {
       rest: deps.rest,
+      latestClaim: () => deps.store.hitl.latest(dispatchId),
       loadArtifact: (artifact) => deps.eve.fetchArtifact(artifact, dispatchId),
       channelId: work.target.channelId,
       sourceMessageId: work.target.messageId,
@@ -172,12 +183,11 @@ async function paint(
     work.projection,
   );
   const hitl = work.intent.phase === "streaming" ? renderHitl(work.intent) : undefined;
+  if (hitl !== undefined && hitl.key === undefined) deps.rest.indicateTyping(work.target.channelId);
   const painted = await renderer.write({
     ...(work.intent.artifacts === undefined ? {} : { artifacts: work.intent.artifacts }),
     ...(work.intent.embeds === undefined ? {} : { embeds: work.intent.embeds }),
-    text: work.intent.text,
-    activity: work.intent.activity,
-    ...(work.intent.footer === undefined ? {} : { footer: work.intent.footer }),
+    text: replyText(work.intent),
     ...(hitl?.notice === undefined ? {} : { notice: hitl.notice }),
     ...(hitl === undefined ? {} : { components: hitl.components }),
     ...(hitl === undefined ? {} : { mentionUserIds: hitl.mentionUserIds }),

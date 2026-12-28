@@ -12,6 +12,7 @@ export interface DiscordAuthTarget {
   messageId?: string;
   content?: string;
   dispatchId?: string;
+  approvalDispatchId?: string;
   /** The actual channel or thread where rendering occurs. */
   renderChannelId?: string;
   inputRequestId?: string;
@@ -51,6 +52,9 @@ export function authFor(principal: Principal, target: DiscordAuthTarget): Sessio
       ...(target.occurrenceId === undefined ? {} : { occurrenceId: target.occurrenceId }),
       ...(target.messageId === undefined ? {} : { discordMessageId: target.messageId }),
       ...(target.dispatchId === undefined ? {} : { discordDispatchId: target.dispatchId }),
+      ...(target.approvalDispatchId === undefined
+        ? {}
+        : { approvalDispatchId: target.approvalDispatchId }),
       ...(target.renderChannelId === undefined ? {} : { renderChannelId: target.renderChannelId }),
       ...(target.inputRequestId === undefined
         ? {}

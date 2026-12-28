@@ -25,9 +25,6 @@ import { activeTraceparent } from "../framework/observability.ts";
 import type { ConversationFlow } from "../utils/conversation/index.ts";
 import { stripBotMention } from "../utils/mention.ts";
 
-/** Shown until the agent's first tokens replace it. */
-const PLACEHOLDER = "> Thinking...";
-
 const DELIVERY_FAILURE_NOTICE = `${RECOVERY_TEXT}\n\n${RECOVERY_FOOTER}`;
 
 /** Discord's cap is 100; the author's name and separator take the rest. */
@@ -152,10 +149,9 @@ export function agentChat(deps: AgentChatDeps) {
       const targetId = target.id;
       const traceparent = activeTraceparent();
 
-      // Posted before the agent is even reachable, because the whole point is to
-      // acknowledge instantly. The bot renderer claims it as the anchor; its stable nonce also makes a
-      // fallback create converge if this response was lost.
-      const placeholder = await postPlaceholder(target, message.id);
+      // Native typing gives immediate feedback without reserving a message
+      // above a later approval, answer or follow-up.
+      if (target.isSendable()) await target.sendTyping().catch(() => undefined);
 
       const payload: MessagePayload = {
         kind: inThread ? "followup" : "mention",
@@ -170,35 +166,18 @@ export function agentChat(deps: AgentChatDeps) {
         channel: channelRefOf(message),
         ...threadRefOf(message, thread),
         ...(replyTo === undefined ? {} : { replyTo }),
-        ...(placeholder === undefined ? {} : { anchorMessageId: placeholder.id }),
         ...(traceparent === undefined ? {} : { traceparent }),
       };
 
       const submitted = await deps.agent.submit(payload);
-      if (Result.isError(submitted) && placeholder !== undefined) {
-        await placeholder.edit(DELIVERY_FAILURE_NOTICE).catch(() => undefined);
+      if (Result.isError(submitted) && target.isSendable()) {
+        await target
+          .send({ content: DELIVERY_FAILURE_NOTICE, allowedMentions: { parse: [] } })
+          .catch(() => undefined);
       }
       return submitted;
     },
   });
-}
-
-async function postPlaceholder(
-  target: Message["channel"],
-  sourceMessageId: string,
-): Promise<Message | undefined> {
-  if (!target.isSendable()) return undefined;
-  try {
-    const posted = await target.send({
-      content: PLACEHOLDER,
-      nonce: `${sourceMessageId}:0`,
-      enforceNonce: true,
-      allowedMentions: { parse: [] },
-    });
-    return posted;
-  } catch {
-    return undefined;
-  }
 }
 
 /**

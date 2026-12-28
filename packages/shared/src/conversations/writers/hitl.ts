@@ -12,6 +12,7 @@
 
 import { z } from "zod";
 
+import { discordSnowflake } from "../../formats.ts";
 import { jsonCodec } from "../../json.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import { evalFlag } from "../io.ts";
@@ -32,9 +33,16 @@ const FORWARDING_TTL_MS = 90 * 1_000;
 /** Once answered, the claim is a record and outlives any plausible re-click. */
 const ANSWERED_TTL_SECONDS = 7 * 24 * 60 * 60;
 
+const approvalReceipt = z.object({
+  userId: discordSnowflake,
+  approved: z.boolean(),
+  prompt: z.string().min(1).max(2000),
+});
+
 const hitlClaimSchema = z.object({
   revision: z.int().positive(),
-  requestId: z.string().min(1).max(128),
+  requestId: z.string().min(1).max(512),
+  receipt: approvalReceipt.optional(),
   interactionId: z.string().min(1).max(32),
   status: z.enum(["forwarding", "accepted"]),
 });
@@ -86,16 +94,23 @@ export interface HitlClaimInput {
   readonly requestId: string;
   readonly recipientUserId: string;
   readonly interactionId: string;
+  readonly receipt?: z.output<typeof approvalReceipt>;
 }
 
 /** `taken` means somebody else got there first; `stale` means the question moved on. */
 export type HitlClaim = "acquired" | "taken" | "stale";
 
 export class HitlWriter {
-  private readonly redis: Pick<RedisClient, "eval">;
+  private readonly redis: Pick<RedisClient, "get" | "eval">;
 
-  constructor(redis: Pick<RedisClient, "eval">) {
+  constructor(redis: Pick<RedisClient, "get" | "eval">) {
     this.redis = redis;
+  }
+
+  /** Reconcile a card when the renderer runs before or after the click handler. */
+  async latest(dispatchId: string) {
+    const value = await this.redis.get(hitlClaimKey(dispatchId));
+    return value === undefined || value === null ? undefined : hitlClaimSchema.parse(value);
   }
 
   /** Take the right to answer this question, or say why not. */
@@ -116,6 +131,7 @@ export class HitlWriter {
           revision: input.revision,
           requestId: input.requestId,
           interactionId: input.interactionId,
+          ...(input.receipt === undefined ? {} : { receipt: input.receipt }),
           status: "forwarding",
         }),
         FORWARDING_TTL_MS,

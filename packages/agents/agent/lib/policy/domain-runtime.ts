@@ -19,6 +19,8 @@ import type { ApprovalContext, ApprovalStatus, ToolContext } from "eve/tools";
 import { z } from "zod";
 
 import { assertToolOutput, type JsonValue } from "../serialization.ts";
+import { providerInput } from "./approval-copy.ts";
+import { approvalScope } from "./approval-record.ts";
 import type { DomainToolName, DomainToolRegistry, DomainToolSpec } from "./domain-tools.ts";
 import { decideCapability } from "./engine.ts";
 import { requirePrincipal } from "./principal.ts";
@@ -189,14 +191,24 @@ async function requestSecondPartyApproval<R extends DomainToolRegistry>(
   principal: PolicyPrincipal,
 ): Promise<ApprovalStatus> {
   const descriptor = descriptorOf(adapter, name);
-  const stored = await getApprovalPolicyStore().putSecondParty(ctx.session.id, ctx.callId, {
-    requesterUserId: principal.userId,
-    mode: "second-party",
-    minApproverRole: expectedApproverRole(descriptor.minRole),
-    tool: name,
-    risk: descriptor.risk,
-  });
-  const entry = { adapter, principal, name, input: ctx.toolInput, decidedBy: undefined };
+  const stored = await getApprovalPolicyStore().putSecondParty(
+    approvalScope(ctx.session.id, ctx.session.auth.current?.attributes),
+    ctx.callId,
+    {
+      requesterUserId: principal.userId,
+      mode: "second-party",
+      minApproverRole: expectedApproverRole(descriptor.minRole),
+      tool: name,
+      risk: descriptor.risk,
+    },
+  );
+  const entry = {
+    adapter,
+    principal,
+    name,
+    input: providerInput(ctx.toolInput),
+    decidedBy: undefined,
+  };
   if (Result.isError(stored)) {
     await recordAudit({ ...entry, decision: AuditDecision.Denied });
     return { type: "denied", reason: "Second-party approval policy could not be persisted." };
@@ -220,7 +232,7 @@ async function approvalFor<R extends DomainToolRegistry>(
     adapter,
     principal: principal.value,
     name,
-    input: ctx.toolInput,
+    input: providerInput(ctx.toolInput),
     decidedBy: undefined,
   };
   if (Result.isError(decision) || !decision.value.execute || decision.value.approve === "deny") {
@@ -263,14 +275,20 @@ async function executionAuthorityOf<R extends DomainToolRegistry>(
   const attributes = ctx.session.auth.current?.attributes;
 
   const requesterId = z.string().safeParse(attributes?.approvalRequesterId).data;
-  if (requesterId === undefined) return { principal: current.value };
+  if (requesterId === undefined) {
+    if (descriptorOf(adapter, name).confirmation === Confirmation.SecondParty) return undefined;
+    return { principal: current.value };
+  }
   const freshMemberRoles = z
     .array(z.string())
     .safeParse(attributes?.approvalRequesterMemberRoles).data;
   if (freshMemberRoles === undefined) return undefined;
 
   const descriptor = descriptorOf(adapter, name);
-  const policy = await getApprovalPolicyStore().read(ctx.session.id, ctx.callId);
+  const policy = await getApprovalPolicyStore().read(
+    approvalScope(ctx.session.id, ctx.session.auth.current?.attributes),
+    ctx.callId,
+  );
   if (
     Result.isError(policy) ||
     policy.value === undefined ||
@@ -423,7 +441,7 @@ export function createDomainRuntime<const R extends DomainToolRegistry>(
       approvalFor(adapter, name, ctx),
     descriptorForTool: (name: Name): CapabilityDescriptor => descriptorOf(adapter, name),
     executeTool: (name: Name, input: unknown, ctx: ToolContext): Promise<unknown> =>
-      executeToolFor(adapter, name, input, ctx),
+      executeToolFor(adapter, name, providerInput(input), ctx),
     isToolName: (value: string): value is Name => hasToolName(adapter, value),
     subagentDescriptor,
     visibleToolNames: (

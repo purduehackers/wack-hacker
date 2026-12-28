@@ -1,6 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import { approvalFields } from "../lib/policy/approval-copy.ts";
 import { approveScheduleMutation, requireScheduleMutationOwner } from "../lib/schedule/owner.ts";
 import { getScheduleStore } from "../lib/schedule/store.ts";
 import { storedJson } from "../lib/schema.ts";
@@ -34,6 +35,7 @@ export default defineTool({
   description:
     "Schedule a prompt for this Discord destination, either once at an explicit ISO time or on a five-field cron in an IANA timezone.",
   inputSchema: z.strictObject({
+    ...approvalFields,
     description: z.string().trim().min(1).max(256),
     prompt: z.string().trim().min(1).max(8_000),
     schedule,

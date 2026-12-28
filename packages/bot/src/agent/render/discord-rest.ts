@@ -15,6 +15,7 @@ import type {
   RESTPatchAPIChannelMessageJSONBody,
   RESTPostAPIChannelMessageJSONBody,
 } from "discord.js";
+import { ComponentType } from "discord.js";
 import { z } from "zod";
 
 import { synchronizeAttachments, type ArtifactLoader } from "./attachments.ts";
@@ -105,7 +106,18 @@ function messageDelete(rest: RestClient) {
 }
 
 export function createDiscordRest(rest: RestClient) {
+  const typing = new Set<string>();
   return {
+    // Refresh Discord's ten-second typing indicator only while a turn is
+    // making progress. A failed indicator should never delay a real reply.
+    indicateTyping(channelId: string) {
+      if (typing.has(channelId)) return;
+      typing.add(channelId);
+      setTimeout(() => typing.delete(channelId), 8000).unref();
+      void rest
+        .post(`/channels/${channelId}/typing`, { signal: AbortSignal.timeout(2500) })
+        .catch(() => undefined);
+    },
     syncAttachments: attachmentSync(rest),
     setEmbeds: embedSync(rest),
     postMessage: async (
@@ -132,7 +144,11 @@ export function createDiscordRest(rest: RestClient) {
       Result.tryPromise({
         try: async () => {
           await rest.patch(`/channels/${channelId}/messages/${messageId}`, {
-            body: { content, components, allowed_mentions: { parse: [] } },
+            body: {
+              ...(components[0]?.type === ComponentType.Container ? {} : { content }),
+              components,
+              allowed_mentions: { parse: [] },
+            },
             signal: AbortSignal.timeout(30_000),
           });
           return undefined;
