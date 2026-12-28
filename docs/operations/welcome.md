@@ -14,10 +14,12 @@ Wack Hacker sends a welcome DM to each new human member of Purdue Hackers after 
 1. **Welcome.** The first DM offers **Just Looking Around**, **Meet People**, **Hack Night** and **Work on a Project**.
 2. **Personalize.** Each choice changes the interests question. Pick several interests, choose **Surprise Me** or answer in chat. A single message can supply both the reason for joining and interests.
 3. **Show a project.** The member gets one project with a link to the maker's post and an image when available. The Hack Night route also includes the next published event or the calendar during breaks.
-4. **Get involved.** **Get Event Emails** opens a form. The events site's `POST /api/weekly` endpoint sends a setup link. The member follows it, enables weekly recommendations, chooses interests and saves. The transcript records the action as `email`. **Skip for Now** and a successful request both advance to the same introduction prompt. A failed request leaves retry and skip available.
-5. **Start a conversation.** **Introduce Yourself** opens [#introductions](https://discord.com/channels/772576325897945119/1182158612454449282). The member writes their own post. Wack suggests including their name, a personal detail, something they are making or want to try, and a question someone can answer. Once they post, Wack sends one follow-up when it finds a recent introduction with shared interests, favoring posts without a thread on ties. If no match is available, Wack edits the existing DM to point to the channel. A human response to the member's introduction updates the DM with the actual reply. After the member answers back, Wack suggests meeting in person at Hack Night.
+4. **Get involved.** **Get Event Emails** opens a form. The events site's `POST /api/weekly` endpoint sends a setup link. The member follows it, enables weekly recommendations, chooses interests and saves. The transcript records the action as `email`. **Skip to Introductions** and a successful request both advance to the same introduction prompt. A failed request leaves retry and skip available.
+5. **Start a conversation.** **Introduce Yourself** opens [#introductions](https://discord.com/channels/772576325897945119/1182158612454449282). The member writes their own post. Wack suggests including their name, a personal detail, something they are making or want to try, and a question someone can answer. Once they post, Wack sends one follow-up when it finds a recent introduction with shared interests, favoring posts without a thread on ties. During quiet periods, Wack can instead link directly to a matching project discussion in #ship. Without either match, Wack edits the DM to point to the channel. A human response to the member's introduction updates the DM with the actual reply. After the member answers back, Wack suggests meeting in person at Hack Night.
 
-If someone introduces themselves early, Wack remembers that and skips the redundant invitation after the email decision. After the match, further activity updates the existing DM quietly. Wack never posts on the member's behalf.
+If a member gets a project and goes quiet, Wack offers one more invitation to introduce themselves after 24 hours. The reminder runs every 15 minutes from 10 am through 7:45 pm Indiana time. New DM turns at the email or intro step move the reminder back a day. The queue drops reminders more than a day overdue. No reminder goes to a member who ignored the first questions, posted publicly, stopped the conversation, left the guild or passed the seven-day mark. A closed form leaves the original email controls available. Posting after this reminder moves the member straight to a conversation.
+
+If someone introduces themselves before seeing a project, Wack remembers the post and skips the redundant invitation after the email decision. If they post during email setup, Wack goes straight to a conversation and still accepts the open form. After the match, further activity updates the existing DM quietly. Wack never posts on the member's behalf.
 
 A free-text answer uses Wack's configured model with the last six welcome turns and the member's current choices. The model has no organizer tools. Wack supplies project and event links. Buttons work if the model is unavailable.
 
@@ -25,9 +27,17 @@ For each recommendation, Wack reads up to 100 recent posts in the relevant chann
 
 Members can chat for seven days after joining. Typing `stop` or leaving the server ends the welcome conversation. Email preferences are managed separately. A welcome session has a random ID. Redis holds the active member mapping. Turso keeps the conversation and milestones after the mapping expires.
 
+## Why these steps
+
+- [Duolingo's onboarding experiments](https://review.firstround.com/the-tenets-of-a-b-testing-from-duolingos-master-growth-hacker/) found that letting people try a lesson first helped signup. Here the first payoff is seeing something another student made before being asked for an email.
+- A [French Wikipedia field experiment](https://citizensandtech.org/2021/09/welcome-french-wikipedia/) detected no improvement in first edits from a welcome alone. A [Teahouse invitation experiment](https://opensym.org/blog/2020/01/22/evaluating-the-impact-of-the-wikipedia-teahouse-on-newcomer-socialization-and-retention/) found a retention benefit among people who had already started contributing. Wack follows a post with a concrete invitation to a conversation.
+- [Pethig and colleagues](https://aisel.aisnet.org/misq/vol49/iss2/16/) found that prompting existing members to engage helped newcomers return. Routing new members toward introductions without threads gives them a chance to provide that first reply for one another.
+
+These are hypotheses for Purdue Hackers. Track the member's actions and the community's response separately.
+
 ## Inspect the funnel
 
-The primary metric is the share of new members who have a two-way exchange about their introduction within seven days. Compare `intro_conversation` to `joined`, then inspect where members dropped out. Each session contributes at most one row per milestone. The query groups by join date in UTC.
+The primary metric is the share of new members who have a two-way exchange within seven days. Count each member once if they respond to a human reply on their introduction or receive a direct reply after starting a conversation in a suggested discussion. Divide by all eligible joins, including blocked DMs. Each session contributes at most one row per milestone. The query groups by join date in UTC.
 
 `sent` means Discord accepted the DM. `answered` records a member response and `recommended` records a suggestion delivered by Wack. `email_requested` means the events site accepted the request for a setup link. Only the events site knows whether the member saved their subscription. The project and email offer appear together. The milestones measure delivery. Discord does not report whether a member reads the DM or follows a link. An introduction can happen independently at any point.
 
@@ -47,22 +57,26 @@ SELECT date(j.at / 1000, 'unixepoch') AS join_day,
        count(*) FILTER (WHERE m.milestone = 'email_requested') AS email_requested,
        count(*) FILTER (WHERE m.milestone = 'email_failed') AS email_failed,
        count(*) FILTER (WHERE m.milestone = 'intro_invited') AS intro_invited,
+       count(*) FILTER (WHERE m.milestone = 'intro_reminded') AS intro_reminded,
        count(*) FILTER (WHERE m.milestone = 'introduced') AS introduced,
        count(*) FILTER (WHERE m.milestone = 'peer_suggested') AS peer_suggested,
+       count(*) FILTER (WHERE m.milestone = 'project_discussion') AS project_discussion,
        count(*) FILTER (WHERE m.milestone = 'peer_contacted') AS peer_contacted,
+       count(*) FILTER (WHERE m.milestone = 'peer_replied') AS peer_replied,
        count(*) FILTER (WHERE m.milestone = 'intro_reply') AS intro_reply,
        count(*) FILTER (WHERE m.milestone = 'intro_conversation') AS intro_conversation,
        count(*) FILTER (WHERE m.milestone = 'posted') AS posted,
        count(*) FILTER (WHERE m.milestone = 'received_reply') AS received_reply,
+       count(*) FILTER (WHERE m.milestone = 'week_two_post') AS week_two_post,
        count(*) FILTER (WHERE m.milestone = 'returned') AS returned
 FROM welcome_milestones j JOIN welcome_milestones m USING (session)
 WHERE j.milestone = 'joined'
 GROUP BY join_day ORDER BY join_day DESC;
 ```
 
-`introduced` counts a top-level post in #introductions. `intro_reply` counts another human responding to that post inline or in its public thread. `intro_conversation` counts the original author writing back after the response. These measure participation, not the quality of the text.
+`introduced` counts a top-level post in #introductions. `intro_reply` counts another human responding to that post inline or in its public thread. `intro_conversation` counts the original author writing back after the response. A post in a recommended discussion counts as `peer_contacted`. Only a direct reply to that post from another person counts as `peer_replied`. These measure participation. Review the substance of conversations separately.
 
-Public activity counts independently of DM delivery. `posted` counts a public message. `received_reply` counts an explicit Discord reply or a response in the introduction thread. `returned` counts a public message on a later Indiana calendar day. Measurements stop seven days after joining or on departure. Compare cohorts after the full week has elapsed.
+Public activity counts independently of DM delivery. `posted` counts a public message. `received_reply` counts an explicit Discord reply or a response in the introduction thread. `returned` counts a public message on a later Indiana calendar day. Only `week_two_post` extends past seven days. It counts a public message between 7 and 14 elapsed days from joining. Redis retains the cohort mapping during that time. Leaving ends tracking. This is a stricter measure than [Discord's return visits](https://discord.com/community/using-insights-to-improve-community-growth-engagement). Compare cohorts after the relevant window has elapsed.
 
 ## Inspect a conversation
 
@@ -95,7 +109,10 @@ WITH members AS (
          max(milestone = 'peer_suggested') AS suggested,
          max(milestone = 'peer_contacted') AS contacted,
          max(milestone = 'intro_reply') AS replied,
-         max(milestone = 'intro_conversation') AS exchanged
+         max(milestone = 'intro_conversation') AS exchanged,
+         max(milestone = 'peer_replied') AS answered_contact,
+         max(milestone = 'intro_reminded') AS reminded,
+         max(milestone = 'week_two_post') AS retained
   FROM welcome_milestones
   GROUP BY session HAVING max(milestone = 'joined') = 1
 )
@@ -109,6 +126,9 @@ SELECT coalesce(goal, 'no answer') AS first_goal, count(*) AS joins,
        sum(suggested AND NOT contacted) AS suggested_without_contact,
        sum(introduced AND NOT replied) AS intro_without_reply,
        sum(replied AND NOT exchanged) AS reply_without_return,
-       sum(exchanged) AS conversations
+       sum(reminded AND introduced) AS introduced_after_reminder,
+       sum(contacted AND NOT answered_contact) AS contact_without_direct_reply,
+       sum(exchanged OR answered_contact) AS conversations,
+       sum(retained) AS week_two_post
 FROM members GROUP BY first_goal ORDER BY joins DESC;
 ```

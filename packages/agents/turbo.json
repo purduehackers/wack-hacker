@@ -74,7 +74,8 @@
         "VERCEL_DEPLOYMENT_ID",
         "VERCEL_PROJECT_ID",
         "VERCEL_TEAM_ID",
-        "VERCEL_TOKEN"
+        "VERCEL_TOKEN",
+        "WELCOME_ENABLED"
       ]
     }
   }

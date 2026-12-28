@@ -46,12 +46,12 @@ function buttons(...items: ButtonBuilder[]) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(items);
 }
 
-type Progress = Pick<WelcomeSession, "email" | "social" | "suggestedIntro">;
+type Progress = Pick<WelcomeSession, "email" | "social" | "suggestedPost">;
 
 export interface Suggestion {
   text?: string;
   image?: string | undefined;
-  peer?: { id: string; url: string };
+  peer?: { id: string; url: string; project?: boolean };
 }
 
 interface CardOptions extends Progress {
@@ -68,6 +68,12 @@ export function nextStep(profile: Choices, progress: Progress = {}) {
 }
 
 export type Step = ReturnType<typeof nextStep>;
+
+/** A member can post while the modal is still open on their original project card. */
+export function acceptsEmail(state: WelcomeSession, message: string) {
+  if (state.email === "later") return state.openOffer === message || state.message === message;
+  return state.message === message && nextStep(state.choices, state) === "email";
+}
 
 /** Reject stale buttons, forged selections and mutually exclusive answers. */
 export function choose(profile: Choices, key: string, values: string[]) {
@@ -130,7 +136,21 @@ function introTip(profile: Choices) {
 function invitation(profile: Choices) {
   const topics = topicNames(profile);
   const lead = topics ? `let’s meet some other people into ${topics}!!` : "come meet some people!!";
-  return `${lead}\n\nsay hi in #introductions with your name, a little about yourself, and something you’re making or want to try. ${introTip(profile)}\n\ni’ll update this dm when you post!!`;
+  return `${lead}\n\nsay hi in #introductions with your name, a little about yourself, and something you’re making or want to try.\n\n${introTip(profile)}\n\ni’ll look for someone to meet once you post :)`;
+}
+
+/** One invitation with a concrete conversation starter when a member pauses after the project. */
+export function reminderCard(profile: Choices): ReturnType<typeof welcomeCard> {
+  const topics = topicNames(profile);
+  const lead = topics
+    ? `want to meet someone else into ${topics}?`
+    : "want to meet someone before hack night?";
+  return {
+    content: `hey!! ${lead}\n\ntry sharing your name, a little about yourself and one thing you’d love to make in #introductions. ${introTip(profile)}\n\n-# you can also just chat with me!!`,
+    components: [buttons(link("👋", "Introduce Yourself", introductions))],
+    embeds: [],
+    allowedMentions: { parse: [] },
+  };
 }
 
 function question(profile: Choices, options: CardOptions) {
@@ -167,13 +187,17 @@ function question(profile: Choices, options: CardOptions) {
       };
     case "email":
       return {
-        text: [detail, "want a weekly email when we have workshops or shows coming up?"]
+        text: [
+          detail,
+          "want a heads-up about workshops and shows? we’ll email you once a week when there’s something coming up!!",
+          "then let’s find someone you can build with :)",
+        ]
           .filter(Boolean)
           .join("\n\n"),
         rows: [
           buttons(
             button("email", "📬", "Get Event Emails").setStyle(ButtonStyle.Primary),
-            button("skip", "⏭️", "Skip for Now"),
+            button("skip", "👋", "Skip to Introductions"),
           ),
         ],
       };
@@ -191,7 +215,11 @@ function question(profile: Choices, options: CardOptions) {
           buttons(
             link(
               "💬",
-              options.suggestion?.peer ? "Read Their Intro" : "Meet Someone",
+              options.suggestion?.peer?.project
+                ? "Join the Discussion"
+                : options.suggestion?.peer
+                  ? "Read Their Intro"
+                  : "Meet Someone",
               options.suggestion?.peer?.url ?? introductions,
             ),
           ),
@@ -202,7 +230,7 @@ function question(profile: Choices, options: CardOptions) {
       const url =
         target?.kind === "reply" ? `${server}/${target.channel}/${target.message}` : introductions;
       return {
-        text: "someone replied to your intro!! go see what they said :)",
+        text: "someone replied to your intro!! see what they said and ask them about something you’re curious about :)",
         rows: [buttons(link("💬", "Read Their Reply", url))],
       };
     }
@@ -228,7 +256,7 @@ export function welcomeCard(profile: Choices, options: CardOptions = {}) {
       options.social &&
       options.email === "requested" &&
       !options.reply &&
-      !options.suggestedIntro &&
+      !options.suggestedPost &&
       !options.suggestion?.peer
         ? "-# remember to save your email settings from the link in your inbox!!"
         : "",
@@ -236,7 +264,10 @@ export function welcomeCard(profile: Choices, options: CardOptions = {}) {
     ]
       .filter(Boolean)
       .join("\n\n"),
-    components: prompt.rows,
+    components:
+      options.email === "later"
+        ? [...prompt.rows, buttons(button("email", "📬", "Get Event Emails"))]
+        : prompt.rows,
     embeds: image ? [new EmbedBuilder().setImage(image)] : [],
     allowedMentions: { parse: [] },
   };

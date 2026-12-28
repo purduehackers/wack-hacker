@@ -6,6 +6,7 @@ import { Result } from "better-result";
 import { escapeMarkdown } from "discord.js";
 
 import {
+  acceptsEmail,
   choose,
   nextStep,
   normalizeFields,
@@ -57,7 +58,11 @@ function declines(input: Input) {
 async function interpret(deps: WelcomeDeps, state: WelcomeSession, input: Input): Promise<Answer> {
   if (input.via === "form")
     return { choices: state.choices, ...(await submitEmail(deps, state, input.email)) };
-  if (nextStep(state.choices, state) === "email" && declines(input))
+  if (
+    (nextStep(state.choices, state) === "email" ||
+      (input.via === "button" && state.email === "later")) &&
+    declines(input)
+  )
     return {
       choices: state.choices,
       reply: "",
@@ -99,18 +104,25 @@ function emailDecision(answer: Answer, state: WelcomeSession) {
 function delivered(step: Step, suggestion?: Suggestion): Milestone[] {
   if (step === "email" && suggestion?.text) return ["personalized", "recommended", "email_offered"];
   if (step === "intro") return ["intro_invited"];
-  if (step === "introduced" && suggestion?.peer) return ["peer_suggested"];
+  if (step === "introduced" && suggestion?.peer)
+    return suggestion.peer.project ? ["peer_suggested", "project_discussion"] : ["peer_suggested"];
   return [];
 }
 
-/** Only acknowledge the latest card in this user's DM, once per Discord event. */
+function acceptsInput(state: WelcomeSession, input: Input) {
+  if (input.via === "chat") return true;
+  if (input.via === "form" || (input.via === "button" && input.key === "skip"))
+    return acceptsEmail(state, input.message);
+  return input.message === state.message;
+}
+
+/** Check the active card and any outstanding email form, once per Discord event. */
 export async function welcomeTurn(deps: WelcomeDeps, turn: WelcomeTurn) {
   const state = await readSession(deps.redis, turn.user);
   if (!state || state.channel !== turn.channel) return;
   const { input } = turn;
   const before = nextStep(state.choices, state);
-  if (input.via !== "chat" && input.message !== state.message) return;
-  if (input.via === "form" && before !== "email") return;
+  if (!acceptsInput(state, input)) return;
   if ((await deps.redis.set(`welcome:event:${turn.id}`, "1", { nx: true, ex: 604_800 })) !== "OK")
     return;
   if (input.via === "chat" && /^(?:stop|unsubscribe)[.!]?$/iu.test(input.text.trim())) {
@@ -129,7 +141,9 @@ export async function welcomeTurn(deps: WelcomeDeps, turn: WelcomeTurn) {
   const step = nextStep(updated.choices, updated);
   const refresh =
     step !== before ||
-    (input.via === "chat" && (step === "email" || step === "introduced" || step === "connected"));
+    step === "introduced" ||
+    step === "connected" ||
+    (input.via === "chat" && step === "email");
   const suggestion = refresh ? await turn.recommend(updated.choices, step) : undefined;
   const card = welcomeCard(updated.choices, { ...updated, suggestion, reply: answer.reply });
   const current = await readSession(deps.redis, turn.user);
@@ -138,7 +152,8 @@ export async function welcomeTurn(deps: WelcomeDeps, turn: WelcomeTurn) {
   await saveSession(deps.redis, turn.user, {
     ...updated,
     message,
-    suggestedIntro: suggestion?.peer?.id ?? updated.suggestedIntro,
+    openOffer: updated.email === "later" ? updated.openOffer : undefined,
+    suggestedPost: suggestion?.peer?.id ?? updated.suggestedPost,
   });
   const record: WelcomeRecord = {
     kind: "record",
@@ -154,6 +169,8 @@ export async function welcomeTurn(deps: WelcomeDeps, turn: WelcomeTurn) {
   };
   if (answer.milestone) record.milestones.push(answer.milestone);
   await deps.agent.record(record);
+  if (!updated.social && (step === "email" || step === "intro"))
+    await deps.scheduleReminder?.(turn.user, state.session);
 }
 
 export interface SocialUpdate {
@@ -172,7 +189,7 @@ export async function advanceConversation(
   deliver: (
     state: WelcomeSession,
     card: ReturnType<typeof welcomeCard>,
-    mode: "followUp" | "edit",
+    mode: "followUp" | "edit" | "reminder",
   ) => Promise<Result<string, Transient>>,
 ) {
   const state = await readSession(deps.redis, event.user);
@@ -183,6 +200,10 @@ export async function advanceConversation(
   )
     return;
   const updated = { ...state, social: event.social };
+  if (nextStep(state.choices, state) === "email") {
+    updated.email = "later";
+    updated.openOffer = state.message;
+  }
   await saveSession(deps.redis, event.user, updated);
   const step = nextStep(state.choices, updated);
   if (step !== event.social.kind) return;
@@ -202,7 +223,7 @@ export async function advanceConversation(
     await saveSession(deps.redis, event.user, {
       ...updated,
       message,
-      suggestedIntro: suggestion.peer.id,
+      suggestedPost: suggestion.peer.id,
     });
   await deps.agent.record({
     kind: "record",

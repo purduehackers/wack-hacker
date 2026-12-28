@@ -16,13 +16,14 @@ import { topicNames, type Step, type Suggestion } from "./cards.ts";
 
 const topics = {
   software:
-    /\b(apps?|website|software|code|api|programming|compiler|github|llm|linux|ai|cli|library|browser|web|backend)\b/iu,
+    /\b(apps?|websites?|software|code|coding|api|programming|compiler|github|llm|linux|ai|cli|library|browser|web|backend|frontend|python|javascript|typescript|rust)\b/iu,
   hardware:
-    /\b(robots?|pcb|electronics?|hardware|solder|arduino|esp32|cad|sensor|3d.print\w*|gps|drone|motor|circuit|keyboard|firmware)\b/iu,
+    /\b(robot(?:s|ics)?|pcbs?|electronics?|hardware|solder\w*|arduino|esp32|cad|sensors?|3d.print\w*|gps|drones?|motors?|circuits?|keyboards?|firmware|microcontrollers?|raspberry pi|embedded systems)\b/iu,
   design:
-    /\b(art|design\w*|drew|draw\w*|sketch\w*|paint\w*|animat\w*|font|poster|illustrat\w*|video|film|ui|figma)\b/iu,
-  music: /\b(song|music|audio|synth\w*|album|track|beat|guitar|midi|piano)\b/iu,
-  games: /\b(games?|gaming|unity|godot|platformer|unreal|arcade|8-bit)\b/iu,
+    /\b(art|artist|design\w*|drew|draw\w*|sketch\w*|paint\w*|animat\w*|fonts?|posters?|illustrat\w*|video|film|ui|ux|figma|typography|blender|photography)\b/iu,
+  music:
+    /\b(songs?|music\w*|audio|synth\w*|albums?|beats?|guitar|midi|piano|ableton|violin|drums)\b/iu,
+  games: /\b(games?|gamedev|gaming|unity|godot|platformer|unreal|arcade|8-bit|videogames?)\b/iu,
 };
 const ships = `https://discord.com/channels/${DISCORD_GUILD_ID}/${DISCORD_IDS.channels.SHIP}`;
 const MAX_AGE = 90 * 24 * 60 * 60 * 1000;
@@ -109,15 +110,20 @@ export function evergreen(profile: Choices) {
   return "someone here made a paper passport that opens a real door!! it took an app, an nfc sticker and a door opener to make it work :) [see how it came together](https://blog.purduehackers.com/posts/papers-please)";
 }
 
-async function project(member: GuildMember, profile: Choices, redis: OptOut): Promise<Suggestion> {
+async function matchedProject(member: GuildMember, profile: Choices, redis: OptOut) {
   const candidates = await visiblePosts(member, DISCORD_IDS.channels.SHIP);
   const ranked = rankShips(candidates, profile.interests, Date.now());
   const post = await available(
     ranked.map(({ post: item }) => item),
     redis,
   );
-  const match = ranked.find((entry) => entry.post === post);
-  if (!match || !post) return { text: evergreen(profile) };
+  return ranked.find((entry) => entry.post === post);
+}
+
+async function project(member: GuildMember, profile: Choices, redis: OptOut): Promise<Suggestion> {
+  const match = await matchedProject(member, profile, redis);
+  if (!match) return { text: evergreen(profile) };
+  const { post } = match;
   const image = post.attachments.find(
     (file) => !file.spoiler && /^image\/(?:png|jpeg|webp)$/u.test(file.contentType ?? ""),
   );
@@ -168,7 +174,22 @@ async function peer(member: GuildMember, profile: Choices, redis: OptOut): Promi
     Date.now(),
   );
   const post = await available(ranked, redis);
-  if (!post) return {};
+  if (!post) {
+    const match = await matchedProject(member, profile, redis);
+    if (!match) return {};
+    const maker = escapeMarkdown(match.post.author.username.toLowerCase());
+    const prompt = match.inviting
+      ? "they invited people to get involved!! ask how you can jump in :)"
+      : "ask them how they got the first version working :)";
+    return {
+      text: `saw your intro!! here’s a project you can talk to ${maker} about in #ship\n> ${match.excerpt}\n\n${prompt}`,
+      peer: {
+        id: match.post.id,
+        url: `https://discord.com/channels/${DISCORD_GUILD_ID}/${match.post.id}`,
+        project: true,
+      },
+    };
+  }
   const name = escapeMarkdown(post.author.username.toLowerCase());
   return {
     text: `saw your intro!! ${name} recently introduced themselves too. pick one thing in their post you’d like to know more about and ask them in a thread :)`,

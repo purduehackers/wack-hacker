@@ -4,18 +4,21 @@ import { expect, test } from "bun:test";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { wireNull } from "@repo/shared/json";
 import { welcomeRequest, type WelcomeRecord, type WelcomeChat } from "@repo/shared/welcome";
-import { Result } from "better-result";
+import { panic, Result } from "better-result";
 import { DiscordAPIError, type MessageCreateOptions } from "discord.js";
 
-import { introductionActivity, participate } from "./activity.ts";
+import { introductionActivity, participate, peerActivity } from "./activity.ts";
 import { choose, initialChoices, nextStep, welcomeCard } from "./cards.ts";
 import { emailModal, requestEmail } from "./email.ts";
 import { nextHackNight, rankShips, rankIntroductions, evergreen } from "./recommendations.ts";
+import { remind } from "./reminders.ts";
 import {
   leaveServer,
   registerJoin,
   sendWelcome,
   readSession,
+  saveSession,
+  WEEK_MS,
   type WelcomeDeps,
 } from "./sessions.ts";
 import { advanceConversation, welcomeTurn, type WelcomeTurn, type SocialUpdate } from "./turn.ts";
@@ -554,20 +557,24 @@ test("without a matching introduction the bot edits quietly and records no peer 
   expect(records.flatMap((row) => row.milestones)).not.toContain("peer_suggested");
 });
 
-test("an early intro is remembered without interrupting the email offer", async () => {
+test("an intro during email setup gets a match immediately and the open form still works once", async () => {
   const { deps, turn, member, sent, records } = await reachEmail("people");
   const updates: SocialUpdate[] = [];
   await introductionActivity(deps, { user, id: message, at: member.joinedTimestamp }, (event) =>
     updates.push(event),
   );
-  let edits = 0;
   for (const event of updates)
-    await advanceConversation(deps, event, turn.recommend, async () => {
-      edits++;
-      return Result.ok(message);
+    await advanceConversation(deps, event, turn.recommend, async (_, card, mode) => {
+      expect(mode).toBe("followUp");
+      expect(card.content).toContain("meet another person");
+      return Result.ok("700000000000000000");
     });
-  expect(edits).toBe(0);
-  await welcomeTurn(deps, { ...turn, id: "pass", input: { via: "chat", text: "skip" } });
+  expect(records.at(-1)?.milestones).toContain("peer_suggested");
+  const input = { via: "form", message, email: "maya@example.com" } as const;
+  await welcomeTurn(deps, { ...turn, id: "submit", input });
+  await welcomeTurn(deps, { ...turn, id: "replay", input });
+  expect(records.filter((row) => row.milestones.includes("email_requested"))).toHaveLength(1);
+  expect(sent.at(-1)?.content).toContain("check your inbox");
   expect(sent.at(-1)?.content).toContain("meet another person");
   expect(records.at(-1)?.milestones).toContain("peer_suggested");
   expect(records.at(-1)?.milestones).not.toContain("intro_invited");
@@ -627,4 +634,78 @@ test("a stopped session never updates its DM in response to public activity", as
     });
   expect(edits).toBe(0);
   expect(await readSession(deps.redis, user)).toBeUndefined();
+});
+
+test("a member's own second-week post is distinct from returning on another day in week one", async () => {
+  const { deps, member, records } = fixture();
+  await registerJoin(deps, member);
+  const start = member.joinedTimestamp;
+  await participate(deps, user, start, false);
+  await participate(deps, user, start + WEEK_MS, true);
+  await participate(deps, user, start + 2 * WEEK_MS, false);
+  expect(records.at(-1)?.milestones).toEqual(["posted"]);
+  await participate(deps, user, start + WEEK_MS, false);
+  await participate(deps, user, start + WEEK_MS + 10, false);
+  expect(records.flatMap((row) => row.milestones).slice(3)).toEqual(["posted", "week_two_post"]);
+});
+
+test("a direct answer to the member in a recommended project counts once, ambient discussion does not", async () => {
+  const { deps, member, records } = await reachEmail();
+  const state = await readSession(deps.redis, user);
+  if (!state) return panic("missing welcome");
+  const thread = "555555555555555555";
+  await saveSession(deps.redis, user, { ...state, suggestedPost: thread });
+  const contact = { user, id: "contact", thread, at: member.joinedTimestamp };
+  await peerActivity(deps, contact);
+  const other = { ...contact, user: "someone", id: "other" };
+  await peerActivity(deps, other);
+  await peerActivity(deps, { ...contact, id: "self", replyTo: contact.id });
+  expect(records.at(-1)?.milestones).toEqual(["peer_contacted"]);
+  await peerActivity(deps, { ...other, replyTo: contact.id });
+  await peerActivity(deps, { ...other, replyTo: contact.id });
+  expect(records.flatMap((row) => row.milestones).slice(-2)).toEqual([
+    "peer_contacted",
+    "peer_replied",
+  ]);
+});
+
+test("the reminder is idempotent and a later intro moves directly to a person, even after closing the email form", async () => {
+  const { deps, turn, records, member } = await reachEmail("people");
+  const state = await readSession(deps.redis, user);
+  if (!state) return panic("missing welcome");
+  const entry = { user, session: state.session };
+  const deliver: Parameters<typeof remind>[2] = async (current, card, mode) => {
+    expect(current.message).toBe(message);
+    expect(mode).toBe("reminder");
+    expect(card.content).toContain("swap sketches");
+    expect(card.components).toHaveLength(1);
+    return Result.ok("700000000000000000");
+  };
+  await Promise.all([remind(deps, entry, deliver), remind(deps, entry, deliver)]);
+  expect(records.filter((r) => r.milestones.includes("intro_reminded"))).toHaveLength(1);
+  const updates: SocialUpdate[] = [];
+  await introductionActivity(deps, { user, id: message, at: member.joinedTimestamp }, (e) =>
+    updates.push(e),
+  );
+  for (const event of updates)
+    await advanceConversation(deps, event, turn.recommend, async () => Result.ok(message));
+  expect(records.at(-1)?.milestones).toContain("peer_suggested");
+  expect(records.flatMap((row) => row.milestones)).not.toContain("email_skipped");
+});
+
+test("the reminder skips members who posted, stopped, left, or never answered", async () => {
+  for (const action of ["post", "stop", "leave", "ignored"]) {
+    const { deps, turn, member } = await reachEmail();
+    const state = await readSession(deps.redis, user);
+    if (!state) return panic("missing welcome");
+    if (action === "post") await participate(deps, user, member.joinedTimestamp, false);
+    if (action === "stop")
+      await welcomeTurn(deps, { ...turn, id: "stop", input: { via: "chat", text: "stop" } });
+    if (action === "leave") await leaveServer(deps, user);
+    if (action === "ignored")
+      await saveSession(deps.redis, user, { ...state, choices: initialChoices });
+    await remind(deps, { user, session: state.session }, async () => {
+      return panic("unexpected reminder");
+    });
+  }
 });

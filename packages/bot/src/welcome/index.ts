@@ -2,6 +2,7 @@
 
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { Transient } from "@repo/shared/errors";
+import type { RedisClient } from "@repo/shared/redis";
 import type { Reporter } from "@repo/shared/result/observe";
 import { Result } from "better-result";
 import {
@@ -16,9 +17,10 @@ import {
 
 import type { CmsClient } from "../integrations/cms.ts";
 import { welcomeActivity } from "./activity.ts";
-import { nextStep, welcomePrefix } from "./cards.ts";
+import { acceptsEmail, welcomePrefix } from "./cards.ts";
 import { emailModal } from "./email.ts";
 import { recommend } from "./recommendations.ts";
+import { deferReminder, remind, reminderSchedule } from "./reminders.ts";
 import {
   leaveServer,
   readSession,
@@ -29,6 +31,7 @@ import {
 import { advanceConversation, welcomeTurn, type WelcomeTurn } from "./turn.ts";
 
 interface Gateway extends WelcomeDeps {
+  redis: WelcomeDeps["redis"] & Pick<RedisClient, "eval">;
   reporter: Reporter;
   cms: Pick<CmsClient, "listUpcomingEvents">;
 }
@@ -47,12 +50,7 @@ const farewell = "see you around!! :)";
 
 async function openEmailForm(deps: Gateway, button: ButtonInteraction) {
   const state = await readSession(deps.redis, button.user.id);
-  if (
-    !state ||
-    state.channel !== button.channelId ||
-    state.message !== button.message.id ||
-    nextStep(state.choices, state) !== "email"
-  ) {
+  if (!state || state.channel !== button.channelId || !acceptsEmail(state, button.message.id)) {
     await button.deferUpdate();
     return;
   }
@@ -124,7 +122,7 @@ async function onChat(deps: Gateway, message: Message) {
 }
 
 function activityDelivery(
-  client: Client<true>,
+  client: Client,
   deps: Gateway,
   user: string,
 ): Parameters<typeof advanceConversation>[3] {
@@ -144,10 +142,10 @@ function activityDelivery(
       return Result.err(failure());
     return Result.tryPromise({
       try: async () => {
-        if (mode === "followUp") {
+        if (mode !== "edit") {
           const sent = await channel.send({
             ...card,
-            nonce: "p" + state.session.slice(0, 23),
+            nonce: (mode === "reminder" ? "r" : "p") + state.session.slice(0, 23),
             enforceNonce: true,
           });
           return sent.id;
@@ -161,7 +159,12 @@ function activityDelivery(
 }
 
 /** Serialize a member's rapid messages so the next turn sees their previous answers. */
-export function attachWelcome(client: Client, deps: Gateway) {
+export function attachWelcome(client: Client, gateway: Gateway) {
+  const deps: Gateway = {
+    ...gateway,
+    scheduleReminder: (user, session) =>
+      deferReminder(gateway.redis, { user, session }, Date.now()),
+  };
   const pending = new Map<string, Promise<void>>();
   function enqueue(user: string, work: () => Promise<void>) {
     const previous = pending.get(user);
@@ -173,24 +176,25 @@ export function attachWelcome(client: Client, deps: Gateway) {
       if (pending.get(user) === task) pending.delete(user);
     });
     pending.set(user, task);
+    return task;
   }
   client.on(Events.GuildMemberAdd, (member) =>
     enqueue(member.id, () => registerJoin(deps, member)),
   );
   client.on(Events.GuildMemberUpdate, (previous, member) => {
     if ((previous.pending || previous.partial) && !member.pending)
-      enqueue(member.id, () => sendWelcome(deps, member));
+      void enqueue(member.id, () => sendWelcome(deps, member));
   });
   client.on(Events.GuildMemberRemove, (member) => {
     if (member.guild.id === DISCORD_GUILD_ID)
-      enqueue(member.id, () => leaveServer(deps, member.id));
+      void enqueue(member.id, () => leaveServer(deps, member.id));
   });
   client.on(Events.MessageCreate, (message) => {
     if (message.author.bot) return;
     if (message.guildId === DISCORD_GUILD_ID)
-      enqueue(message.author.id, () =>
+      void enqueue(message.author.id, () =>
         welcomeActivity(deps, message, (event) => {
-          enqueue(event.user, () =>
+          void enqueue(event.user, () =>
             advanceConversation(
               deps,
               event,
@@ -200,7 +204,7 @@ export function attachWelcome(client: Client, deps: Gateway) {
           );
         }),
       );
-    else if (!message.guildId) enqueue(message.author.id, () => onChat(deps, message));
+    else if (!message.guildId) void enqueue(message.author.id, () => onChat(deps, message));
   });
   client.on(Events.InteractionCreate, (interaction) => {
     if (
@@ -219,15 +223,18 @@ export function attachWelcome(client: Client, deps: Gateway) {
     }
     if (key === "email" && interaction.isModalSubmit() && interaction.isFromMessage()) {
       const ack = Result.tryPromise(() => interaction.deferUpdate());
-      enqueue(interaction.user.id, async () => {
+      void enqueue(interaction.user.id, async () => {
         if (Result.isOk(await ack)) await onEmail(deps, interaction);
       });
       return;
     }
     if (!interaction.isButton() && !interaction.isStringSelectMenu()) return;
     const ack = Result.tryPromise(() => interaction.deferUpdate());
-    enqueue(interaction.user.id, async () => {
+    void enqueue(interaction.user.id, async () => {
       if (Result.isOk(await ack)) await onComponent(deps, interaction);
     });
   });
+  return reminderSchedule(deps.redis, (entry) =>
+    enqueue(entry.user, () => remind(deps, entry, activityDelivery(client, deps, entry.user))),
+  );
 }

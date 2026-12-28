@@ -183,16 +183,19 @@ function configuredSchedules(redis: RedisClient) {
 
 function configuredGateway(redis: RedisClient) {
   const client = createClient(env.WELCOME_ENABLED);
+  const schedules = [...configuredSchedules(redis)];
   if (env.WELCOME_ENABLED)
-    attachWelcome(client, {
-      redis,
-      requestEmail,
-      agent: welcomeAgent(env.AGENT_URL, env.AGENT_INGRESS_SECRET, consoleReporter),
-      reporter: consoleReporter,
-      cms: createCmsClient({ apiKey: env.PAYLOAD_CMS_API_KEY }),
-    });
+    schedules.push(
+      attachWelcome(client, {
+        redis,
+        requestEmail,
+        agent: welcomeAgent(env.AGENT_URL, env.AGENT_INGRESS_SECRET, consoleReporter),
+        reporter: consoleReporter,
+        cms: createCmsClient({ apiKey: env.PAYLOAD_CMS_API_KEY }),
+      }),
+    );
 
-  return client;
+  return { client, schedules };
 }
 
 async function main(): Promise<void> {
@@ -207,7 +210,7 @@ async function main(): Promise<void> {
     url: env.REDIS_URL,
   });
 
-  const client = configuredGateway(redis);
+  const { client, schedules } = configuredGateway(redis);
   const commands = configuredCommands(redis);
 
   let operationalReady = false;
@@ -273,7 +276,7 @@ async function main(): Promise<void> {
 
   startCommitOverflow(ready, redis, commitBridge);
   const scheduler = startScheduler({
-    schedules: configuredSchedules(redis),
+    schedules,
     client: ready,
     reporter: consoleReporter,
     redis,

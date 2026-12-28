@@ -35,14 +35,18 @@ export const milestone = z.enum([
   "email_requested",
   "email_failed",
   "intro_invited",
+  "intro_reminded",
   "introduced",
   "peer_suggested",
+  "project_discussion",
   "peer_contacted",
+  "peer_replied",
   "intro_reply",
   "intro_conversation",
   "posted",
   "received_reply",
   "returned",
+  "week_two_post",
   "stopped",
 ]);
 

@@ -27,7 +27,7 @@ interface WelcomeMember {
   send: (options: MessageCreateOptions) => Promise<{ id: string; channelId: string }>;
 }
 
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const social = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("introduced") }),
   z.strictObject({
@@ -45,9 +45,10 @@ const active = z.strictObject({
   message: discordSnowflake,
   joined: z.int(),
   choices,
-  email: z.enum(["requested", "skipped"]).optional(),
+  email: z.enum(["requested", "skipped", "later"]).optional(),
+  openOffer: discordSnowflake.optional(),
   social: social.optional(),
-  suggestedIntro: discordSnowflake.optional(),
+  suggestedPost: discordSnowflake.optional(),
 });
 
 export type WelcomeSession = z.output<typeof active>;
@@ -55,6 +56,7 @@ export interface WelcomeDeps {
   redis: Pick<RedisClient, "get" | "set" | "del" | "sismember">;
   agent: WelcomeAgent;
   requestEmail: (email: string) => Promise<boolean>;
+  scheduleReminder?: (user: string, session: string) => Promise<void>;
 }
 
 function sessionKey(user: string) {
@@ -111,7 +113,7 @@ export async function registerJoin(deps: WelcomeDeps, member: WelcomeMember) {
   const claimed = await deps.redis.set(
     joinKey(member.id),
     { session, joined },
-    { nx: true, px: remaining },
+    { nx: true, px: remaining + WEEK_MS },
   );
   if (claimed === "OK")
     await deps.agent.record({ kind: "record", session, milestones: ["joined"] });
@@ -129,11 +131,17 @@ function deliveryError(cause: unknown): Milestone {
 }
 
 const registered = active.pick({ session: true, joined: true }).nullish();
+const firstWeek = registered.refine((member) => member && Date.now() < member.joined + WEEK_MS);
 
-/** Include everyone who joined, even when Discord rejected their DM. */
-export async function registrationFor(redis: WelcomeDeps["redis"], user: string) {
+/** Only the return-post counter needs the second week of cohort membership. */
+export async function cohortFor(redis: WelcomeDeps["redis"], user: string) {
   const row = await redis.get(joinKey(user));
   return registered.safeParse(row).data;
+}
+
+/** The cohort may persist for a second week. Never deliver or track introductions then. */
+export async function registrationFor(redis: WelcomeDeps["redis"], user: string) {
+  return firstWeek.safeParse(await redis.get(joinKey(user))).data;
 }
 
 /** One sender wins across gateway replays and overlapping bot deployments. */
