@@ -1,6 +1,6 @@
 import { DISCORD_IDS } from "@repo/shared/discord";
 import type { RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 
 import type { Schedule } from "../framework/schedules.ts";
 import { createInstagramCredentials } from "../integrations/socials/credentials.ts";
@@ -10,10 +10,11 @@ import {
   deliverSocialPosts,
   verifySocialsAccess,
 } from "../integrations/socials/deliver.ts";
-import { createSocialSources, socialError } from "../integrations/socials/index.ts";
+import { createSocialSources } from "../integrations/socials/index.ts";
 import { pollSocialSource } from "../integrations/socials/poll.ts";
 import { createSocialStore, SOCIALS_NAMESPACE } from "../integrations/socials/store.ts";
 
+/** Schedule delivery separately so the queue drains during source outages. */
 export function socialsSchedules(redis: RedisClient, config: InstagramConfig): readonly Schedule[] {
   const credentials = createInstagramCredentials({
     redis,
@@ -28,41 +29,27 @@ export function socialsSchedules(redis: RedisClient, config: InstagramConfig): r
       {
         name: `socials-poll-${source.id}`,
         cron: "*/5 * * * *",
-        run: async () =>
-          Result.tryPromise({
-            try: async () => {
-              await store.run(source, (lease) => pollSocialSource(source, lease));
-            },
-            catch: socialError,
-          }),
+        run: () => store.run(source, (lease) => pollSocialSource(source, lease)),
       },
       {
         name: `socials-deliver-${source.id}`,
-        // Leases serialize a concurrent poll; queues drain during source outages.
         cron: "* * * * *",
-        run: async ({ client }) =>
-          Result.tryPromise({
-            try: async () => {
-              await store.run(source, async (lease) => {
-                const delivery = createSocialDelivery(
-                  client,
-                  DISCORD_IDS.channels.SOCIALS,
-                  async () => {
-                    await verifySocialsAccess(client, DISCORD_IDS.channels.SOCIALS);
-                    await lease.renew();
-                  },
-                );
-                await deliverSocialPosts(source, lease, delivery);
-              });
-            },
-            catch: socialError,
+        run: ({ client }) =>
+          store.run(source, (lease) => {
+            const channel = DISCORD_IDS.channels.SOCIALS;
+            const delivery = createSocialDelivery(client, channel, async () => {
+              const access = await verifySocialsAccess(client, channel);
+              if (Result.isError(access)) return access;
+              return lease.renew();
+            });
+            return deliverSocialPosts(source, lease, delivery);
           }),
       },
     ]),
     {
       name: "socials-instagram-refresh",
       cron: "15 9 * * *",
-      run: async () => Result.tryPromise({ try: credentials.refresh, catch: socialError }),
+      run: credentials.refresh,
     },
   ];
 }

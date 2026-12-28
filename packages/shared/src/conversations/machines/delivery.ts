@@ -1,24 +1,11 @@
 /**
- * What may happen to a delivery, declared once.
- *
- * A specification, not a runtime: it declares no executable actions and never
- * touches Redis. The authority for what *did* happen stays in Lua, co-located
- * with the compare-and-set that makes it atomic, because moving a guard out here
- * would turn check-then-write into a race across two processes.
- *
- * It earns its place twice. It is one readable place to see a lifecycle that is
- * otherwise inferable only by reading six Lua scripts, and `check:invariants`
- * drives it in lockstep with those scripts, so a guard that drifts fails the gate
- * rather than surfacing later as a wedged conversation.
+ * @fileoverview The invariant probe checks Redis delivery transitions against this model.
+ * Runtime guards stay in Lua so Redis can check the guard and write atomically.
  */
 
 import { setup } from "xstate";
 
-/**
- * `expired` and `done` are both terminal and both delete the record; they are
- * kept apart because only one is a normal ending, and the difference is what the
- * thread gets told.
- */
+/** Both terminal phases remove the record. Only expiry requires a timeout notice. */
 export const DeliveryPhase = {
   Queued: "queued",
   Claimed: "claimed",
@@ -31,26 +18,15 @@ export const DeliveryPhase = {
 
 export type DeliveryPhase = (typeof DeliveryPhase)[keyof typeof DeliveryPhase];
 
-/**
- * What the guards may read.
- *
- * Only the fields a *transition* depends on. Fencing identity and the leases live
- * on the record in Redis and are checked there, in the same atomic step as the
- * write; restating them here would imply this machine could enforce them.
- */
+/** The model checks phase guards. Redis also checks lease identity and expiry. */
 export interface DeliveryContext {
-  /** Empty until eve acknowledges the session; several guards turn on this. */
+  /** Empty until Eve acknowledges the session. */
   readonly sessionId: string;
-  /** Whether the terminal paint is durable. `complete` is refused without it. */
+  /** Completion requires a durable render outcome. */
   readonly renderSettled: boolean;
 }
 
-/**
- * One shape rather than a discriminated union: no transition here carries a
- * payload, so a union buys nothing and costs inference — an annotated sample of a
- * union narrows to its initializer at xstate's `types` boundary, and the
- * assertion that would fix that is banned here.
- */
+/** No event carries a payload. One shape preserves the full event union in XState. */
 export interface DeliveryEvent {
   type:
     | "CLAIM"
@@ -62,14 +38,14 @@ export interface DeliveryEvent {
     | "EXPIRE";
 }
 
-/** Annotated samples rather than `{} as T`, which this codebase bans. */
+/** Typed samples give XState the full context and event types. */
 const contextShape: DeliveryContext = { sessionId: "", renderSettled: false };
 const eventShape: DeliveryEvent = { type: "CLAIM" };
 
 export const deliveryMachine = setup({
   types: { context: contextShape, events: eventShape },
   guards: {
-    /** A turn may only be released once its final paint is durable. */
+    /** Keep the turn until Discord has a final render outcome. */
     renderSettled: ({ context }) => context.renderSettled,
     /** Nothing acknowledged the delivery, so nobody knows if the turn began. */
     unacknowledged: ({ context }) => context.sessionId === "",
@@ -87,23 +63,20 @@ export const deliveryMachine = setup({
       on: {
         CONFIRM_SESSION: DeliveryPhase.Live,
         PARK: DeliveryPhase.Parked,
-        // The agent took the delivery and never came back to say a session
-        // began. Held rather than retried, because retrying might run it twice.
+        // Eve may already own the turn. A retry risks a duplicate.
         LOSE_ACKNOWLEDGEMENT: { target: DeliveryPhase.RecoveryRequired, guard: "unacknowledged" },
         EXPIRE: DeliveryPhase.Expired,
       },
     },
     [DeliveryPhase.Parked]: {
       on: {
-        // Re-parking is normal: a turn can park, resume on an answer, and park
-        // again, and each park re-settles the same delivery.
+        // A turn can resume on an answer and park again under the same delivery.
         PARK: DeliveryPhase.Parked,
         COMPLETE: { target: DeliveryPhase.Done, guard: "renderSettled" },
         EXPIRE: DeliveryPhase.Expired,
       },
     },
-    // Deliberately a dead end apart from expiry: recovery is a decision to stop
-    // rather than guess, and the lease is what eventually releases it.
+    // Only lease expiry can release a delivery in recovery.
     [DeliveryPhase.RecoveryRequired]: { on: { EXPIRE: DeliveryPhase.Expired } },
     [DeliveryPhase.Done]: { type: "final" },
     [DeliveryPhase.Expired]: { type: "final" },

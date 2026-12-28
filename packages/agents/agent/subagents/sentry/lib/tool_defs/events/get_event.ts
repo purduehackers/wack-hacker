@@ -1,8 +1,8 @@
-import { retrieveAnEventForAProject, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const get_event = defineTool({
   description:
@@ -13,16 +13,18 @@ export const get_event = defineTool({
     event_id: z.string().describe("Event ID"),
   }),
   execute: async ({ project_slug, event_id }) => {
-    const result = await retrieveAnEventForAProject({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        project_id_or_slug: project_slug,
-        event_id,
-      },
-    });
-    const { data } = unwrapResult(result, "getEvent");
-    const d = data;
+    const result = await sentryCall(
+      "getEvent",
+      sentry.getProjectEvent({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          project_id_or_slug: project_slug,
+          event_id,
+        },
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const d = result.value;
     return JSON.stringify({
       eventID: d.eventID,
       title: d.title,

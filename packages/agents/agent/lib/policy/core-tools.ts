@@ -1,3 +1,4 @@
+/** @fileoverview Root tools check configuration and permissions again when a caller invokes them. */
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
 import {
   Forbidden,
@@ -18,8 +19,11 @@ import { decideCapability } from "./engine.ts";
 import { requirePrincipal } from "./principal.ts";
 import { readBudgetContext } from "./stores.ts";
 
-function integrationConfigured(name: CoreToolName, current: SessionAuthContext | null): boolean {
-  const canAttach = env.CHART_ATTACHMENTS_ENABLED && env.ARTIFACT_READ_WRITE_TOKEN !== undefined;
+function integrationConfigured(
+  name: CoreToolName,
+  current: SessionAuthContext | null | undefined,
+): boolean {
+  const canAttach = env.ARTIFACT_READ_WRITE_TOKEN !== undefined;
   switch (name) {
     case "commit_overflow_pfp":
       return (
@@ -55,14 +59,16 @@ function integrationConfigured(name: CoreToolName, current: SessionAuthContext |
     case "create_phack_link":
       return env.PHACK_TOKEN !== undefined;
     case "list_audit_log":
-      // `TURSO_DATABASE_URL` is required by `env.ts`, so the audit log is
-      // configured whenever the process started at all.
+      // Startup requires a Turso database URL.
       return true;
   }
 }
 
-/** Role-gated discovery is resolved from the current Eve delivery on every turn. */
-export function isCoreToolVisible(name: CoreToolName, current: SessionAuthContext | null): boolean {
+/** Only advertise tools the current caller can reach. */
+export function isCoreToolVisible(
+  name: CoreToolName,
+  current: SessionAuthContext | null | undefined,
+): boolean {
   if (!integrationConfigured(name, current)) return false;
   const principal = requirePrincipal(current);
   if (Result.isError(principal)) return false;
@@ -70,6 +76,7 @@ export function isCoreToolVisible(name: CoreToolName, current: SessionAuthContex
   return !Result.isError(decision) && decision.value.discover;
 }
 
+/** Check the current caller and budget before tool execution, even if discovery succeeded earlier. */
 export async function authorizeCoreTool(name: CoreToolName, ctx: ToolContext) {
   if (!integrationConfigured(name, ctx.session.auth.current)) {
     return {

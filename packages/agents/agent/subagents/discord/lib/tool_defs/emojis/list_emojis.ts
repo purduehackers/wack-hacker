@@ -1,9 +1,10 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIGuildEmojisResult } from "discord-api-types/v10";
+import { Routes } from "discord-api-types/v10";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordRest } from "../../client.ts";
-import { empty, summarizeEmoji } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { empty } from "../../constants.ts";
+import { emojiSchema, summarizeEmoji } from "../../emojis.ts";
 
 export const list_emojis = defineTool({
   access: { risk: "read" },
@@ -12,9 +13,10 @@ export const list_emojis = defineTool({
   input: empty,
   execute: async () => {
     const rest = discordRest();
-    return discordArray<RESTGetAPIGuildEmojisResult>(
+    return discordResponse(
+      emojiSchema.array(),
       await rest.get(Routes.guildEmojis(DISCORD_GUILD_ID)),
       "list guild emojis",
-    ).map(summarizeEmoji);
+    ).map((items) => items.map(summarizeEmoji));
   },
 });

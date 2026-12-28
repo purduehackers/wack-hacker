@@ -1,15 +1,9 @@
-/* oxlint-disable unicorn/no-null -- Discord's JSON API uses null for explicit absence/field clearing. */
-
-import {
-  Routes,
-  type RESTPostAPIChannelInviteJSONBody,
-  type RESTPostAPIChannelInviteResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import { channelId, guildChannel, reason, responseString } from "../../constants.ts";
+import { channelId, reason } from "../../constants.ts";
+import { postGuildInvite } from "../../invites.ts";
 
 export const create_invite = defineTool({
   access: { risk: "destructive", minRole: "admin" },
@@ -24,29 +18,21 @@ export const create_invite = defineTool({
     reason: reason.optional(),
   }),
   execute: async (input) => {
-    const rest = discordRest();
-    await guildChannel(rest, input.channel_id);
-    const invite = discordObject<RESTPostAPIChannelInviteResult>(
-      await rest.post(Routes.channelInvites(input.channel_id), {
-        body: compact<RESTPostAPIChannelInviteJSONBody>({
-          max_age: input.max_age,
-          max_uses: input.max_uses,
-          temporary: input.temporary,
-          unique: input.unique,
-        }),
-        reason: input.reason,
-      }),
-      "create channel invite",
+    const invite = await postGuildInvite(
+      input.channel_id,
+      {
+        max_age: input.max_age,
+        max_uses: input.max_uses,
+        temporary: input.temporary,
+        unique: input.unique,
+      },
+      input.reason,
     );
-    const code = responseString.safeParse(invite.code).data;
+    if (Result.isError(invite)) return invite;
     return {
-      code: invite.code,
-      url: code === undefined ? null : `https://discord.gg/${code}`,
-      channelId: invite.channel?.id ?? input.channel_id,
-      maxAge: invite.max_age,
-      maxUses: invite.max_uses,
-      temporary: invite.temporary,
-      expiresAt: invite.expires_at ?? null,
+      ...invite.value.link,
+      channelId: input.channel_id,
+      temporary: invite.value.temporary,
     };
   },
 });

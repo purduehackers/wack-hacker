@@ -20,7 +20,7 @@
 # the agent's bot-supervisor schedule starts the process with runCommand. CMD
 # below is what every other host uses, and documents the intended entry anyway.
 
-FROM oven/bun:1.3.14-alpine@sha256:5acc90a93e91ff07bf72aa90a7c9f0fa189765aec90b47bdbf2152d2196383c0 AS deps
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS deps
 
 WORKDIR /app
 
@@ -33,11 +33,6 @@ COPY package.json bun.lock ./
 COPY packages/bot/package.json packages/bot/
 COPY packages/shared/package.json packages/shared/
 COPY packages/agents/package.json packages/agents/
-
-# The root manifest declares `patchedDependencies`, so bun resolves the patch
-# file even for a --filter that excludes the package it patches. Copying the
-# directory is cheaper than teaching the image which patches it can skip.
-COPY patches/ patches/
 
 # --filter keeps the agent's dependency tree (eve, the AI SDK) out of the bot
 # image, which would otherwise be installed just by being in the workspace.
@@ -62,7 +57,7 @@ RUN rm -rf node_modules/.bun/typescript@* node_modules/.bun/@typescript+* \
     && find . -path '*/node_modules/esbuild' -prune -exec rm -rf {} +
 
 
-FROM oven/bun:1.3.14-alpine@sha256:5acc90a93e91ff07bf72aa90a7c9f0fa189765aec90b47bdbf2152d2196383c0 AS runtime
+FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS runtime
 
 WORKDIR /app
 

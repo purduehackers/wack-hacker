@@ -24,6 +24,11 @@ stacks name the production modules that own each behavior.
    conversation while a turn runs: leases, the record eleven scripts share,
    steering, and the subagent relay still to build. Start here before changing
    anything under `packages/shared/src/conversations/`.
+8. [Work cards](work-cards.md) and [task cancellation](task-cancellation.md)
+   cover retrying Discord delivery, private details and exact-turn Stop.
+9. [Session affinity](../operations/session-affinity.md) and
+   [durable workspaces](../operations/durable-bash.md) cover upgrades,
+   retained deployments and workspace recovery.
 
 The shorter [architecture overview](../architecture.md) records the stable design
 rules. The [operations runbooks](../operations/README.md) are the source of truth
@@ -102,17 +107,14 @@ flowchart LR
 
 The most security/operations-relevant current limitations are:
 
-- root and ordinary non-code Eve agents retain default shell/file/web tools and
-  allow-all sandbox egress; those defaults bypass project RBAC, budget,
-  confirmation, and Turso action audit;
-- the Discord input projector cannot resolve authored self approvals and uses
-  the wrong session identity for proxied child second-party approval, so those
-  controls fail closed before execution;
+- [durable workspaces](../operations/durable-bash.md) use a virtual filesystem
+  per session. Only organizers and admins can run commands and write files.
+  The interpreter shares the worker process. Keep secrets out of the workspace.
 - no-confirmation Discord media-write tools can make bot-side arbitrary HTTP(S)
   fetches without a private-host guard and can buffer an undeclared-size body;
-- the production database checkbox does not fence Eve's schedule writer, and the
-  hosted Eve sandbox-reattachment canary is not implemented by a workflow or
-  runbook; both remain production cutover blockers;
+- the production database checkbox cannot stop live agent writes. The
+  [hosted reattachment check](../operations/session-affinity.md#promote-and-verify)
+  still requires a preview with the actual Workflow projects.
 - active bot endpoint ownership is conventional rather than Redis-ACL/MAC
   enforced, so a valid-looking poisoned generation record can redirect the
   service-wide bot bearer.

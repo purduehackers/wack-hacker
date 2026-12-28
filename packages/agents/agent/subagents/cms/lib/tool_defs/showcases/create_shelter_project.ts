@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { payload, wrapPayloadError } from "../../client.ts";
-import { projectShelter, shelterProjectFields } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { shelterProjectFields } from "../../constants.ts";
+import { projectShelter } from "../../projections.ts";
 
 export const create_shelter_project = defineTool({
   description:
@@ -10,14 +11,10 @@ export const create_shelter_project = defineTool({
   access: { risk: "write" },
   input: z.strictObject(shelterProjectFields),
   execute: async ({ image_id, visible, ...rest }) => {
-    try {
-      const doc = await payload.create({
-        collection: "shelter-projects",
-        data: { ...rest, image: image_id, visible: visible ?? false },
-      });
-      return JSON.stringify(projectShelter(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const result = await payload.create({
+      collection: "shelter-projects",
+      data: { ...rest, image: image_id, visible: visible ?? false },
+    });
+    return result.map((doc) => JSON.stringify(projectShelter(doc)));
   },
 });

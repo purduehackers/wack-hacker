@@ -1,14 +1,13 @@
-import { retrieveMonitorsForAnOrganization, unwrapResult } from "@sentry/api";
+import type { ListOrganizationMonitorsData } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg, sentryProjectId } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg, sentryProjectId } from "../../client.ts";
 
-// Read-only projection over fields the generated SDK type omits: an unexpected
-// shape must degrade to "absent" rather than fail the tool.
 const monitorProjectionSchema = z.looseObject({
-  lastCheckIn: z.string().nullish().catch(undefined),
-  nextCheckIn: z.string().nullish().catch(undefined),
+  lastCheckIn: z.string().nullish(),
+  nextCheckIn: z.string().nullish(),
 });
 
 export const list_monitors = defineTool({
@@ -20,19 +19,25 @@ export const list_monitors = defineTool({
     cursor: z.string().optional().describe("Pagination cursor"),
   }),
   execute: async ({ project_slug, cursor }) => {
-    const projectId = project_slug === undefined ? undefined : await sentryProjectId(project_slug);
-    const result = await retrieveMonitorsForAnOrganization({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      query: {
-        ...(projectId === undefined ? {} : { project: [projectId] }),
-        ...(cursor === undefined ? {} : { cursor }),
-      },
-    });
-    const { data } = unwrapResult(result, "listMonitors");
+    const params: NonNullable<ListOrganizationMonitorsData["query"]> = {};
+    if (cursor !== undefined) params.cursor = cursor;
+    if (project_slug !== undefined) {
+      const project = await sentryProjectId(project_slug);
+      if (Result.isError(project)) return Result.err(project.error);
+      params.project = [project.value];
+    }
+    const result = await sentryCall(
+      "listMonitors",
+      sentry.listOrganizationMonitors({
+        path: { organization_id_or_slug: sentryOrg() },
+        query: params,
+      }),
+    );
+    if (Result.isError(result)) return Result.err(result.error);
+    const data = result.value;
     return JSON.stringify(
       data.map((monitor) => {
-        const projection = monitorProjectionSchema.parse(monitor);
+        const projection = monitorProjectionSchema.safeParse(monitor).data;
         return {
           id: monitor.id,
           slug: monitor.slug,
@@ -42,8 +47,8 @@ export const list_monitors = defineTool({
           scheduleType: monitor.config.schedule_type,
           timezone: monitor.config.timezone,
           project: monitor.project.slug,
-          lastCheckIn: projection.lastCheckIn,
-          nextCheckIn: projection.nextCheckIn,
+          lastCheckIn: projection?.lastCheckIn,
+          nextCheckIn: projection?.nextCheckIn,
         };
       }),
     );

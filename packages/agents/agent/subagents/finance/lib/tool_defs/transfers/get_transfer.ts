@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { hcbGet } from "../../client.ts";
-import { hcbTransferSchema, projectTransfer } from "../../constants.ts";
+import { hcbTransferSchema, projectTransfer } from "../../records.ts";
 
 export const get_transfer = defineTool({
   description:
@@ -12,7 +12,7 @@ export const get_transfer = defineTool({
     id: z.string().describe("Transfer ID"),
   }),
   execute: async ({ id }) => {
-    const data = await hcbGet(`/transfers/${id}`, undefined, hcbTransferSchema);
-    return projectTransfer(data);
+    const result = await hcbGet(`/transfers/${id}`, undefined, hcbTransferSchema);
+    return result.map(projectTransfer);
   },
 });

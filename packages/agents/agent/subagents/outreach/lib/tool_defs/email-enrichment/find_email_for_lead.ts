@@ -1,8 +1,10 @@
+import { InvalidInput } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { hunter, notion } from "../../client.ts";
-import { ABSENT } from "../../constants.ts";
 
 const emailFinderResponseSchema = z.object({
   data: z
@@ -31,32 +33,34 @@ const domainSearchResponseSchema = z.object({
     })
     .optional(),
 });
-type EmailFinderResponse = z.output<typeof emailFinderResponseSchema>;
-type DomainSearchResponse = z.output<typeof domainSearchResponseSchema>;
 
-function extractDomain(urlOrDomain: string | undefined): string | undefined {
-  if (!urlOrDomain) return undefined;
-  try {
-    const parsed = new URL(urlOrDomain.startsWith("http") ? urlOrDomain : `https://${urlOrDomain}`);
-    return parsed.hostname.replace(/^www\./, "");
-  } catch {
-    return urlOrDomain.replace(/^www\./, "");
-  }
+function extractDomain(urlOrDomain: string): string {
+  const parsed = URL.parse(urlOrDomain.startsWith("http") ? urlOrDomain : `https://${urlOrDomain}`);
+  return (parsed?.hostname ?? urlOrDomain).replace(/^www\./u, "");
 }
 
-async function domainFromNotionPage(pageId: string): Promise<string | undefined> {
-  const page = await notion.pages.retrieve({ page_id: pageId });
-  if (!("properties" in page)) return undefined;
-  const website = page.properties.Website;
-  if (website?.type === "url" && website.url !== null) {
-    return extractDomain(website.url);
+async function leadDomain(
+  domain: string | undefined,
+  pageId: string | undefined,
+): Promise<Result<string, InvalidInput>> {
+  if (domain) return Result.ok(extractDomain(domain));
+  if (pageId) {
+    const page = await notion.pages.retrieve({ page_id: pageId });
+    if ("properties" in page) {
+      const { Website, Email } = page.properties;
+      if (Website?.type === "url" && Website.url) return Result.ok(extractDomain(Website.url));
+      if (Email?.type === "email" && Email.email) {
+        const at = Email.email.indexOf("@");
+        if (at !== -1 && at < Email.email.length - 1) return Result.ok(Email.email.slice(at + 1));
+      }
+    }
   }
-  const email = page.properties.Email;
-  if (email?.type === "email" && email.email !== null) {
-    const at = email.email.indexOf("@");
-    if (at !== -1) return email.email.slice(at + 1);
-  }
-  return undefined;
+  return Result.err(
+    new InvalidInput({
+      subject: "lead domain",
+      issues: ["No domain provided and none derivable from page_id"],
+    }),
+  );
 }
 
 export const find_email_for_lead = defineTool({
@@ -71,45 +75,37 @@ export const find_email_for_lead = defineTool({
     last_name: z.string().optional(),
   }),
   execute: async ({ domain, page_id, full_name, first_name, last_name }) => {
-    let resolvedDomain = extractDomain(domain);
-    if (!resolvedDomain && page_id) {
-      resolvedDomain = await domainFromNotionPage(page_id);
-    }
-    if (!resolvedDomain) {
-      return { error: "No domain provided and none derivable from page_id" };
-    }
+    const resolved = await leadDomain(domain, page_id);
+    if (Result.isError(resolved)) return resolved;
+    const resolvedDomain = resolved.value;
 
     if (full_name || (first_name && last_name)) {
-      const params: Record<string, string | undefined> = { domain: resolvedDomain };
-      if (full_name) params.full_name = full_name;
-      if (first_name) params.first_name = first_name;
-      if (last_name) params.last_name = last_name;
-      const result: EmailFinderResponse = await hunter(
+      const result = await hunter(
         "email-finder",
-        params,
+        { domain: resolvedDomain, full_name, first_name, last_name },
         emailFinderResponseSchema,
       );
-      return {
+      return result.map(({ data }) => ({
         domain: resolvedDomain,
-        email: result.data?.email ?? ABSENT,
-        score: result.data?.score ?? ABSENT,
-        verification: result.data?.verification?.status ?? ABSENT,
-      };
+        email: data?.email ?? wireNull,
+        score: data?.score ?? wireNull,
+        verification: data?.verification?.status ?? wireNull,
+      }));
     }
 
-    const result: DomainSearchResponse = await hunter(
+    const result = await hunter(
       "domain-search",
       { domain: resolvedDomain, limit: "10" },
       domainSearchResponseSchema,
     );
-    return {
+    return result.map(({ data }) => ({
       domain: resolvedDomain,
-      organization: result.data?.organization ?? ABSENT,
-      emails: (result.data?.emails ?? []).map((e) => ({
-        value: e.value,
-        type: e.type ?? ABSENT,
-        confidence: e.confidence ?? ABSENT,
+      organization: data?.organization ?? wireNull,
+      emails: (data?.emails ?? []).map((entry) => ({
+        value: entry.value,
+        type: entry.type ?? wireNull,
+        confidence: entry.confidence ?? wireNull,
       })),
-    };
+    }));
   },
 });

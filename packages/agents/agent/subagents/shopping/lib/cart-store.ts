@@ -1,33 +1,48 @@
-import { getDb, shoppingCartItems, shoppingCarts } from "@repo/shared/db";
+import { type Db, getDb, shoppingCartItems, shoppingCarts } from "@repo/shared/db";
+import { NotFound } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
+import { panic, Result } from "better-result";
+import { and, eq, sql } from "drizzle-orm";
 
 import { tursoConfig } from "../../../env.ts";
 import type { CartMutation, CartSnapshot, NewCartItemInput } from "./shopping-types.ts";
 
 const GLOBAL_CART_ID = "global";
+const globalCart = eq(shoppingCarts.id, GLOBAL_CART_ID);
+const globalItems = eq(shoppingCartItems.cartId, GLOBAL_CART_ID);
 
 function db() {
   return getDb(tursoConfig());
 }
 
-function now(): string {
-  return new Date().toISOString();
+function readItems(connection: Pick<Db, "select">) {
+  return connection
+    .select()
+    .from(shoppingCartItems)
+    .where(globalItems)
+    .orderBy(shoppingCartItems.addedAt);
 }
 
+async function touchCart(tx: Pick<Db, "update">) {
+  const updatedAt = new Date().toISOString();
+  await tx.update(shoppingCarts).set({ updatedAt }).where(globalCart);
+  return updatedAt;
+}
+
+/** A null timestamp distinguishes a new cart from one that someone emptied. */
 export async function getCart(): Promise<CartSnapshot> {
-  const [cart] = await db().select({ updatedAt: shoppingCarts.updatedAt }).from(shoppingCarts);
-  const items = await db().select().from(shoppingCartItems).orderBy(shoppingCartItems.addedAt);
-  // `updatedAt` reaches the model as the `updated_at` field of view_cart, where a cart that has
-  // never been touched must read as an explicit null rather than a missing key.
-  // oxlint-disable-next-line unicorn/no-null -- serialized cart snapshot reports "never updated" as null
-  return { items, updatedAt: cart?.updatedAt ?? null };
+  const [cart] = await db()
+    .select({ updatedAt: shoppingCarts.updatedAt })
+    .from(shoppingCarts)
+    .where(globalCart);
+  const items = await readItems(db());
+  return { items, updatedAt: cart?.updatedAt ?? wireNull };
 }
 
+/** Repeated additions increase the quantity and refresh the product title and price. */
 export async function addCartItem(input: NewCartItemInput): Promise<CartMutation> {
   return db().transaction(async (tx) => {
     await tx.insert(shoppingCarts).values({ id: GLOBAL_CART_ID }).onConflictDoNothing();
-    const existing = (await tx.select().from(shoppingCartItems)).find(
-      (item) => item.asin === input.asin,
-    );
     const [affectedItem] = await tx
       .insert(shoppingCartItems)
       .values({
@@ -35,70 +50,44 @@ export async function addCartItem(input: NewCartItemInput): Promise<CartMutation
         asin: input.asin,
         title: input.title,
         price: input.price,
-        quantity: (existing?.quantity ?? 0) + input.quantity,
+        quantity: input.quantity,
       })
       .onConflictDoUpdate({
         target: [shoppingCartItems.cartId, shoppingCartItems.asin],
         set: {
-          quantity: (existing?.quantity ?? 0) + input.quantity,
+          quantity: sql`${shoppingCartItems.quantity} + ${input.quantity}`,
           title: input.title,
           price: input.price,
         },
       })
       .returning();
-    if (affectedItem === undefined) throw new Error("Shopping cart insert returned no item");
-    const updatedAt = now();
-    await tx.update(shoppingCarts).set({ updatedAt });
-    const snapshotItems = await tx
-      .select()
-      .from(shoppingCartItems)
-      .orderBy(shoppingCartItems.addedAt);
-    return { item: affectedItem, snapshot: { items: snapshotItems, updatedAt } };
+    if (affectedItem === undefined) panic("Shopping cart insert returned no item");
+    const updatedAt = await touchCart(tx);
+    return { item: affectedItem, snapshot: { items: await readItems(tx), updatedAt } };
   });
 }
 
-export async function removeCartItem(asin: string): Promise<CartMutation | undefined> {
-  return db().transaction(async (tx) => {
-    const current = await tx.select().from(shoppingCartItems).orderBy(shoppingCartItems.addedAt);
-    const removed = current.find((item) => item.asin === asin);
-    if (removed === undefined) return undefined;
-    const retained = current.filter((item) => item.asin !== asin);
-    await tx.delete(shoppingCartItems);
-    if (retained.length > 0) await tx.insert(shoppingCartItems).values(retained);
-    const updatedAt = now();
-    await tx.update(shoppingCarts).set({ updatedAt });
-    return { item: removed, snapshot: { items: retained, updatedAt } };
-  });
-}
-
+/** Return the original item and the new cart together. A zero quantity removes the item. */
 export async function setCartItemQuantity(
   asin: string,
   quantity: number,
-): Promise<CartMutation | undefined> {
+): Promise<Result<CartMutation, NotFound>> {
   return db().transaction(async (tx) => {
-    const current = await tx.select().from(shoppingCartItems).orderBy(shoppingCartItems.addedAt);
-    const existing = current.find((item) => item.asin === asin);
-    if (existing === undefined) return undefined;
-    const affected = { ...existing, quantity };
-    const retained = current
-      .filter((item) => item.asin !== asin)
-      .concat(quantity === 0 ? [] : [affected]);
-    await tx.delete(shoppingCartItems);
-    if (retained.length > 0) await tx.insert(shoppingCartItems).values(retained);
-    const updatedAt = now();
-    await tx.update(shoppingCarts).set({ updatedAt });
-    const snapshotItems = await tx
-      .select()
-      .from(shoppingCartItems)
-      .orderBy(shoppingCartItems.addedAt);
-    return { item: existing, snapshot: { items: snapshotItems, updatedAt } };
+    const target = and(globalItems, eq(shoppingCartItems.asin, asin));
+    const [existing] = await tx.select().from(shoppingCartItems).where(target);
+    if (existing === undefined) return Result.err(new NotFound({ kind: "cart item", id: asin }));
+    if (quantity === 0) await tx.delete(shoppingCartItems).where(target);
+    else await tx.update(shoppingCartItems).set({ quantity }).where(target);
+    const updatedAt = await touchCart(tx);
+    return Result.ok({ item: existing, snapshot: { items: await readItems(tx), updatedAt } });
   });
 }
 
+/** Clear every shared item and record the change even if the cart starts empty. */
 export async function clearCart(): Promise<void> {
   await db().transaction(async (tx) => {
     await tx.insert(shoppingCarts).values({ id: GLOBAL_CART_ID }).onConflictDoNothing();
-    await tx.delete(shoppingCartItems);
-    await tx.update(shoppingCarts).set({ updatedAt: now() });
+    await tx.delete(shoppingCartItems).where(globalItems);
+    await touchCart(tx);
   });
 }

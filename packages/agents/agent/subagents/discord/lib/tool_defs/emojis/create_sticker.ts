@@ -1,34 +1,20 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { UpstreamError } from "@repo/shared/errors";
-import {
-  Routes,
-  type RESTPostAPIGuildStickerFormDataBody,
-  type RESTPostAPIGuildStickerResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTPostAPIGuildStickerFormDataBody } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import { download, httpUrl, summarizeSticker } from "../../constants.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
+import { httpUrl } from "../../constants.ts";
+import { stickerSchema, summarizeSticker } from "../../emojis.ts";
+import { download } from "../../images.ts";
 
-/** Discord infers a sticker's format from the upload's filename, not its bytes. */
-function stickerFilename(contentType: string): string {
-  switch (contentType) {
-    case "application/json":
-      return "sticker.json";
-    case "image/gif":
-      return "sticker.gif";
-    case "image/apng":
-    case "image/png":
-      return "sticker.png";
-    default:
-      throw new UpstreamError({
-        service: "image-source",
-        status: 415,
-        detail: `unsupported sticker content type ${contentType}`,
-      });
-  }
-}
+const STICKER_FILENAMES = {
+  "application/json": "sticker.json",
+  "image/gif": "sticker.gif",
+  "image/apng": "sticker.png",
+  "image/png": "sticker.png",
+} as const;
 
 export const create_sticker = defineTool({
   access: { risk: "write" },
@@ -48,7 +34,9 @@ export const create_sticker = defineTool({
       "image/gif",
       "application/json",
     ]);
-    const sticker = discordObject<RESTPostAPIGuildStickerResult>(
+    if (Result.isError(file)) return file;
+    const sticker = discordResponse(
+      stickerSchema,
       await rest.post(Routes.guildStickers(DISCORD_GUILD_ID), {
         body: compact<Omit<RESTPostAPIGuildStickerFormDataBody, "file">>({
           name: input.name,
@@ -57,14 +45,14 @@ export const create_sticker = defineTool({
         }),
         files: [
           {
-            data: file.bytes,
-            name: stickerFilename(file.contentType),
-            contentType: file.contentType,
+            data: file.value.bytes,
+            name: STICKER_FILENAMES[file.value.contentType],
+            contentType: file.value.contentType,
           },
         ],
       }),
       "create guild sticker",
     );
-    return summarizeSticker(sticker);
+    return sticker.map(summarizeSticker);
   },
 });

@@ -1,7 +1,10 @@
+/** @fileoverview Assert Discord message boundaries, attachment types and quoted reply provenance. */
 import { expect, test } from "bun:test";
 
+import { jsonCodec } from "@repo/shared/json";
 import { Result } from "@repo/shared/result";
 import { decodeDeliveryPayload, type DeliveryPayload } from "@repo/shared/wire";
+import { json } from "zod";
 
 import { discordMessageContent } from "../../agent/lib/discord/message-input.ts";
 
@@ -48,8 +51,9 @@ function block(text: string, name: "current_request" | "quoted_discord_context")
   const start = `<${name}>\n`;
   const end = `\n</${name}>`;
   const content = text.split(start)[1]?.split(end)[0];
-  if (content === undefined) throw new Error(`missing ${name}`);
-  return JSON.parse(content);
+  const parsed = jsonCodec(json()).safeParse(content);
+  expect(parsed.success).toBe(true);
+  return parsed.data;
 }
 
 test("accepts queued legacy history without passing it to the model", () => {
@@ -170,7 +174,7 @@ test("quotes referenced attachments while preserving current-turn file parts", (
       type: "file",
       filename: "new.svg",
       mediaType: "image/svg+xml",
-      data: new URL(attachment.url),
+      data: attachment.url,
     },
   ]);
   expect(block(text, "quoted_discord_context")).toEqual({

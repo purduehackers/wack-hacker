@@ -12,7 +12,7 @@ export const update_observability_config = defineTool({
     disabled: z.boolean(),
   }),
   execute: async ({ project_id_or_name, disabled }) => {
-    const result = await vercel().apiObservability.updateObservabilityConfigurationProject({
+    const result = await vercel().observability.updateObservabilityConfigurationProject({
       ...TEAM,
       projectIdOrName: project_id_or_name,
       requestBody: { disabled },

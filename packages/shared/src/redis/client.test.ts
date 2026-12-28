@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
+import { panic } from "better-result";
+
 import { closeRedis, getRedis, type RedisClient } from "./client.ts";
 
 const url = process.env["REDIS_TEST_URL"];
@@ -12,7 +14,7 @@ describe.skipIf(url === undefined)("native Redis compatibility", () => {
   let redis: RedisClient;
 
   beforeAll(() => {
-    if (url === undefined) throw new Error("REDIS_TEST_URL is required");
+    if (url === undefined) return panic("REDIS_TEST_URL is required");
     redis = getRedis({ url });
   });
 

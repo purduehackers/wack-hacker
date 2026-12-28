@@ -3,7 +3,7 @@ import { check, index, integer, sqliteTable, text } from "drizzle-orm/sqlite-cor
 
 import { ScheduleActionType, ScheduleType, ScheduledTaskStatus } from "../enums.ts";
 
-/** Durable prompts claimed by the once-a-minute Eve dispatcher. */
+/** The once-a-minute Eve dispatcher claims these durable prompts. */
 export const scheduledTasks = sqliteTable(
   "scheduled_tasks",
   {
@@ -25,7 +25,7 @@ export const scheduledTasks = sqliteTable(
       .$type<ScheduledTaskStatus>()
       .notNull()
       .default(ScheduledTaskStatus.Active),
-    /** The stable occurrence anchor; retries never advance it. */
+    /** Retries keep the original occurrence time. */
     nextRunAt: text("next_run_at").notNull(),
     /** Retry eligibility, independently movable from `nextRunAt`. */
     availableAt: text("available_at").notNull(),

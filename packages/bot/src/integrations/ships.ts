@@ -1,12 +1,8 @@
 /**
- * Client for the ship gallery at ships.purduehackers.com.
+ * @fileoverview Mirror Discord posts to the public ship gallery.
  *
- * Anything posted in `#ship` is mirrored to the public gallery. The service
- * downloads the media itself given source URLs, so this only forwards metadata.
- *
- * Creation is idempotent on `messageId` — the service answers `alreadyExists`
- * rather than duplicating — which matters because a gateway `RESUME` can replay
- * the message that triggered it.
+ * The gallery downloads media from source URLs and deduplicates creates by
+ * `messageId`. A gateway replay can safely send the same metadata again.
  */
 
 import {
@@ -16,8 +12,8 @@ import {
   Transient,
   UpstreamError,
 } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
-import { upstreamRetry } from "@repo/shared/result/retry";
+import { retryResult, upstreamRetry } from "@repo/shared/result/retry";
+import { Result } from "better-result";
 import { z } from "zod";
 
 const SHIPS_URL = "https://ships.purduehackers.com";
@@ -42,11 +38,7 @@ export interface CreateShipInput {
 
 export type ShipsError = InvalidInput | RateLimited | Transient | UpstreamError;
 
-/**
- * Response shapes, validated rather than cast.
- *
- * `.loose()` because the gallery may add fields; we only depend on these.
- */
+/** The gallery may add fields without changing the bot's public result. */
 const createResponseSchema = z
   .looseObject({
     id: z.union([z.string(), z.number()]).transform(String),
@@ -67,19 +59,6 @@ const deleteResponseSchema = z
 export type CreateShipResult = z.output<typeof createResponseSchema>;
 export type DeleteShipResult = z.output<typeof deleteResponseSchema>;
 
-function parseOr<S extends z.ZodType>(schema: S, subject: string, value: unknown): z.output<S> {
-  const parsed = schema.safeParse(value);
-  if (parsed.success) return parsed.data;
-  // The path, not just the message: "alreadyExists: expected boolean" is
-  // actionable where a bare "expected boolean" is not.
-  throw new InvalidInput({
-    subject,
-    issues: parsed.error.issues.map(({ message, path }) =>
-      path.length === 0 ? message : `${path.join(".")}: ${message}`,
-    ),
-  });
-}
-
 export interface ShipsDeps {
   readonly apiKey: string;
 }
@@ -90,10 +69,7 @@ function classify(status: number, detail: string): ShipsError {
   return new UpstreamError({ service: "ships", status, detail });
 }
 
-/**
- * Passes a failure `classify` or `parseOr` already typed straight through;
- * anything else reached us as a transport fault, which is retryable.
- */
+/** Preserve known service errors and retry transport faults. */
 function toShipsError(operation: string) {
   return (cause: unknown): ShipsError =>
     cause instanceof InvalidInput ||
@@ -107,6 +83,33 @@ function toShipsError(operation: string) {
         });
 }
 
+async function readShipResponse<S extends z.ZodType>(
+  response: Response,
+  schema: S,
+  action: "create" | "delete",
+): Promise<Result<z.output<S>, ShipsError>> {
+  const onFailure = toShipsError(`${action} ship`);
+  if (!response.ok) {
+    const text = await Result.tryPromise({ try: () => response.text(), catch: onFailure });
+    const detail = Result.isOk(text) ? text.value.slice(0, 200) : "";
+    return Result.err(classify(response.status, detail));
+  }
+
+  const body = await Result.tryPromise({ try: () => response.json(), catch: onFailure });
+  if (Result.isError(body)) return Result.err(body.error);
+  const parsed = schema.safeParse(body.value);
+  if (parsed.success) return Result.ok(parsed.data);
+  return Result.err(
+    new InvalidInput({
+      subject: `ships ${action} response`,
+      issues: parsed.error.issues.map(({ message, path }) =>
+        path.length === 0 ? message : `${path.join(".")}: ${message}`,
+      ),
+    }),
+  );
+}
+
+/** Use message IDs to make both creation and removal safe to retry. */
 export function createShipsClient(deps: ShipsDeps) {
   const headers = {
     Authorization: `Bearer ${deps.apiKey}`,
@@ -114,64 +117,41 @@ export function createShipsClient(deps: ShipsDeps) {
   };
 
   return {
-    createShip: async (input: CreateShipInput): Promise<Result<CreateShipResult, ShipsError>> =>
-      Result.tryPromise(
-        {
-          try: async () => {
-            const response = await fetch(`${SHIPS_URL}/api/ships`, {
+    createShip: (input: CreateShipInput): Promise<Result<CreateShipResult, ShipsError>> =>
+      retryResult(async () => {
+        const sent = await Result.tryPromise({
+          try: () =>
+            fetch(`${SHIPS_URL}/api/ships`, {
               method: "POST",
               headers,
               body: JSON.stringify(input),
-            });
-
-            if (!response.ok) {
-              throw classify(
-                response.status,
-                (await response.text().catch(() => "")).slice(0, 200),
-              );
-            }
-
-            return parseOr(createResponseSchema, "ships create response", await response.json());
-          },
+            }),
           catch: toShipsError("create ship"),
-        },
-        upstreamRetry,
-      ),
+        });
+        if (Result.isError(sent)) return Result.err(sent.error);
+        return readShipResponse(sent.value, createResponseSchema, "create");
+      }, upstreamRetry),
 
     /**
-     * Removes the ship for a Discord message.
-     *
-     * A 404 is success with `deleted: false`, not a failure: a message deleted
-     * from `#ship` that was never mirrored is the common case, and treating it
-     * as an error would report noise on every non-ship deletion.
+     * Discord also sends deletion events for messages without a gallery post.
+     * A 404 therefore means there was nothing to remove.
      */
-    deleteShipByMessageId: async (
-      messageId: string,
-    ): Promise<Result<DeleteShipResult, ShipsError>> =>
-      Result.tryPromise(
-        {
-          try: async () => {
-            const response = await fetch(
-              `${SHIPS_URL}/api/ships/${encodeURIComponent(messageId)}`,
-              { method: "DELETE", headers },
-            );
-
-            if (response.status === 404) {
-              return { deleted: false, id: undefined, attachmentsRemoved: 0 };
-            }
-            if (!response.ok) {
-              throw classify(
-                response.status,
-                (await response.text().catch(() => "")).slice(0, 200),
-              );
-            }
-
-            return parseOr(deleteResponseSchema, "ships delete response", await response.json());
-          },
+    deleteShipByMessageId: (messageId: string): Promise<Result<DeleteShipResult, ShipsError>> =>
+      retryResult(async () => {
+        const sent = await Result.tryPromise({
+          try: () =>
+            fetch(`${SHIPS_URL}/api/ships/${encodeURIComponent(messageId)}`, {
+              method: "DELETE",
+              headers,
+            }),
           catch: toShipsError("delete ship"),
-        },
-        upstreamRetry,
-      ),
+        });
+        if (Result.isError(sent)) return Result.err(sent.error);
+        if (sent.value.status === 404) {
+          return Result.ok({ deleted: false, id: undefined, attachmentsRemoved: 0 });
+        }
+        return readShipResponse(sent.value, deleteResponseSchema, "delete");
+      }, upstreamRetry),
   };
 }
 

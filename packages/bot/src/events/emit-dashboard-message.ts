@@ -1,16 +1,8 @@
 /**
- * Mirrors public channel messages to the Purdue Hackers dashboard.
+ * @fileoverview Mirror public Discord messages to the Purdue Hackers dashboard.
  *
- * Discord markdown is rendered to HTML here rather than on the dashboard,
- * because only the bot can resolve what the mentions in a message actually
- * refer to — `<@123>` is a name, `<#456>` is a channel, `<@&789>` is a role with
- * a colour. The dashboard has no Discord credentials, so it receives both the
- * raw markdown and the rendered HTML.
- *
- * Internal categories are excluded. That check is the only thing standing
- * between a private channel and a public webpage, which is why it runs before
- * anything else and fails closed: an unresolvable category is treated as
- * internal rather than public.
+ * Only the bot can resolve names and role colors, so it sends both Markdown and HTML.
+ * Check channel visibility and author privacy before resolving mentions or publishing.
  */
 
 import {
@@ -20,10 +12,11 @@ import {
 } from "@purduehackers/discord-markdown-utils";
 import { DISCORD_IDS } from "@repo/shared/discord";
 import { messageOf, Transient } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
-import { upstreamRetry } from "@repo/shared/result/retry";
+import { retryResult, upstreamRetry } from "@repo/shared/result/retry";
+import { Result } from "better-result";
 import { ChannelType, MessageFlags, PermissionFlagsBits } from "discord.js";
 import type { Client, Message } from "discord.js";
 import rehypeStringify from "rehype-stringify";
@@ -36,41 +29,31 @@ import { TIME_ZONE } from "../utils/dates.ts";
 import { postContent } from "../utils/post-content.ts";
 import { shipPostIssue } from "../utils/ship-post.ts";
 
-/**
- * The single value the upstream `Resolver` contract defines for "unresolved".
- *
- * Every resolver method below answers with this, so the one `null` this module
- * owes `@purduehackers/discord-markdown-utils` lives here rather than at each
- * return site.
- */
-// oxlint-disable-next-line unicorn/no-null -- the upstream Resolver contract uses null for "unresolved"
-const UNRESOLVED = null;
-
-/**
- * Hydrates Discord mention nodes from the REST API.
- *
- * Every method answers `null` on failure so the renderer falls back to a
- * generic form. A deleted role or a member who left must not stop the whole
- * message from being mirrored.
- */
+/** Return the renderer's null marker when Discord cannot resolve a mention. */
 function createResolver(client: Client, guildId: string): Resolver {
   return {
     user: async ({ id }) => {
-      const guild = await client.guilds.fetch(guildId).catch(() => undefined);
-      const member = await guild?.members.fetch(id).catch(() => undefined);
-      return member?.nickname ?? member?.user.globalName ?? member?.user.username ?? UNRESOLVED;
+      const lookup = await Result.tryPromise(async () => {
+        const guild = await client.guilds.fetch(guildId);
+        return guild.members.fetch(id);
+      });
+      const member = lookup.unwrapOr(wireNull);
+      return member?.nickname ?? member?.user.globalName ?? member?.user.username ?? wireNull;
     },
 
     channel: async ({ id }) => {
-      const channel = await client.channels.fetch(id).catch(() => undefined);
-      if (!channel || !("name" in channel) || channel.name === null) return UNRESOLVED;
-      return channel.name;
+      const lookup = await Result.tryPromise(() => client.channels.fetch(id));
+      const channel = lookup.unwrapOr(wireNull);
+      return channel && "name" in channel ? channel.name : wireNull;
     },
 
     role: async ({ id }) => {
-      const guild = await client.guilds.fetch(guildId).catch(() => undefined);
-      const role = await guild?.roles.fetch(id).catch(() => undefined);
-      if (!role) return UNRESOLVED;
+      const lookup = await Result.tryPromise(async () => {
+        const guild = await client.guilds.fetch(guildId);
+        return guild.roles.fetch(id);
+      });
+      const role = lookup.unwrapOr(wireNull);
+      if (!role) return wireNull;
       // Discord uses 0 for "no colour", which must not render as #000000.
       const color = role.color === 0 ? undefined : `#${role.color.toString(16).padStart(6, "0")}`;
       return color === undefined ? { name: role.name } : { name: role.name, color };
@@ -93,13 +76,7 @@ async function renderHtml(content: string, resolver: Resolver): Promise<string> 
   return String(await processor.process(content));
 }
 
-/**
- * Whether a message may be mirrored publicly.
- *
- * Fails closed. A message whose category cannot be determined is treated as
- * internal, because the cost of wrongly publishing a private message is far
- * higher than the cost of missing a public one.
- */
+/** Require a public parent and explicit visibility for everyone. Exclude internal categories. */
 function isPubliclyMirrorable(message: Message): boolean {
   if (!message.inGuild()) return false;
 
@@ -119,6 +96,7 @@ function visibleEmbeds(message: Pick<Message, "embeds" | "flags">) {
   return message.flags.has(MessageFlags.SuppressEmbeds) ? [] : message.embeds;
 }
 
+/** Publish new messages and refresh visible embeds when Discord updates a preview. */
 export function emitDashboardMessages(deps: {
   readonly apiUrl: string;
   readonly apiToken: string;
@@ -142,10 +120,10 @@ export function emitDashboardMessages(deps: {
 
     const html = await renderHtml(content, createResolver(message.client, message.guildId));
 
-    return Result.tryPromise(
-      {
-        try: async () => {
-          const response = await fetch(dashboardUrl, {
+    return retryResult(async () => {
+      const sent = await Result.tryPromise({
+        try: () =>
+          fetch(dashboardUrl, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -165,26 +143,24 @@ export function emitDashboardMessages(deps: {
               embeds,
               embedRevision,
             }),
-          });
-
-          if (!response.ok) {
-            throw new Transient({
-              operation: "forward to dashboard",
-              detail: `${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}`,
-            });
-          }
-          return undefined;
-        },
+          }),
         catch: (cause) =>
-          cause instanceof Transient
-            ? cause
-            : new Transient({
-                operation: "forward to dashboard",
-                detail: messageOf(cause),
-              }),
-      },
-      upstreamRetry,
-    );
+          new Transient({
+            operation: "forward to dashboard",
+            detail: messageOf(cause),
+          }),
+      });
+      if (Result.isError(sent)) return Result.err(sent.error);
+      const response = sent.value;
+      if (response.ok) return Result.ok(undefined);
+      const body = await Result.tryPromise(() => response.text());
+      return Result.err(
+        new Transient({
+          operation: "forward to dashboard",
+          detail: `${response.status} ${body.unwrapOr("").slice(0, 200)}`,
+        }),
+      );
+    }, upstreamRetry);
   }
 
   return [

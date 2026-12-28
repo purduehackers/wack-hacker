@@ -12,25 +12,18 @@ export const update_webhook = defineTool({
     hook_id: hookId,
     url: webhookUrl.exactOptional(),
     content_type: z.enum(["json", "form"]).exactOptional(),
-    // An empty secret is not "leave it alone" — GitHub reads it as "clear the
-    // signing secret", so it is rejected rather than forwarded.
+    // GitHub clears the signing secret when the request sends an empty string.
     secret: z.string().min(1).exactOptional(),
     events: z.array(z.string()).exactOptional(),
     active: z.boolean().exactOptional(),
   }),
-  execute: async ({ repo, hook_id, url, content_type, secret, ...fields }) => {
-    const config = {
-      ...(url === undefined ? {} : { url }),
-      ...(content_type === undefined ? {} : { content_type }),
-      ...(secret === undefined ? {} : { secret }),
-    };
-    const { data } = await octokit().rest.repos.updateWebhook({
-      owner: env.GITHUB_ORG,
-      repo,
-      hook_id,
-      ...(Object.keys(config).length === 0 ? {} : { config }),
-      ...fields,
-    });
+  execute: async ({ repo, hook_id, active, events, ...config }) => {
+    const updateWebhook = octokit().rest.repos.updateWebhook;
+    const request: Parameters<typeof updateWebhook>[0] = { owner: env.GITHUB_ORG, repo, hook_id };
+    if (active !== undefined) request.active = active;
+    if (events !== undefined) request.events = events;
+    if (Object.keys(config).length > 0) request.config = config;
+    const { data } = await updateWebhook(request);
     return JSON.stringify({
       id: data.id,
       active: data.active,

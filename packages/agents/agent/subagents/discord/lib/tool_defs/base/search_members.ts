@@ -1,17 +1,15 @@
 import { makeURLSearchParams } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { httpStatusOf } from "@repo/shared/errors";
-import {
-  Routes,
-  type RESTGetAPIGuildMemberResult,
-  type RESTGetAPIGuildMembersSearchQuery,
-  type RESTGetAPIGuildMembersSearchResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTGetAPIGuildMembersSearchQuery } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordObject, discordRest } from "../../client.ts";
-import { discordSnowflakeSchema, summarizeMember } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { discordSnowflakeSchema } from "../../constants.ts";
+import { guildMember, memberSchema, summarizeMember } from "../../members.ts";
+
+const matchesSchema = z.array(memberSchema);
 
 export const search_members = defineTool({
   access: { risk: "read" },
@@ -24,21 +22,12 @@ export const search_members = defineTool({
   execute: async (input) => {
     const rest = discordRest();
     if (discordSnowflakeSchema.safeParse(input.query).success) {
-      try {
-        return [
-          summarizeMember(
-            discordObject<RESTGetAPIGuildMemberResult>(
-              await rest.get(Routes.guildMember(DISCORD_GUILD_ID, input.query)),
-              "get guild member",
-            ),
-          ),
-        ];
-      } catch (cause) {
-        if (httpStatusOf(cause) === 404) return [];
-        throw cause;
-      }
+      const member = await guildMember(rest, input.query);
+      if (Result.isError(member)) return member.error.status === 404 ? [] : member;
+      return [summarizeMember(member.value)];
     }
-    return discordArray<RESTGetAPIGuildMembersSearchResult>(
+    const matches = discordResponse(
+      matchesSchema,
       await rest.get(Routes.guildMembersSearch(DISCORD_GUILD_ID), {
         query: makeURLSearchParams<RESTGetAPIGuildMembersSearchQuery>({
           query: input.query,
@@ -46,6 +35,8 @@ export const search_members = defineTool({
         }),
       }),
       "search guild members",
-    ).map(summarizeMember);
+    );
+    if (Result.isError(matches)) return matches;
+    return matches.value.map(summarizeMember);
   },
 });

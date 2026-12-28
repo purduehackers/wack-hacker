@@ -1,4 +1,4 @@
-// Generated from the reviewed Buffer schema. Do not narrow provider inputs.
+/** @fileoverview Run buffer:schema --refresh to regenerate the complete Buffer input contract. */
 import { z } from "zod";
 export const accountArguments = z.strictObject({});
 export const DailyPostingLimitsInputSchema = z.strictObject({
@@ -58,6 +58,7 @@ export const TagComparatorSchema = z.strictObject({
     .describe("Include results that have any of the specified tags (union/OR)."),
   isEmpty: z
     .boolean()
+    .optional()
     .describe(
       "When true, include results that have no tags assigned.\nCan be combined with 'in' for union filtering.\nDefaults to false if not specified.",
     ),
@@ -773,6 +774,7 @@ export const ThreadedPostInputSchema = z.strictObject({
   assets: z
     .array(AssetInputSchema)
     .max(1000)
+    .optional()
     .describe("Ordered list of assets on this threaded post"),
   metadata: ThreadItemMetadataInputSchema.nullable()
     .optional()
@@ -1256,7 +1258,11 @@ export const CreatePostInputSchema = z.strictObject({
     .nullable()
     .optional()
     .describe("If this post was created with the help of AI"),
-  assets: z.array(AssetInputSchema).max(1000).describe("Ordered list of assets on this post."),
+  assets: z
+    .array(AssetInputSchema)
+    .max(1000)
+    .optional()
+    .describe("Ordered list of assets on this post."),
   channelId: z.string().max(100_000).describe("Channel's Id for which we want to create the post"),
   draftId: z
     .string()
@@ -1284,6 +1290,7 @@ export const CreatePostInputSchema = z.strictObject({
     .describe("How the post is being scheduled."),
   needsApproval: z
     .boolean()
+    .optional()
     .describe(
       "Submit the post for approval instead of scheduling it. A post submitted for\napproval is always a draft, so this conflicts with turning `saveToDraft` off.\n\nOnly valid when your posting policy on the target channel requires approval.",
     ),
@@ -1467,10 +1474,12 @@ export const createContentItemArguments = z.strictObject({
 export const DraftContentInputSchema = z.strictObject({
   aiAssisted: z
     .boolean()
+    .optional()
     .describe("Set to true when the draft content was written with the help of AI."),
   assets: z
     .array(AssetInputSchema)
     .max(1000)
+    .optional()
     .describe("Images, videos, or documents to attach to the draft, in display order."),
   text: z
     .string()

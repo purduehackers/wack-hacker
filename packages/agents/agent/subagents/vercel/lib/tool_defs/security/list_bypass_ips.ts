@@ -10,9 +10,7 @@ export const list_bypass_ips = defineTool({
   input: z.strictObject({
     project_id: z.string(),
     sourceIp: z.string().optional(),
-    // Not `z.hostname()`: a bypass is scoped to a project domain, and project
-    // domains may be wildcards (`*.purduehackers.com`). The SDK documents this
-    // only as "Filter by domain", so no format is guaranteed.
+    // Vercel accepts wildcard domains such as `*.purduehackers.com`.
     domain: z.string().optional().describe("Filter to this domain; may be a wildcard"),
     projectScope: z.boolean().optional(),
     limit: pageLimit.optional(),

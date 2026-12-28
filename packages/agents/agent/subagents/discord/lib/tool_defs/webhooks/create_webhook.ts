@@ -1,19 +1,13 @@
-import {
-  Routes,
-  type RESTPostAPIChannelWebhookJSONBody,
-  type RESTPostAPIChannelWebhookResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTPostAPIChannelWebhookJSONBody } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
-import {
-  channelId,
-  guildChannel,
-  httpUrl,
-  imageDataUri,
-  summarizeWebhook,
-} from "../../constants.ts";
+import { guildChannel } from "../../channels.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
+import { channelId, httpUrl } from "../../constants.ts";
+import { imageDataUri } from "../../images.ts";
+import { webhookSchema, summarizeWebhook } from "../../webhooks.ts";
 
 export const create_webhook = defineTool({
   access: { risk: "destructive" },
@@ -26,15 +20,20 @@ export const create_webhook = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    await guildChannel(rest, input.channel_id);
-    const avatar = input.avatar === undefined ? undefined : await imageDataUri(input.avatar);
-    return summarizeWebhook(
-      discordObject<RESTPostAPIChannelWebhookResult>(
-        await rest.post(Routes.channelWebhooks(input.channel_id), {
-          body: compact<RESTPostAPIChannelWebhookJSONBody>({ name: input.name, avatar }),
+    const channel = await guildChannel(rest, input.channel_id);
+    if (Result.isError(channel)) return channel;
+    const avatar =
+      input.avatar === undefined ? Result.ok(undefined) : await imageDataUri(input.avatar);
+    if (Result.isError(avatar)) return avatar;
+    return discordResponse(
+      webhookSchema,
+      await rest.post(Routes.channelWebhooks(input.channel_id), {
+        body: compact<RESTPostAPIChannelWebhookJSONBody>({
+          name: input.name,
+          avatar: avatar.value,
         }),
-        "create channel webhook",
-      ),
-    );
+      }),
+      "create channel webhook",
+    ).map(summarizeWebhook);
   },
 });

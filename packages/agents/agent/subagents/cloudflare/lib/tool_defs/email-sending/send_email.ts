@@ -12,26 +12,14 @@ export const send_email = defineTool({
     to: z.array(z.email()).min(1).max(50),
     subject: z.string().min(1),
     text: z.string().min(1).describe("Plain-text body"),
-    html: z.string().min(1).optional(),
-    reply_to: z.email().optional(),
-    cc: z.array(z.email()).optional(),
-    bcc: z.array(z.email()).optional(),
+    html: z.string().min(1).exactOptional(),
+    reply_to: z.email().exactOptional(),
+    cc: z.array(z.email()).exactOptional(),
+    bcc: z.array(z.email()).exactOptional(),
   }),
-  execute: async ({ from, to, subject, text, html, reply_to, cc, bcc }) => {
-    const result = await cloudflare().emailSending.send({
-      account_id: accountId(),
-      from,
-      to,
-      subject,
-      text,
-      ...(html === undefined ? {} : { html }),
-      ...(reply_to === undefined ? {} : { reply_to }),
-      ...(cc === undefined ? {} : { cc }),
-      ...(bcc === undefined ? {} : { bcc }),
-    });
-    // Permanent bounces come back in a 2xx body rather than as an error, so a
-    // caller that only checks for a thrown error would report a dead address as
-    // a successful send.
+  execute: async (message) => {
+    const result = await cloudflare().emailSending.send({ ...message, account_id: accountId() });
+    // Cloudflare reports permanent bounces even on successful HTTP requests.
     return {
       message_id: result.message_id,
       delivered: result.delivered,

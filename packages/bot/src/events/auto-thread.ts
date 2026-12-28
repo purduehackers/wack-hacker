@@ -1,28 +1,14 @@
 /**
- * `#ship` and `#checkpoints` housekeeping.
+ * @fileoverview Check posts in #ship and #checkpoints before opening discussion threads.
  *
- * Two jobs in one handler, because both hinge on the same question — does this
- * message actually show work?
- *
- * 1. **Enforcement.** A post with no URL and no attachment is deleted. Ships
- *    also need more than five words explaining the work. The author gets a DM
- *    explaining the problem and a copy of any text. Forwarded message
- *    snapshots are inspected too, since a forward carries its evidence in the
- *    snapshot rather than the message body — miss that and legitimate forwards
- *    get deleted.
- * 2. **Threading.** A compliant post gets a thread, so replies do not bury the
- *    next person’s work. The bot fills any gaps in its three project reactions
- *    with celebrations. The WACKY role also unlocks a celebration reply.
- *
- * The DM is best-effort: a user with DMs closed still gets their message
- * removed, because the channel rule matters more than the courtesy copy. That is
- * carried over deliberately — the alternative leaves non-compliant posts up
- * based on a stranger's privacy settings.
+ * Both channels require a URL or attachment. Ships also need six words about the work.
+ * The bot deletes invalid posts before it tries to DM the author a copy.
+ * Valid posts get a thread. WACKY members get a reply even if reaction selection fails.
  */
 
 import { DISCORD_IDS } from "@repo/shared/discord";
 import { messageOf, Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import type { Message } from "discord.js";
 
 import { defineEvent } from "../framework/events.ts";
@@ -62,19 +48,13 @@ const WATCHED_CHANNELS: readonly string[] = [
   DISCORD_IDS.channels.CHECKPOINTS,
 ];
 
-/** Discord's longest auto-archive window, in minutes: three days. */
+/** Archive the thread after three days of inactivity. Discord expects minutes. */
 const AUTO_ARCHIVE_MINUTES = 4_320;
 
-/** Thread names are capped at 100; 54 leaves room for the author prefix. */
+/** Reserve space for the author in Discord's 100-character thread name. */
 const THREAD_TITLE_CHARS = 54;
 
-/**
- * Whether the message shows work.
- *
- * The forwarded-snapshot case is the subtle part: a forwarded message keeps its
- * URL and attachments in the snapshot, so checking only the body would delete
- * legitimate forwards.
- */
+/** Check snapshots too. Discord keeps forwarded URLs and attachments there. */
 function showsWork(message: Message): boolean {
   if (URL_PATTERN.test(message.content)) return true;
   if (message.attachments.size > 0) return true;
@@ -122,7 +102,7 @@ function removalNotice(channelId: string, content: string, issue: PostIssue): st
 export const autoThread = defineEvent({
   name: "auto-thread",
   kind: "message",
-  // Deleting or threading twice would be visible, and a RESUME can replay.
+  /** A gateway resume can replay a message. Delete it or start its thread only once. */
   dedupKey: (message) => message.id,
   handle: async (message, context) => {
     if (!WATCHED_CHANNELS.includes(message.channelId)) return Result.ok(undefined);
@@ -139,11 +119,11 @@ export const autoThread = defineEvent({
           await message.delete();
 
           // Best effort. A closed DM must not leave the post standing.
-          try {
-            await author.send(removalNotice(message.channelId, postText, issue));
-          } catch (cause) {
-            console.warn(`could not DM ${author.id} about removed post`, cause);
-          }
+          const notice = await Result.tryPromise(() =>
+            author.send(removalNotice(message.channelId, postText, issue)),
+          );
+          if (Result.isError(notice))
+            console.warn(`could not DM ${author.id} about removed post`, notice.error.cause);
           return undefined;
         },
         catch: (cause) =>
@@ -154,43 +134,38 @@ export const autoThread = defineEvent({
       });
     }
 
-    return Result.tryPromise({
-      try: async () => {
-        const kind = message.channelId === DISCORD_IDS.channels.SHIP ? "ship" : "checkpoint";
-        const reactions = reactToPost(message, kind, async () =>
-          selectPostEmojis({ text: postText, kind, images: await loadPostImages(message) }),
-        );
-        // Mention handling owns the conversation and may already have created a thread.
-        if (context.isBotMention) {
-          await reactions;
-          return undefined;
-        }
-        const nickname = message.member?.displayName ?? message.author.username;
-        const [thread, added] = await Promise.allSettled([
+    const kind = message.channelId === DISCORD_IDS.channels.SHIP ? "ship" : "checkpoint";
+    const reactions = reactToPost(message, kind, async () =>
+      selectPostEmojis({ text: postText, kind, images: await loadPostImages(message) }),
+    );
+    // The mention handler owns the conversation thread.
+    if (context.isBotMention) return (await reactions).map(() => undefined);
+    const nickname = message.member?.displayName ?? message.author.username;
+    const [thread, added] = await Promise.all([
+      Result.tryPromise({
+        try: () =>
           message.startThread({
             name: `${nickname} - ${message.content.slice(0, THREAD_TITLE_CHARS)}`,
             autoArchiveDuration: AUTO_ARCHIVE_MINUTES,
           }),
-          reactions,
-        ]);
-        if (thread.status === "rejected") throw thread.reason;
-        if (message.member?.roles.cache.has(DISCORD_IDS.roles.WACKY)) {
-          const responseOptions =
-            message.channelId === DISCORD_IDS.channels.SHIP ? SHIP_RESPONSES : CHECKPOINT_RESPONSES;
-          const chosenReply = responseOptions[Math.floor(Math.random() * responseOptions.length)];
-          if (chosenReply !== undefined)
-            await thread.value.send(
-              [chosenReply, ...(added.status === "fulfilled" ? added.value : [])].join(" "),
-            );
-        }
-        if (added.status === "rejected") throw added.reason;
-        return undefined;
-      },
-      catch: (cause) =>
-        new Transient({
-          operation: "auto-thread message",
-          detail: messageOf(cause),
-        }),
-    });
+        catch: (cause) =>
+          new Transient({ operation: "auto-thread message", detail: messageOf(cause) }),
+      }),
+      reactions,
+    ]);
+    if (Result.isError(thread)) return Result.err(thread.error);
+    if (message.member?.roles.cache.has(DISCORD_IDS.roles.WACKY)) {
+      const options = kind === "ship" ? SHIP_RESPONSES : CHECKPOINT_RESPONSES;
+      const reply = options[Math.floor(Math.random() * options.length)];
+      if (reply !== undefined) {
+        const sent = await Result.tryPromise({
+          try: () => thread.value.send([reply, ...added.unwrapOr([])].join(" ")),
+          catch: (cause) =>
+            new Transient({ operation: "celebrate post", detail: messageOf(cause) }),
+        });
+        if (Result.isError(sent)) return Result.err(sent.error);
+      }
+    }
+    return added.map(() => undefined);
   },
 });

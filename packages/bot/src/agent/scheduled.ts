@@ -1,8 +1,12 @@
-/** Materialize an agent-owned scheduled fire through the normal bot turn path. */
+/**
+ * @fileoverview Admit scheduled Discord messages and agent turns.
+ * Each occurrence reuses its message nonces so retries can recover a lost response.
+ * Check the owner's current roles before submitting work to the agent.
+ */
 
 import { DiscordAPIError } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Result } from "@repo/shared/result";
+import { messageOf, NotFound, Transient, type KnownError } from "@repo/shared/errors";
 import { continuationKeyFor } from "@repo/shared/wire";
 import type {
   ChannelRef,
@@ -11,8 +15,16 @@ import type {
   ScheduledFirePayload,
   ThreadRef,
 } from "@repo/shared/wire";
+import { Result } from "better-result";
 import { RESTJSONErrorCodes } from "discord-api-types/v10";
-import type { Client, Guild, GuildBasedChannel, GuildMember } from "discord.js";
+import type {
+  Client,
+  Guild,
+  GuildBasedChannel,
+  GuildMember,
+  Message,
+  SendableChannels,
+} from "discord.js";
 import { z } from "zod";
 
 import type { AgentError } from "./client.ts";
@@ -22,23 +34,20 @@ interface ScheduledFireDeps {
   readonly client: Client;
 }
 
+type Submit = (turn: MessagePayload) => Promise<Result<void, AgentError>>;
+type Destination = GuildBasedChannel & SendableChannels;
+
 export interface ScheduledDiscordAdapter {
-  admit(
-    payload: ScheduledFirePayload,
-    submit: (turn: MessagePayload) => Promise<Result<void, AgentError>>,
-  ): Promise<void>;
+  admit(payload: ScheduledFirePayload, submit: Submit): Promise<Result<void, KnownError>>;
 }
 
-/**
- * A usable channel name, or `unknown`.
- *
- * discord.js types `name` as a string, but the raw gateway payload omits it for
- * some channel types, so the value is validated rather than trusted.
- */
-const channelNameSchema = z.string().min(1).catch("unknown");
+/** Some gateway events omit the channel name despite the discord.js type. */
+const channelNameSchema = z.string().min(1);
 
-function channelName(channel: Pick<GuildBasedChannel, "name">): string {
-  return channelNameSchema.parse(channel.name);
+function channelRef(channel: GuildBasedChannel): ChannelRef {
+  const name = channelNameSchema.safeParse(channel.name).data ?? "unknown";
+  const ref = { id: channel.id, name };
+  return channel.parentId === null ? ref : { ...ref, categoryId: channel.parentId };
 }
 
 function principalOf(member: GuildMember, guildId: string): Principal {
@@ -86,7 +95,7 @@ function errorCode(cause: unknown): string | undefined {
   return codedCauseSchema.safeParse(cause).data?.code;
 }
 
-/** Narrow fail-closed classifier for outages where a role snapshot is permitted. */
+/** Only an explicit transport outage permits a retry with the original roles. */
 function isTransientDiscordFailure(cause: unknown): boolean {
   if (cause instanceof DiscordAPIError) return cause.status === 429 || cause.status >= 500;
   if (cause instanceof DOMException) {
@@ -99,69 +108,66 @@ function isTransientDiscordFailure(cause: unknown): boolean {
   );
 }
 
+function scheduleFailure(cause: unknown): Transient {
+  return new Transient({ operation: "admit scheduled Discord task", detail: messageOf(cause) });
+}
+
 async function resolveScheduleOwner(
   guild: Guild,
-  guildId: string,
   payload: ScheduledFirePayload,
-): Promise<ResolvedScheduleOwner> {
-  try {
-    const member = await guild.members.fetch({ user: payload.ownerId, force: true });
-    return { principal: principalOf(member, guildId) };
-  } catch (cause) {
-    if (
-      cause instanceof DiscordAPIError &&
-      (cause.code === RESTJSONErrorCodes.UnknownMember || cause.status === 404)
-    ) {
-      return {
-        principal: snapshotPrincipal(payload, []),
-        warning:
-          "The schedule creator is no longer in the guild; this run was downgraded to public access.",
-      };
-    }
-    // Only an explicitly classified Discord/transport outage may reuse
-    // privileged creation-time roles. Programming errors and unknown failures
-    // retry fail-closed rather than becoming authority.
-    if (isTransientDiscordFailure(cause) && payload.memberRoles !== undefined) {
-      return {
-        principal: snapshotPrincipal(payload, payload.memberRoles),
-        warning:
-          "Current Discord roles could not be fetched; this run used the creation-time role snapshot.",
-      };
-    }
-    throw cause;
+): Promise<Result<ResolvedScheduleOwner, Transient>> {
+  const member = await Result.tryPromise(() =>
+    guild.members.fetch({ user: payload.ownerId, force: true }),
+  );
+  if (Result.isOk(member)) return Result.ok({ principal: principalOf(member.value, guild.id) });
+  const { cause } = member.error;
+  if (
+    cause instanceof DiscordAPIError &&
+    (cause.code === RESTJSONErrorCodes.UnknownMember || cause.status === 404)
+  ) {
+    return Result.ok({
+      principal: snapshotPrincipal(payload, []),
+      warning: "The schedule creator left the server. This run has public access only.",
+    });
   }
+  if (isTransientDiscordFailure(cause) && payload.memberRoles !== undefined) {
+    return Result.ok({
+      principal: snapshotPrincipal(payload, payload.memberRoles),
+      warning:
+        "Discord could not confirm current roles. This run uses the roles from schedule creation.",
+    });
+  }
+  return Result.err(scheduleFailure(cause));
+}
+
+interface ChannelRefs {
+  readonly channel: ChannelRef;
+  readonly thread?: ThreadRef;
 }
 
 async function channelRefs(
   destination: GuildBasedChannel,
-): Promise<{ readonly channel: ChannelRef; readonly thread?: ThreadRef }> {
-  if (!destination.isThread()) {
-    return {
-      channel: {
-        id: destination.id,
-        name: channelName(destination),
-        ...(destination.parentId === null ? {} : { categoryId: destination.parentId }),
-      },
-    };
-  }
+): Promise<Result<ChannelRefs, KnownError>> {
+  if (!destination.isThread()) return Result.ok({ channel: channelRef(destination) });
 
   const parentId = destination.parentId;
-  if (parentId === null) throw new Error("scheduled destination thread has no parent");
-  const parent =
-    destination.parent ?? (await destination.guild.channels.fetch(parentId, { force: true }));
-  if (parent === null) throw new Error("scheduled destination thread has no accessible parent");
-  return {
-    channel: {
-      id: parent.id,
-      name: channelName(parent),
-      ...(parent.parentId === null ? {} : { categoryId: parent.parentId }),
-    },
-    thread: {
-      id: destination.id,
-      parentId: parent.id,
-      parentName: channelName(parent),
-    },
-  };
+  if (parentId === null) {
+    return Result.err(new NotFound({ kind: "parent of scheduled thread", id: destination.id }));
+  }
+  const parent = await Result.tryPromise({
+    try: async () =>
+      destination.parent ?? destination.guild.channels.fetch(parentId, { force: true }),
+    catch: scheduleFailure,
+  });
+  if (Result.isError(parent)) return parent;
+  if (parent.value === null) {
+    return Result.err(new NotFound({ kind: "scheduled parent channel", id: parentId }));
+  }
+  const channel = channelRef(parent.value);
+  return Result.ok({
+    channel,
+    thread: { id: destination.id, parentId: channel.id, parentName: channel.name },
+  });
 }
 
 function scheduledPrompt(payload: ScheduledFirePayload): string {
@@ -180,102 +186,113 @@ function scheduledFailureMessage(payload: ScheduledFirePayload): string {
     : "⚠️ This scheduled task could not start. It will retry automatically. Ask me to list scheduled tasks if the problem continues.";
 }
 
-async function admitOccurrence(
-  deps: ScheduledFireDeps,
-  guildId: string,
+/** Reuse the same Discord message when an acknowledged POST loses its response. */
+function post(destination: Destination, content: string, nonce: string): Promise<Message> {
+  return destination.send({ content, nonce, enforceNonce: true, allowedMentions: { parse: [] } });
+}
+
+async function showFailure(
+  destination: Destination,
   payload: ScheduledFirePayload,
-  submit: (turn: MessagePayload) => Promise<Result<void, AgentError>>,
+  placeholder: Message | undefined,
 ): Promise<void> {
-  const guild = deps.client.guilds.cache.get(guildId);
-  if (guild === undefined || !deps.client.isReady()) {
-    throw new Error("Discord gateway is not ready for a scheduled fire");
-  }
-
-  const destination = await guild.channels.fetch(payload.channelId, { force: true });
-  if (destination === null || !destination.isSendable()) {
-    throw new Error("scheduled destination is missing or cannot receive messages");
-  }
-
-  if (payload.actionType === "message") {
-    await destination.send({
-      content: payload.prompt,
-      nonce: `m:${payload.occurrenceId}`,
-      enforceNonce: true,
-      allowedMentions: { parse: [] },
-    });
-  } else {
-    let placeholder: Awaited<ReturnType<typeof destination.send>> | undefined;
-    try {
-      // Force bypasses discord.js's cache. Missing members are downgraded to
-      // public; a transient Discord outage alone may use the creation snapshot.
-      const owner = await resolveScheduleOwner(guild, guildId, payload);
-      if (owner.warning !== undefined) {
-        await destination.send({
-          content: `-# ⚠️ ${owner.warning}`,
-          nonce: `w:${payload.occurrenceId}`,
-          enforceNonce: true,
-          allowedMentions: { parse: [] },
-        });
-      }
-
-      // Discord's enforced nonce makes retries of an ambiguous POST converge on
-      // the same anchor message. Its 24-character value is occurrence-stable.
-      placeholder = await destination.send({
-        content: PLACEHOLDER,
-        nonce: `s:${payload.occurrenceId}`,
-        enforceNonce: true,
-        allowedMentions: { parse: [] },
-      });
-      // A retry can receive the prior enforced-nonce message after it was changed
-      // to remediation text. Restore its in-progress state before resubmission.
-      if (payload.attemptNumber > 1) await placeholder.edit(PLACEHOLDER);
-
-      const refs = await channelRefs(destination);
-      const turn: MessagePayload = {
-        kind: "scheduled",
-        scheduleId: payload.scheduleId,
-        occurrenceId: payload.occurrenceId,
-        continuationKey: continuationKeyFor({
-          channelId: refs.channel.id,
-          ...(refs.thread === undefined ? {} : { threadId: refs.thread.id }),
-        }),
-        content: scheduledPrompt(payload),
-        messageId: placeholder.id,
-        anchorMessageId: placeholder.id,
-        principal: owner.principal,
-        channel: refs.channel,
-        ...(refs.thread === undefined ? {} : { thread: refs.thread }),
-        ...(payload.traceparent === undefined ? {} : { traceparent: payload.traceparent }),
-      };
-
-      const submitted = await submit(turn);
-      if (Result.isError(submitted)) throw submitted.error;
-    } catch (cause) {
-      // The durable store records the technical error. Discord gets a stable,
-      // actionable notice instead of a placeholder stuck on “starting”. If the
-      // failure happened before an anchor existed, a separate enforced nonce
-      // makes repeated notifications converge on one message.
-      try {
-        const notice =
-          placeholder ??
-          (await destination.send({
-            content: scheduledFailureMessage(payload),
-            nonce: `f:${payload.occurrenceId}`,
-            enforceNonce: true,
-            allowedMentions: { parse: [] },
-          }));
-        await notice.edit(scheduledFailureMessage(payload));
-      } catch (noticeCause) {
-        console.warn("could not show scheduled task remediation", noticeCause);
-      }
-      throw cause;
-    }
+  const message = scheduledFailureMessage(payload);
+  const updated = await Result.tryPromise(async () => {
+    const notice = placeholder ?? (await post(destination, message, `f:${payload.occurrenceId}`));
+    // A retry can reuse an earlier failure notice. Refresh its final-attempt status.
+    await notice.edit(message);
+  });
+  if (Result.isError(updated)) {
+    console.warn("could not show scheduled task remediation", updated.error);
   }
 }
 
+async function admitTurn(
+  destination: Destination,
+  payload: ScheduledFirePayload,
+  submit: Submit,
+): Promise<Result<void, KnownError>> {
+  let placeholder: Message | undefined;
+  const attempt = await Result.tryPromise({
+    try: async (): Promise<Result<void, KnownError>> => {
+      const owner = await resolveScheduleOwner(destination.guild, payload);
+      if (Result.isError(owner)) return owner;
+      const { principal, warning } = owner.value;
+      if (warning !== undefined) {
+        await post(destination, `-# ⚠️ ${warning}`, `w:${payload.occurrenceId}`);
+      }
+
+      placeholder = await post(destination, PLACEHOLDER, `s:${payload.occurrenceId}`);
+      // The previous attempt may have left a failure notice on this anchor.
+      if (payload.attemptNumber > 1) await placeholder.edit(PLACEHOLDER);
+
+      const refs = await channelRefs(destination);
+      if (Result.isError(refs)) return refs;
+      const { channel, thread } = refs.value;
+      const address = thread
+        ? { channelId: channel.id, threadId: thread.id }
+        : { channelId: channel.id };
+      return submit({
+        kind: "scheduled",
+        scheduleId: payload.scheduleId,
+        occurrenceId: payload.occurrenceId,
+        continuationKey: continuationKeyFor(address),
+        content: scheduledPrompt(payload),
+        messageId: placeholder.id,
+        anchorMessageId: placeholder.id,
+        principal,
+        ...refs.value,
+        traceparent: payload.traceparent,
+      });
+    },
+    catch: scheduleFailure,
+  });
+  const result = Result.flatten(attempt);
+  if (Result.isError(result)) await showFailure(destination, payload, placeholder);
+  return result;
+}
+
+async function admitOccurrence(
+  deps: ScheduledFireDeps,
+  payload: ScheduledFirePayload,
+  submit: Submit,
+): Promise<Result<void, KnownError>> {
+  const guild = deps.client.guilds.cache.get(DISCORD_GUILD_ID);
+  if (guild === undefined || !deps.client.isReady()) {
+    return Result.err(
+      new Transient({
+        operation: "admit scheduled Discord task",
+        detail: "Discord gateway is not ready",
+      }),
+    );
+  }
+
+  const fetched = await Result.tryPromise({
+    try: () => guild.channels.fetch(payload.channelId, { force: true }),
+    catch: scheduleFailure,
+  });
+  if (Result.isError(fetched)) return fetched;
+  const destination = fetched.value;
+  if (destination === null || !destination.isSendable()) {
+    return Result.err(
+      new NotFound({ kind: "sendable scheduled destination", id: payload.channelId }),
+    );
+  }
+
+  if (payload.actionType === "message") {
+    return Result.tryPromise({
+      try: async () => {
+        await post(destination, payload.prompt, `m:${payload.occurrenceId}`);
+      },
+      catch: scheduleFailure,
+    });
+  }
+  return admitTurn(destination, payload, submit);
+}
+
+/** Deliver scheduled messages directly or submit the scheduled prompt for agent processing. */
 export function createScheduledDiscordAdapter(deps: ScheduledFireDeps): ScheduledDiscordAdapter {
-  const guildId = DISCORD_GUILD_ID;
   return {
-    admit: (payload, submit) => admitOccurrence(deps, guildId, payload, submit),
+    admit: (payload, submit) => admitOccurrence(deps, payload, submit),
   };
 }

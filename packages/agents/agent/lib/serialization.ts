@@ -1,4 +1,10 @@
+/**
+ * @fileoverview Eve persists tool outputs and state as JSON.
+ * Inspect descriptors before copying values so getters cannot run during validation.
+ * Reject changes in meaning that a normal JSON round trip would hide.
+ */
 import { InvariantViolated } from "@repo/shared/errors";
+import { Err, Ok, panic } from "better-result";
 import { z } from "zod";
 
 export type JsonValue =
@@ -35,11 +41,7 @@ function isBoolean(value: unknown): value is boolean {
 }
 
 /**
- * Every number, including the ones JSON cannot carry.
- *
- * `z.number()` rejects `NaN` and both infinities, so they are matched
- * separately — otherwise a non-finite number would fall past this guard and be
- * reported as some other kind entirely, instead of as a non-finite number.
+ * Include NaN and infinities so the guard can report non-finite numbers.
  */
 function isNumber(value: unknown): value is number {
   return (
@@ -55,22 +57,14 @@ function isFunction(value: unknown): value is (...args: never[]) => unknown {
 }
 
 /**
- * Everything that is neither a primitive nor callable.
- *
- * `Object(value) === value` holds for exactly the objects; callables are then
- * excluded so a function is reported as a function rather than walked as a
- * record.
+ * Walk arrays and objects only. Callables cannot cross the JSON boundary.
  */
 function isJsonContainer(value: unknown): value is JsonContainer {
-  return Object(value) === value && !isFunction(value);
+  return Array.isArray(value) || z.util.isObject(value);
 }
 
 /**
- * The kind name a rejected value carries into the boundary error.
- *
- * Only reached once `visit` has ruled out null, string, boolean, number,
- * undefined and every container, which leaves exactly bigint, symbol and
- * function.
+ * The remaining invalid values need distinct diagnostics.
  */
 function rejectedKind(value: unknown): string {
   if (bigintSchema.safeParse(value).success) return "bigint";
@@ -79,10 +73,11 @@ function rejectedKind(value: unknown): string {
 }
 
 function fail(path: string, detail: string): never {
-  throw new InvariantViolated({
+  const error = new InvariantViolated({
     invariant: "Eve JSON serialization boundary",
     detail: `${path}: ${detail}`,
   });
+  panic(error.message, error);
 }
 
 function constructorName(value: { readonly [key: string]: JsonValue }): string {
@@ -91,11 +86,12 @@ function constructorName(value: { readonly [key: string]: JsonValue }): string {
 }
 
 function isResult(value: JsonContainer): boolean {
-  if (!("status" in value) || !("isOk" in value) || !("isErr" in value)) return false;
+  if (value instanceof Ok || value instanceof Err) return true;
+  const status = Object.getOwnPropertyDescriptor(value, "status")?.value;
   return (
-    (value.status === "ok" || value.status === "error") &&
-    isFunction(value.isOk) &&
-    isFunction(value.isErr)
+    (status === "ok" || status === "error") &&
+    isFunction(Object.getOwnPropertyDescriptor(value, "isOk")?.value) &&
+    isFunction(Object.getOwnPropertyDescriptor(value, "isErr")?.value)
   );
 }
 

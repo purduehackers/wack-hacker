@@ -1,8 +1,7 @@
-import { updateAnOrganizationMember_sRoles, unwrapResult } from "@sentry/api";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg } from "../../client.ts";
 
 export const update_member_role = defineTool({
   description:
@@ -15,15 +14,16 @@ export const update_member_role = defineTool({
       .describe("New organization role"),
   }),
   execute: async ({ member_id, role }) => {
-    const result = await updateAnOrganizationMember_sRoles({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        member_id,
-      },
-      body: { orgRole: role },
-    });
-    const { data } = unwrapResult(result, "updateMemberRole");
-    return JSON.stringify(data);
+    const result = await sentryCall(
+      "updateMemberRole",
+      sentry.updateOrganizationMember({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          member_id,
+        },
+        body: { orgRole: role },
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

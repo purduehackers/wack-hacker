@@ -1,4 +1,5 @@
-import { messageOf } from "@repo/shared/errors";
+import { messageOf, Transient } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { RESTJSONErrorCodes } from "discord-api-types/v10";
 import { DiscordAPIError } from "discord.js";
 
@@ -15,37 +16,41 @@ interface ReactionTarget {
 }
 
 /** Retry ambiguous failures with the same emoji. Discord's reaction PUT is idempotent. */
-async function addReaction(message: ReactionTarget, emoji: string): Promise<boolean> {
-  try {
-    await message.react(emoji);
-  } catch (cause) {
-    if (cause instanceof DiscordAPIError) {
-      // Unknown Emoji is specific to this candidate. Other Discord API errors
-      // (deleted message, permissions, reaction limit) affect every candidate.
-      if (cause.code === RESTJSONErrorCodes.UnknownEmoji) return false;
-      throw cause;
-    }
-    await message.react(emoji);
-  }
-  return true;
+async function addReaction(message: ReactionTarget, emoji: string) {
+  const attempt = () => Result.tryPromise(() => message.react(emoji));
+  const first = await attempt();
+  if (Result.isOk(first)) return Result.ok(true);
+  const cause = first.error.cause;
+  if (cause instanceof DiscordAPIError && cause.code === RESTJSONErrorCodes.UnknownEmoji)
+    return Result.ok(false);
+  const sent = cause instanceof DiscordAPIError ? first : await attempt();
+  if (Result.isOk(sent)) return Result.ok(true);
+  return Result.err(
+    new Transient({ operation: "react to post", detail: messageOf(sent.error.cause) }),
+  );
 }
 
+/** Add three distinct reactions, with celebrations for missing project matches. */
 export async function reactToPost(
   message: ReactionTarget,
   kind: PostEmojiInput["kind"],
   select: () => Promise<readonly string[]>,
-): Promise<readonly string[]> {
-  let picks: readonly string[] = [];
-  try {
-    picks = await select();
-  } catch (cause) {
-    console.warn(`could not select reactions for ${message.id}`, messageOf(cause));
-  }
-
+): Promise<Result<string[], Transient>> {
+  const selected = await Result.tryPromise(select);
+  if (Result.isError(selected))
+    console.warn("could not select reactions for " + message.id, messageOf(selected.error.cause));
+  const picks = selected.unwrapOr([]);
   const added: string[] = [];
   for (const emoji of new Set([...picks, ...RESERVES[kind]])) {
-    if (await addReaction(message, emoji)) added.push(emoji);
-    if (added.length === 3) return added;
+    const sent = await addReaction(message, emoji);
+    if (Result.isError(sent)) return Result.err(sent.error);
+    if (sent.value) added.push(emoji);
+    if (added.length === 3) return Result.ok(added);
   }
-  throw new Error(`Only added ${added.length} reactions to ${message.id}`);
+  return Result.err(
+    new Transient({
+      operation: "react to post",
+      detail: "Insufficient accepted emojis for " + message.id,
+    }),
+  );
 }

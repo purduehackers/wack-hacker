@@ -10,5 +10,5 @@ export const disable_email_routing = defineTool({
   access: { risk: "destructive", confirm: "second-party" },
   input: z.strictObject({ zone_id: zoneId }),
   execute: async ({ zone_id }) =>
-    JSON.stringify(await cloudflare().emailRouting.disable({ zone_id, body: {} })),
+    JSON.stringify(await cloudflare().emailRouting.dns.delete({ zone_id })),
 });

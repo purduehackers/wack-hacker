@@ -20,7 +20,7 @@ The image workflow is the release record:
   keyless, under this workflow's GitHub OIDC identity. They are not attached to
   the image in VCR: the registry rejects cosign's signature layer
   (`MANIFEST_INVALID: unsupported layer mediaType;
-application/vnd.dev.cosign.simplesigning.v1+json`), and `cosign attest` has no
+  application/vnd.dev.cosign.simplesigning.v1+json`), and `cosign attest` has no
   `--registry-referrers-mode`, so OCI 1.1 referrers cannot carry the SBOM or
   provenance either. The release verifies both predicate types against this
   repository's `image.yml` before pinning, and never accepts a mutable tag.

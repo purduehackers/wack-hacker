@@ -11,7 +11,7 @@ export const create_global_config = defineTool({
     slug: z.string(),
   }),
   execute: async ({ slug }) => {
-    const result = await vercel().edgeConfig.createEdgeConfig({
+    const result = await vercel().globalConfig.createEdgeConfig({
       ...TEAM,
       requestBody: { slug },
     });

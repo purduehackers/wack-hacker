@@ -1,24 +1,16 @@
 #!/usr/bin/env bun
 
-/**
- * What a schema change would do to production, decided before it merges.
- *
- * Two questions, both answerable without touching the database:
- *
- * 1. Did the schema move without a migration to carry it? `drizzle-kit generate`
- *    is the authority — if running it produces a file, the branch is missing one,
- *    and `db:migrate` on `main` would silently apply nothing while the code
- *    expects new columns.
- * 2. Would applying the new migrations lose data? SQLite has no `DROP COLUMN`
- *    before 3.35 and drizzle still rebuilds tables for most alterations, so the
- *    dangerous shapes show up as a `__new_` table plus a `DROP TABLE` rather
- *    than as an obvious `ALTER`. Both spellings are matched.
- *
- * Reports rather than guesses: every statement it cannot classify is listed as
- * unclassified instead of being assumed safe.
- */
+/** @fileoverview Detect missing migrations, skipped journal entries and destructive SQLite changes before merge. */
 
+import { cp, mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Result } from "better-result";
 import { $ } from "bun";
+
+import { InvalidInput, messageOf } from "../src/errors.ts";
+import { repositoryMigrations } from "./migrations.ts";
 
 const BASE = process.argv[2] ?? "origin/main";
 const MIGRATIONS = "packages/shared/migrations";
@@ -27,7 +19,6 @@ interface Finding {
   readonly kind: "destructive" | "rewrite" | "constraint" | "unclassified";
   readonly file: string;
   readonly statement: string;
-  /** Carried from the rule that matched, not looked up by kind afterwards. */
   readonly why: string;
 }
 
@@ -67,8 +58,8 @@ const SAFE =
 function classify(file: string, sql: string): Finding[] {
   const parsed = sql
     .split(/-->\s*statement-breakpoint|;\s*$/gmu)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0 && !entry.startsWith("--"));
+    .map((entry) => entry.replaceAll(/^\s*--.*$/gmu, "").trim())
+    .filter((entry) => entry.length > 0);
 
   return parsed.flatMap((statement): Finding[] => {
     for (const rule of RULES) {
@@ -98,32 +89,50 @@ async function addedMigrations(): Promise<string[]> {
     .filter((line) => line.endsWith(".sql"));
 }
 
-async function migrationStatus(): Promise<Set<string>> {
-  const raw = await $`git status --porcelain -- ${MIGRATIONS}`.quiet().text();
-  return new Set(raw.split("\n").filter((line) => line.trim().length > 0));
-}
-
 /**
- * Whether the schema has moved without a migration to carry it.
- *
- * Compares the working tree before and after `drizzle-kit generate` rather than
- * asking whether it is dirty: a branch that correctly *adds* a migration is
- * dirty for a good reason, and testing dirtiness alone flags every honest
- * schema change as a missing one. Only entries that appear because of the
- * generate run count, and they are reverted so the caller is left as it started.
+ * Generate against a private copy so review never overwrites local changes.
+ * Explicit flags keep the CLI independent of deployment credentials.
  */
 async function missingMigration(): Promise<boolean> {
-  const before = await migrationStatus();
-  await $`bunx drizzle-kit generate`.cwd("packages/shared").quiet().nothrow();
-  const created = [...(await migrationStatus())].filter((entry) => !before.has(entry));
-  for (const entry of created) {
-    const path = entry.slice(3).trim();
-    if (entry.startsWith("??")) await $`rm -rf ${path}`.quiet().nothrow();
-    else await $`git checkout -- ${path}`.quiet().nothrow();
+  const comparison = await Result.tryPromise({
+    try: async () => {
+      await using scratch = await mkdtempDisposable(join(tmpdir(), "wack-migrations-"));
+      const directory = join(scratch.path, "migrations");
+      await cp(MIGRATIONS, directory, { recursive: true });
+      const journal = join(directory, "meta/_journal.json");
+      const before = await Bun.file(journal).text();
+      const cli = join(import.meta.dir, "../node_modules/.bin/drizzle-kit");
+      const schema = join(import.meta.dir, "../src/db/schemas/*.ts");
+      const generated = await $`${cli} generate --dialect turso --schema ${schema} --out migrations`
+        .cwd(scratch.path)
+        .quiet();
+      return {
+        changed: before !== (await Bun.file(journal).text()),
+        output: generated.text(),
+        diagnostics: generated.stderr.toString(),
+      };
+    },
+    catch: (cause) =>
+      new InvalidInput({ subject: "schema comparison", issues: [messageOf(cause)] }),
+  });
+  if (comparison.isErr()) {
+    console.error(comparison.error.message);
+    process.exit(1);
   }
-  return created.length > 0;
+  const { changed, output, diagnostics } = comparison.value;
+  // Some Drizzle errors still exit zero. Require evidence of a successful comparison.
+  if (!changed && !output.includes("No schema changes")) {
+    console.error("Could not verify schema drift.", output, diagnostics);
+    process.exit(1);
+  }
+  return changed;
 }
 
+const migrations = repositoryMigrations();
+if (migrations.isErr()) {
+  console.error(migrations.error.message);
+  process.exit(1);
+}
 const added = await addedMigrations();
 const missing = await missingMigration();
 const findings = (

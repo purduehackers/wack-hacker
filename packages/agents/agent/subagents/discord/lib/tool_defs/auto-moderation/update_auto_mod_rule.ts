@@ -1,22 +1,21 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import {
-  Routes,
-  type RESTGetAPIAutoModerationRuleResult,
-  type RESTPatchAPIAutoModerationRuleJSONBody,
-} from "discord-api-types/v10";
+import { Routes, type RESTPatchAPIAutoModerationRuleJSONBody } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
+import { discordResponse, discordRest } from "../../client.ts";
 import {
-  autoModAction,
   autoModActionSchema,
-  autoModMetadata,
   autoModMetadataSchema,
   AUTO_MOD_EVENT_TYPES,
   discordSnowflakeSchema,
-  summarizeAutoModRule,
 } from "../../constants.ts";
+import {
+  autoModAction,
+  autoModMetadata,
+  autoModRule,
+  summarizeAutoModRule,
+} from "../../moderation.ts";
 
 export const update_auto_mod_rule = defineTool({
   access: { risk: "destructive" },
@@ -33,27 +32,21 @@ export const update_auto_mod_rule = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    return summarizeAutoModRule(
-      discordObject<RESTGetAPIAutoModerationRuleResult>(
-        await rest.patch(Routes.guildAutoModerationRule(DISCORD_GUILD_ID, input.rule_id), {
-          body: compact<RESTPatchAPIAutoModerationRuleJSONBody>({
-            ...(input.name === undefined ? {} : { name: input.name }),
-            ...(input.event_type === undefined
-              ? {}
-              : { event_type: AUTO_MOD_EVENT_TYPES[input.event_type] }),
-            ...(input.trigger_metadata === undefined
-              ? {}
-              : { trigger_metadata: autoModMetadata(input.trigger_metadata) }),
-            ...(input.actions === undefined ? {} : { actions: input.actions.map(autoModAction) }),
-            ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
-            ...(input.exempt_roles === undefined ? {} : { exempt_roles: input.exempt_roles }),
-            ...(input.exempt_channels === undefined
-              ? {}
-              : { exempt_channels: input.exempt_channels }),
-          }),
-        }),
-        "update auto moderation rule",
-      ),
-    );
+    const body: RESTPatchAPIAutoModerationRuleJSONBody = {};
+    if (input.name !== undefined) body.name = input.name;
+    if (input.event_type !== undefined) body.event_type = AUTO_MOD_EVENT_TYPES[input.event_type];
+    if (input.trigger_metadata !== undefined)
+      body.trigger_metadata = autoModMetadata(input.trigger_metadata);
+    if (input.actions !== undefined) body.actions = input.actions.map(autoModAction);
+    if (input.enabled !== undefined) body.enabled = input.enabled;
+    if (input.exempt_roles !== undefined) body.exempt_roles = input.exempt_roles;
+    if (input.exempt_channels !== undefined) body.exempt_channels = input.exempt_channels;
+    return discordResponse(
+      autoModRule,
+      await rest.patch(Routes.guildAutoModerationRule(DISCORD_GUILD_ID, input.rule_id), {
+        body,
+      }),
+      "update auto moderation rule",
+    ).map(summarizeAutoModRule);
   },
 });

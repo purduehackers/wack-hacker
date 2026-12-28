@@ -1,27 +1,12 @@
 /**
- * `/hack-night` — set up or reset the weekly hack night.
- *
- * `start` and `reset` are subcommands because they act on the same weekly hack
- * night state.
- *
- * Organizer-gated. The check reads the member's live roles off the interaction,
- * so it reflects the caller's roles right now rather than anything cached.
- *
- * The side effects are deliberately ordered: rename the channel first, bump the
- * dashboard version second. A failed rename leaves the version untouched, which
- * is recoverable by re-running. The reverse order would advertise a hack night
- * the Discord channel does not reflect.
- *
- * `event` links tonight's photo thread to a CMS event, so photos posted in it are
- * attached to that event instead of only being filed under a date-derived batch.
- * Both lookups it needs — the event and the thread — happen *before* the rename,
- * because a slug typo should cost nothing, and linking itself happens last: it
- * is the one step that can be repeated on its own by re-running the command.
+ * @fileoverview Organizers start or reset Hack Night with /hack-night.
+ * Verify the optional CMS event and photo thread before changing anything.
+ * Rename the channel before updating the dashboard. Link the photos last so organizers can retry.
  */
 
 import { DISCORD_IDS, UserRole, roleAtLeast } from "@repo/shared/discord";
 import { Forbidden, InvalidInput, messageOf, Transient, UpstreamError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import { ChannelType, MessageFlags, SlashCommandBuilder } from "discord.js";
 import type { AnyThreadChannel, ChatInputCommandInteraction } from "discord.js";
 
@@ -59,12 +44,7 @@ function withEmojiPrefix(currentName: string, emoji: string): string {
   return `${emoji}${suffix}`;
 }
 
-/**
- * A single emoji, nothing else.
- *
- * Discord accepts almost anything in a channel name, so an unchecked value here
- * would let a typo rename the busiest channel in the server to arbitrary text.
- */
+/** Limit the prefix to one emoji so a typo cannot rename the entire channel. */
 function isSingleEmoji(value: string): boolean {
   // RGI covers flags, skin tones, keycaps, and ZWJ sequences. Also accept a
   // pictograph with an optional selector: Discord can send `⚽️`, although
@@ -120,59 +100,54 @@ builder
     sub.setName("reset").setDescription("Reset the channel prefix back to the moon emoji"),
   );
 
-/** Renames the hack night channel, returning the new name. */
+async function hackNightChannel(interaction: ChatInputCommandInteraction, operation: string) {
+  return Result.tryPromise({
+    try: () => interaction.client.channels.fetch(DISCORD_IDS.channels.HACK_NIGHT),
+    catch: (cause) => new Transient({ operation, detail: messageOf(cause) }),
+  });
+}
+
+function missingChannel() {
+  return Result.err(
+    new UpstreamError({
+      service: "discord",
+      status: 404,
+      detail: "hack night channel is not a guild text channel",
+    }),
+  );
+}
+
 async function renameChannel(
   interaction: ChatInputCommandInteraction,
   emoji: string,
 ): Promise<Result<string, HackNightError>> {
+  const operation = "rename hack night channel";
+  const fetched = await hackNightChannel(interaction, operation);
+  if (Result.isError(fetched)) return fetched;
+  const channel = fetched.value;
+  if (!channel || !channel.isTextBased() || channel.isDMBased()) return missingChannel();
+
   return Result.tryPromise({
     try: async () => {
-      const channel = await interaction.client.channels.fetch(DISCORD_IDS.channels.HACK_NIGHT);
-      // A falsy check rather than an explicit null comparison: discord.js
-      // reports "no such channel" as null, and a channel object is never falsy.
-      if (!channel || !channel.isTextBased() || channel.isDMBased()) {
-        throw new UpstreamError({
-          service: "discord",
-          status: 404,
-          detail: "hack night channel is not a guild text channel",
-        });
-      }
-
       const renamed = await channel.setName(withEmojiPrefix(channel.name, emoji));
       return renamed.name;
     },
-    catch: (cause) =>
-      cause instanceof UpstreamError
-        ? cause
-        : new Transient({
-            operation: "rename hack night channel",
-            detail: messageOf(cause),
-          }),
+    catch: (cause) => new Transient({ operation, detail: messageOf(cause) }),
   });
 }
 
-/**
- * The newest live `Hack Night Images` thread under the hack night channel.
- *
- * Active threads rather than the cleanup job's "first thread-bearing message in
- * the last ten" scan: that heuristic holds on Sunday, when the announcement is
- * still among the most recent messages, but `/hack-night start` runs while the
- * channel is busy.
- */
+/** Search active threads because chat can push the announcement out of recent messages. */
 async function findPhotoThread(
   interaction: ChatInputCommandInteraction,
 ): Promise<Result<AnyThreadChannel | undefined, HackNightError>> {
+  const operation = "find hack night photo thread";
+  const fetched = await hackNightChannel(interaction, operation);
+  if (Result.isError(fetched)) return fetched;
+  const channel = fetched.value;
+  if (channel?.type !== ChannelType.GuildText) return missingChannel();
+
   return Result.tryPromise({
     try: async () => {
-      const channel = await interaction.client.channels.fetch(DISCORD_IDS.channels.HACK_NIGHT);
-      if (channel?.type !== ChannelType.GuildText) {
-        throw new UpstreamError({
-          service: "discord",
-          status: 404,
-          detail: "hack night channel is not a guild text channel",
-        });
-      }
-
       const active = await channel.threads.fetchActive();
       const candidates = [...active.threads.values()].filter((thread) =>
         thread.name.startsWith(HACK_NIGHT_THREAD_PREFIX),
@@ -180,23 +155,11 @@ async function findPhotoThread(
       // Snowflakes order by creation time, so the largest id is tonight's.
       return candidates.sort((left, right) => (left.id < right.id ? 1 : -1))[0];
     },
-    catch: (cause) =>
-      cause instanceof UpstreamError
-        ? cause
-        : new Transient({
-            operation: "find hack night photo thread",
-            detail: messageOf(cause),
-          }),
+    catch: (cause) => new Transient({ operation, detail: messageOf(cause) }),
   });
 }
 
-/**
- * What the `event` option resolved to.
- *
- * A rejection is an *answer*, not an error: the dispatcher renders a failed
- * command as "Something went wrong", which cannot tell an organizer that the
- * slug was wrong or that there is no thread to link yet.
- */
+/** Pair the event and its thread before the first write. */
 interface Linked {
   readonly kind: "linked";
   readonly event: CmsEvent;
@@ -283,15 +246,8 @@ async function backfill(
 }
 
 /**
- * Points tonight's photo thread at a CMS event.
- *
- * The batch is deliberately *not* moved to the event's slug. Photos posted before
- * the link were filed under the night's date-derived batch, and changing it would
- * split the archive in two — Sunday's leaderboard would then count half a night.
- * The link is additive: one batch for the night, plus an event the photos are
- * attached to, including the ones already posted.
- *
- * Returns the line the reply reports it under.
+ * Keep the original batch ID when linking a CMS event.
+ * Sunday's leaderboard counts photos from the whole night, including those that predate the link.
  */
 async function link(
   deps: HackNightDeps,
@@ -299,8 +255,7 @@ async function link(
 ): Promise<Result<string, HackNightError>> {
   const fallback = hackNightDrop(fridayOfWeek(new Date()));
   if (tonight === undefined) {
-    // Say what the photos are filed under anyway: the date-derived batch is what
-    // a human has to search the media library for later.
+    // Organizers can search the media library by batch ID.
     return Result.ok(`Photos: batch \`${fallback.batchId}\` (no CMS event linked)`);
   }
 
@@ -352,7 +307,7 @@ async function run(
     );
   }
 
-  // The dashboard adds its own `v`; store only the validated version and tag.
+  // The dashboard adds its own `v` prefix.
   const version = versionInput.replace(/^v/u, "");
 
   // Before the rename, so an unusable `event` option aborts the whole command
@@ -381,6 +336,7 @@ async function run(
   );
 }
 
+/** Check the caller's current roles before starting or resetting Hack Night. */
 export function hackNightCommand(deps: HackNightDeps) {
   return {
     builder,

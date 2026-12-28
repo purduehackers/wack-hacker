@@ -1,21 +1,11 @@
 /**
- * Redis-backed deduplication.
- *
- * A `SET NX PX` is the whole mechanism: the first caller to claim a key wins and
- * everyone after it is told no, until the key expires.
- *
- * The five-minute TTL is carried over from the prior implementation and is a deliberate
- * trade-off, not a guess. Long enough to cover a gateway `RESUME` replay and the
- * overlap window when two deployments briefly both hold a connection; short
- * enough that the keyspace stays bounded without any sweeping.
- *
- * It fails **closed**. This claim is load-bearing during overlapping Sandbox
- * generations: executing nothing is recoverable, while executing a mutation
- * twice is not. The structured error is an operational alert.
+ * A Redis claim prevents duplicate mutations during gateway replays
+ * and deployment overlap. Five minutes covers both windows and lets
+ * Redis remove old claims without a sweep.
  */
 
 import type { RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import type { Deduplicator } from "./events.ts";
@@ -23,9 +13,8 @@ import type { Deduplicator } from "./events.ts";
 const DEDUP_TTL_MS = 300_000;
 
 /**
- * `z.number()` rejects the non-finite doubles that `typeof` still calls
- * numbers, so `NaN` and both infinities are matched alongside it. Without them
- * a non-finite rejection would be reported as an object.
+ * Include NaN and infinities so alerts classify all numeric rejections
+ * as numbers, even though `z.number()` accepts only finite values.
  */
 const numberSchema = z.union([
   z.number(),
@@ -41,12 +30,8 @@ const symbolSchema = z.symbol();
 const functionSchema = z.function();
 
 /**
- * The name this alert has always carried for a non-`Error` rejection.
- *
- * The vocabulary is `typeof`'s, because operators grep for these exact words;
- * it is derived from positive tests over the disjoint primitive sets instead.
- * `null` is not special-cased on purpose — `typeof null` is `"object"`, and the
- * final fallthrough reports every remaining value, `null` included, as one.
+ * Existing alert queries depend on the primitive names that JavaScript uses.
+ * The object fallback includes null to preserve those queries.
  */
 function failureTypeOf(cause: unknown): string {
   if (cause === undefined) return "undefined";
@@ -59,6 +44,7 @@ function failureTypeOf(cause: unknown): string {
   return "object";
 }
 
+/** Claim each key once. Refuse the operation and log an alert if Redis fails. */
 export function createDeduplicator(redis: RedisClient): Deduplicator {
   return {
     claim: async (key: string) => {

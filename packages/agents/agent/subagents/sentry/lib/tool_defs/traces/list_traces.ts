@@ -20,7 +20,7 @@ export const list_traces = defineTool({
   }),
   execute: async ({ project_slug, query, sort, per_page, stat_period }) => {
     const fields = ["trace", "transaction", "count()", "min(timestamp)", "max(timestamp)"];
-    const data = await sentryGet(`/organizations/${sentryOrg()}/events/`, {
+    return sentryGet(`/organizations/${sentryOrg()}/events/`, {
       dataset: "discover",
       project: project_slug,
       statsPeriod: stat_period ?? "24h",
@@ -29,6 +29,5 @@ export const list_traces = defineTool({
       sort,
       per_page,
     });
-    return JSON.stringify(data);
   },
 });

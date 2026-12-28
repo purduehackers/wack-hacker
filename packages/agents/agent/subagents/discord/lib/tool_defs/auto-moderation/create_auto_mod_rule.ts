@@ -3,23 +3,25 @@ import {
   AutoModerationRuleTriggerType,
   Routes,
   type RESTPostAPIAutoModerationRuleJSONBody,
-  type RESTPostAPIAutoModerationRuleResult,
 } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { compact, discordObject, discordRest } from "../../client.ts";
+import { compact, discordResponse, discordRest } from "../../client.ts";
 import {
-  autoModAction,
   autoModActionSchema,
-  autoModMetadata,
   autoModMetadataSchema,
   AUTO_MOD_EVENT_TYPES,
   discordSnowflakeSchema,
-  summarizeAutoModRule,
 } from "../../constants.ts";
+import {
+  autoModAction,
+  autoModMetadata,
+  autoModRule,
+  summarizeAutoModRule,
+} from "../../moderation.ts";
 
-/** Only creation names a trigger; an update cannot change what a rule triggers on. */
+/** Discord accepts a trigger type only at creation. */
 const AUTO_MOD_TRIGGER_TYPES = {
   1: AutoModerationRuleTriggerType.Keyword,
   3: AutoModerationRuleTriggerType.Spam,
@@ -44,22 +46,24 @@ export const create_auto_mod_rule = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    return summarizeAutoModRule(
-      discordObject<RESTPostAPIAutoModerationRuleResult>(
-        await rest.post(Routes.guildAutoModerationRules(DISCORD_GUILD_ID), {
-          body: compact<RESTPostAPIAutoModerationRuleJSONBody>({
-            name: input.name,
-            event_type: AUTO_MOD_EVENT_TYPES[input.event_type],
-            trigger_type: AUTO_MOD_TRIGGER_TYPES[input.trigger_type],
-            trigger_metadata: autoModMetadata(input.trigger_metadata),
-            actions: input.actions.map(autoModAction),
-            enabled: input.enabled,
-            exempt_roles: input.exempt_roles,
-            exempt_channels: input.exempt_channels,
-          }),
+    return discordResponse(
+      autoModRule,
+      await rest.post(Routes.guildAutoModerationRules(DISCORD_GUILD_ID), {
+        body: compact<RESTPostAPIAutoModerationRuleJSONBody>({
+          name: input.name,
+          event_type: AUTO_MOD_EVENT_TYPES[input.event_type],
+          trigger_type: AUTO_MOD_TRIGGER_TYPES[input.trigger_type],
+          trigger_metadata:
+            input.trigger_metadata === undefined
+              ? undefined
+              : autoModMetadata(input.trigger_metadata),
+          actions: input.actions.map(autoModAction),
+          enabled: input.enabled,
+          exempt_roles: input.exempt_roles,
+          exempt_channels: input.exempt_channels,
         }),
-        "create auto moderation rule",
-      ),
-    );
+      }),
+      "create auto moderation rule",
+    ).map(summarizeAutoModRule);
   },
 });

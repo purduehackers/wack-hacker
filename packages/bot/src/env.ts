@@ -1,34 +1,18 @@
 /**
- * Validated environment for the bot process.
- *
- * This schema deliberately declares only what the bot *currently uses*. Adding
- * a variable before the code that reads it lands would either block local
- * development (if required) or turn a missing credential into a runtime failure
- * deep inside a handler (if optional). Variables arrive alongside the feature
- * that needs them; `.env.example` at the repo root documents the full set with
- * the phase each belongs to.
- *
- * Note what is *not* here: Turso. The bot writes no durable rows — the audit
- * log, scheduled tasks, and the shopping cart are all agent-side — and its own
- * state lives in Redis, including durable social-post baselines and queues.
- * Giving the bot database credentials it does not need would be a needless
- * blast radius.
+ * The bot keeps queues and social post history in Redis.
+ * Only the agent needs Turso credentials for audit logs, scheduled tasks and shopping carts.
+ * Add variables with their consumers and document them in the root `.env.example`.
  */
 
+import { badgeEnvironment, validateBadgeEnvironment } from "@repo/shared/env/badges";
 import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
 
 import { previewConfig } from "./integrations/commit-overflow.ts";
 
 /**
- * A credential, presented verbatim.
- *
- * Deliberately *not* trimmed, matching `packages/agents/agent/env.ts`.
- * `AGENT_INGRESS_SECRET` and `BOT_INGRESS_SECRET` are compared byte for byte by
- * `bearerMatches`, and the agent's Sandbox supervisor injects the *same raw
- * string* into this process that the agent itself holds. Trimming on one side
- * only would turn a value with stray whitespace — which both sides previously
- * agreed on — into a 401 on every request in both directions.
+ * Keep credentials verbatim. The agent supervisor injects its own secrets into the bot.
+ * `bearerMatches` compares bytes, so trimming either side can break all callbacks.
  */
 const secret = z.string().min(1);
 
@@ -54,6 +38,7 @@ export const env = createEnv({
 
     /** Base URL of the eve deployment. No trailing slash. */
     AGENT_URL: z.url({ protocol: /^https?$/u }),
+    AGENT_EXECUTION_TARGETS: z.string().trim().min(1).optional(),
     /** Bearer the bot presents to the agent. */
     AGENT_INGRESS_SECRET: secret,
     /** Bearer the agent must present on the parked callback. */
@@ -70,15 +55,16 @@ export const env = createEnv({
     /** `/hack-night` bumps the dashboard's Global Config `version` key. */
     VERCEL_API_TOKEN: secret,
     DASHBOARD_GLOBAL_CONFIG: secret,
+    ...badgeEnvironment,
 
     /** The shortener API uses its own credential, separate from PHACK_API_KEY. */
     PHACK_TOKEN: secret,
     PHACK_URL: z.url({ protocol: /^https?$/u }).default("https://phack.rs"),
 
-    /** The image-drop archive in Payload CMS, and the events photos are filed against. */
+    /** Payload CMS uses this key to attach image drops to event galleries. */
     PAYLOAD_CMS_API_KEY: secret,
 
-    /** Enables the winter forum bridge only when the shared signing key is set. */
+    /** The winter forum bridge requires a shared signing key. */
     COMMIT_OVERFLOW_SECRET: z.string().min(32).optional(),
     COMMIT_OVERFLOW_PREVIEW: previewConfig.optional(),
 
@@ -106,11 +92,9 @@ export const env = createEnv({
 
     SENTRY_DSN: z.url({ protocol: /^https?$/u }).optional(),
   },
+  createFinalSchema: (shape) => z.object(shape).superRefine(validateBadgeEnvironment),
   runtimeEnv: process.env,
-  /**
-   * An unset variable and one set to "" should behave identically; otherwise a
-   * blank line in a .env file silently satisfies a required secret.
-   */
+  /** Blank values in a .env file must fail the same checks as missing credentials. */
   emptyStringAsUndefined: true,
   /** Escape hatch for tooling that loads the module without credentials. */
   skipValidation: process.env["SKIP_ENV_VALIDATION"] === "1",

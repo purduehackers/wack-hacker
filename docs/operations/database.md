@@ -62,10 +62,18 @@ Most migrations need nothing beyond the pull request review. These do:
   deployment down for the window. Stopping the bot is not enough — the Eve
   dispatcher still claims schedule rows every minute.
 
-Never run `drizzle-kit push` against production, and never hand-insert ledger
-rows. `db:migrate` applies every migration the ledger has not recorded; on an
-empty database that is the `0000` baseline and nothing else. There are no down
-migrations.
+Never run `drizzle-kit push` against production or hand-insert ledger rows.
+An empty database applies the `0000` baseline, `0001` for artifacts and Buffer,
+then `0002` for workspaces and operation receipts. Drizzle uses the journal
+timestamps to decide which entries to apply. Always append migrations with a
+timestamp after the last entry, even when moving work from an older branch.
+
+The workspace migration preserves the prototype's existing workspace rows and
+adds receipt accounting. Verify the two workspace tables and their columns with
+`bun packages/shared/scripts/verify-database.ts` before starting the new agent.
+If a database already contains a different draft of the receipt migration,
+compare its schema and ledger on a clone before applying the release.
+There are no down migrations.
 
 ## Failure and rollback
 
@@ -73,7 +81,7 @@ migrations.
   record, so the run's log holds the restore point. Fix forward with a new
   migration where possible.
 - **Application regression, schema still compatible.** `vercel rollback
-<previous-agent-deployment-url>` and keep the forward schema. This is the
+  <previous-agent-deployment-url>` and keep the forward schema. This is the
   normal rollback and needs no database action.
 - **Data or schema corruption.** Do not restore in place. Clone from the
   recorded restore point, verify it, mint a token, update the agent project's

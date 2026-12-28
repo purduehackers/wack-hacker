@@ -1,3 +1,4 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { saveDataset } from "../../../../../lib/artifacts/datasets.ts";
@@ -23,8 +24,14 @@ export const metric_snapshots = defineDomainTool({
       input.to,
       input.limit,
     );
-    if (!input.exportDataset) return result;
-    const dataset = await saveDataset(ctx, result, "Buffer daily observations", result.complete);
-    return { ...result, datasetId: dataset.id };
+    if (Result.isError(result) || !input.exportDataset) return result;
+    const snapshot = result.value;
+    const dataset = await saveDataset(
+      ctx,
+      snapshot,
+      "Buffer daily observations",
+      snapshot.complete,
+    );
+    return dataset.map(({ id }) => ({ ...snapshot, datasetId: id }));
   },
 });

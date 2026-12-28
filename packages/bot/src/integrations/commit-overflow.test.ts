@@ -3,6 +3,8 @@ import { createHmac } from "node:crypto";
 
 import type { SaveGrant } from "@repo/shared/commit-overflow";
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
+import { Transient } from "@repo/shared/errors";
+import { panic, Result } from "better-result";
 import { ChannelType, type ThreadChannel } from "discord.js";
 
 import {
@@ -13,6 +15,7 @@ import {
   PREVIEW_END,
   allowedReactor,
   commitEvents,
+  commitSchedule,
   isMarker,
   reconcile,
   signedRequest,
@@ -172,8 +175,17 @@ function forumThread(parentId: string = DISCORD_IDS.channels.COMMIT_OVERFLOW, id
     },
   };
   // The gateway supplies a Discord.js channel. Narrow the fixture at the same boundary.
-  if (!isPublicThread(thread)) throw new Error("Invalid forum fixture");
+  if (!isPublicThread(thread)) panic("Invalid forum fixture");
   return { thread, actions, messages, post, unmark: () => published.reactions.cache.clear() };
+}
+async function readSnapshot(thread: ThreadChannel, grant?: SaveGrantReader) {
+  const collected = await collectThread(thread, bridge.optedOut, false, grant);
+  if (collected.isErr()) panic(collected.error.message);
+  if (!collected.value || !("mentions" in collected.value.snapshot)) panic("Missing snapshot");
+  return collected.value.snapshot;
+}
+async function expectReconciled(...args: Parameters<typeof reconcile>) {
+  expect(await reconcile(...args)).toEqual(Result.ok());
 }
 test("snapshots resolve only published mentions and rebuild after edits", async () => {
   const { thread, messages, post } = forumThread();
@@ -206,18 +218,21 @@ test("snapshots resolve only published mentions and rebuild after edits", async 
           {
             ...channel(true),
             permissionsFor: () => {
-              throw new Error("unavailable");
+              panic("unavailable");
             },
           },
         ],
       ]),
     },
   });
+  const accounts = new Map([
+    ["2", { username: "Account", globalName: "Global" }],
+    ["3", { username: "Account", globalName: undefined }],
+  ]);
   const users = {
     get: (id: string) => {
       lookups++;
-      if (id === "99") return;
-      return { username: "Account", globalName: id === "3" ? undefined : "Global" };
+      return accounts.get(id);
     },
   };
   const update = Object.assign(post("published", "maker", "maker"), {
@@ -231,12 +246,7 @@ test("snapshots resolve only published mentions and rebuild after edits", async 
   });
   messages.set(update.id, update);
   messages.set(second.id, second);
-  const read = async () => {
-    const result = await collectThread(thread, bridge.optedOut);
-    if (!result || !("mentions" in result.snapshot)) throw new Error("Missing snapshot");
-    return result.snapshot;
-  };
-  const snapshot = await read();
+  const snapshot = await readSnapshot(thread);
   expect(snapshot.posts.find((entry) => entry.message === update.id)?.content).toBe(update.content);
   expect(snapshot.mentions).toEqual({
     users: { "1": "Nick", "2": "Global", "3": "Account" },
@@ -246,7 +256,7 @@ test("snapshots resolve only published mentions and rebuild after edits", async 
   expect(lookups).toBe(3);
   update.content = "edited";
   second.content = "no mentions";
-  expect((await read()).mentions).toEqual({ users: {}, channels: {}, roles: {} });
+  expect((await readSnapshot(thread)).mentions).toEqual({ users: {}, channels: {}, roles: {} });
 });
 
 test("a forwarded update publishes the snapshot text and files", async () => {
@@ -275,8 +285,8 @@ test("a forwarded update publishes the snapshot text and files", async () => {
     ],
   ]);
   messages.set(forwarded.id, forwarded);
-  const collected = await collectThread(thread, bridge.optedOut);
-  expect(collected?.snapshot.posts).toContainEqual(
+  const snapshot = await readSnapshot(thread);
+  expect(snapshot.posts).toContainEqual(
     expect.objectContaining({
       message: "forwarded",
       content: "first commit from the original channel",
@@ -327,8 +337,8 @@ test("a forwarded update keeps a comment and ignores a repeated file", async () 
     ],
   ]);
   messages.set(forwarded.id, forwarded);
-  const collected = await collectThread(thread, bridge.optedOut);
-  expect(collected?.snapshot.posts.find((p) => p.message === "forwarded")).toMatchObject({
+  const snapshot = await readSnapshot(thread);
+  expect(snapshot.posts.find((p) => p.message === "forwarded")).toMatchObject({
     content: "reposting this\noriginal progress",
     attachments: [
       {
@@ -344,9 +354,9 @@ test("only publishes owner updates with an approved marker, then acknowledges ac
   const snapshots: unknown[] = [];
   const publish = async (_secret: string, data: unknown) => {
     snapshots.push(data);
-    return { state: "ok" as const, handle: "maker", accepted: ["published"] };
+    return Result.ok({ state: "ok" as const, handle: "maker", accepted: ["published"] });
   };
-  await reconcile(thread, bridge, false, publish);
+  await expectReconciled(thread, bridge, false, publish);
   expect(snapshots[0]).toMatchObject({
     thread: "topic",
     owner: "maker",
@@ -363,27 +373,24 @@ test("only publishes owner updates with an approved marker, then acknowledges ac
     "welcome",
     "pin",
   ]);
-  await reconcile(thread, bridge, false, publish);
+  await expectReconciled(thread, bridge, false, publish);
   expect(actions.slice(5)).toEqual([]);
-  await reconcile(thread, bridge, true, publish);
+  await expectReconciled(thread, bridge, true, publish);
   expect(snapshots.at(-1)).toMatchObject({ deleted: true, posts: [] });
-  await reconcile(forumThread("other").thread, bridge, false, publish);
+  await expectReconciled(forumThread("other").thread, bridge, false, publish);
   expect(snapshots.length).toBe(3);
 });
 test("the bot's marker publishes only a post its owner or a moderator asked it to save", async () => {
   const { thread } = forumThread();
   const saved: SaveGrant = { by: "maker", owner: "maker", thread: "topic", at: 1 };
+  const only = (grant: SaveGrant, ids = ["saved"]): SaveGrantReader => {
+    const byMessage = new Map(ids.map((id) => [id, grant]));
+    return async (message) => byMessage.get(message);
+  };
   // "unmarked" has a grant but no bot reaction, so the grant alone publishes nothing.
-  const granted: SaveGrantReader = async (m) =>
-    m === "saved" || m === "unmarked" ? saved : undefined;
-  const only =
-    (grant: SaveGrant): SaveGrantReader =>
-    async (m) =>
-      m === "saved" ? grant : undefined;
+  const granted = only(saved, ["saved", "unmarked"]);
   const posts = async (grant?: SaveGrantReader) =>
-    (await collectThread(thread, bridge.optedOut, false, grant))?.snapshot.posts.map(
-      (p) => p.message,
-    );
+    (await readSnapshot(thread, grant)).posts.map((p) => p.message);
   expect(await posts()).toEqual(["published", "tooEarly"]);
   expect(await posts(granted)).toEqual(["published", "tooEarly", "saved"]);
   // A member without a moderator role cannot save someone else's post.
@@ -392,11 +399,11 @@ test("the bot's marker publishes only a post its owner or a moderator asked it t
   expect(await posts(only({ ...saved, thread: "elsewhere" }))).toEqual(["published", "tooEarly"]);
   expect(await posts(only({ ...saved, owner: "another" }))).toEqual(["published", "tooEarly"]);
   const delegated = bridgeFor("a".repeat(32), undefined, bridge.optedOut, granted);
-  if (!delegated) throw new Error("A configured secret always yields a bridge");
+  if (!delegated) panic("A configured secret always yields a bridge");
   const snapshots: unknown[] = [];
-  await reconcile(thread, delegated, false, async (_s, data) => {
+  await expectReconciled(thread, delegated, false, async (_s, data) => {
     snapshots.push(data);
-    return { state: "duplicate" as const };
+    return Result.ok({ state: "duplicate" as const });
   });
   expect(snapshots[0]).toMatchObject({
     posts: [{ message: "published" }, { message: "tooEarly" }, { message: "saved" }],
@@ -404,28 +411,93 @@ test("the bot's marker publishes only a post its owner or a moderator asked it t
 });
 test("a duplicate thread has no Discord side effects", async () => {
   const { thread, actions } = forumThread();
-  await reconcile(thread, bridge, false, async () => ({ state: "duplicate" }));
+  await expectReconciled(thread, bridge, false, async () =>
+    Result.ok({ state: "duplicate" as const }),
+  );
   expect(actions).toHaveLength(0);
+});
+
+test("a missing history cursor stops publication before any Discord changes", async () => {
+  const { thread, actions, messages, post } = forumThread();
+  while (messages.size < 100) {
+    const id = String(messages.size);
+    messages.set(id, post(id, "maker"));
+  }
+  Object.assign(messages, { lastKey: () => undefined });
+  let sent = false;
+  const result = await reconcile(thread, bridge, false, async () => {
+    sent = true;
+    return Result.ok({ state: "duplicate" as const });
+  });
+  expect(result).toMatchObject({ status: "error", error: { detail: "Missing message cursor" } });
+  expect(sent).toBe(false);
+  expect(actions).toHaveLength(0);
+});
+
+test("a failed delivery leaves acknowledgements and enrollment unchanged", async () => {
+  const { thread, actions } = forumThread();
+  const failure = new Transient({ operation: "publish", detail: "unavailable" });
+  const result = await reconcile(thread, bridge, false, async () => Result.err(failure));
+  expect(result).toEqual(Result.err(failure));
+  expect(actions).toHaveLength(0);
+});
+
+test("one inaccessible project does not stop archived thread reconciliation", async () => {
+  const active = forumThread();
+  const archived = forumThread(DISCORD_IDS.channels.COMMIT_OVERFLOW, "old");
+  const client = active.thread.client;
+  Object.assign(client, {
+    channels: {
+      fetch: async () => ({
+        type: ChannelType.GuildForum,
+        guildId: DISCORD_GUILD_ID,
+        threads: {
+          fetchActive: async () => ({ threads: [active.thread] }),
+          fetchArchived: async () => ({ threads: [archived.thread], hasMore: false }),
+        },
+      }),
+    },
+  });
+  let checked = 0;
+  const job = commitSchedule({
+    ...bridge,
+    optedOut: async () => {
+      checked++;
+      if (checked === 1) panic("preference unavailable");
+      return true;
+    },
+  });
+  const result = await job.run({ client });
+  expect(checked).toBe(2);
+  expect(result).toMatchObject({
+    status: "error",
+    error: { detail: "Could not reconcile 1 thread" },
+  });
+  expect(active.actions).toHaveLength(0);
+  expect(archived.actions).toHaveLength(0);
 });
 
 test("a global opt-out prevents any publication or enrollment", async () => {
   const { thread, actions } = forumThread();
-  await reconcile(thread, { ...bridge, optedOut: async () => true }, false, async () => {
-    throw new Error("should not send");
+  let sent = false;
+  await expectReconciled(thread, { ...bridge, optedOut: async () => true }, false, async () => {
+    sent = true;
+    return Result.ok({ state: "duplicate" as const });
   });
+  expect(sent).toBe(false);
   expect(actions).toHaveLength(0);
 });
 
 test("the announcement belongs to an organizer without using up their project", async () => {
   const notice = forumThread(DISCORD_IDS.channels.COMMIT_OVERFLOW, ANNOUNCEMENT_THREAD);
-  expect(await collectThread(notice.thread, bridge.optedOut)).toBeUndefined();
+  expect(await collectThread(notice.thread, bridge.optedOut)).toEqual(Result.ok(undefined));
   expect(notice.actions).toHaveLength(0);
 });
 test("the preview reader gets the same marked posts without Discord writes", async () => {
   const { thread, actions } = forumThread();
-  const collected = await collectThread(thread, bridge.optedOut);
-  expect(collected?.snapshot).not.toHaveProperty("handle");
-  expect(collected?.snapshot.posts.map((p) => p.message)).toEqual(["published", "tooEarly"]);
+  const snapshot = await readSnapshot(thread);
+  expect(snapshot).not.toHaveProperty("handle");
+  expect(snapshot.posts.map((p) => p.message)).toEqual(["published", "tooEarly"]);
   expect(actions).toHaveLength(0);
 });
 
@@ -441,30 +513,35 @@ test("a preview publishes marks and unmarks only for the selected owner and proj
       origin: "https://commit-overflow-website-git-test-purdue-hackers.vercel.app",
     };
     const target = bridgeFor(undefined, preview, bridge.optedOut);
-    if (!target) throw new Error("Preview did not start");
+    if (!target) panic("Preview did not start");
     const frames: unknown[] = [];
     const publish = async (secret: string, snapshot: unknown, config?: unknown) => {
       expect(secret).toBe(preview.secret);
       expect(config).toBe(preview);
       frames.push(snapshot);
-      return { state: "ok" as const, handle: "builder", accepted: ["published"] };
+      return Result.ok({ state: "ok" as const, handle: "builder", accepted: ["published"] });
     };
-    await reconcile(thread, target, false, publish);
+    await expectReconciled(thread, target, false, publish);
     expect(frames[0]).toMatchObject({ posts: [{ message: "published" }, { message: "tooEarly" }] });
     unmark();
-    await reconcile(thread, target, false, publish);
+    await expectReconciled(thread, target, false, publish);
     expect(frames[1]).toMatchObject({ posts: [{ message: "tooEarly" }] });
-    await reconcile(
+    await expectReconciled(
       forumThread(DISCORD_IDS.channels.COMMIT_OVERFLOW, "other").thread,
       target,
       false,
       publish,
     );
-    await reconcile(thread, { ...target, preview: { ...preview, owner: "other" } }, false, publish);
+    await expectReconciled(
+      thread,
+      { ...target, preview: { ...preview, owner: "other" } },
+      false,
+      publish,
+    );
     expect(bridgeFor(bridge.secret, preview, bridge.optedOut)?.preview).toBeUndefined();
     setSystemTime(new Date(PREVIEW_END));
     expect(bridgeFor(undefined, preview, bridge.optedOut)).toBeUndefined();
-    await reconcile(thread, target, false, publish);
+    await expectReconciled(thread, target, false, publish);
     expect(frames).toHaveLength(2);
     expect(actions).toHaveLength(0);
   } finally {

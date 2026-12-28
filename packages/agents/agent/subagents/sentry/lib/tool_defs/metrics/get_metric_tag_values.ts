@@ -12,10 +12,9 @@ export const get_metric_tag_values = defineTool({
     metric: z.string().optional().describe("Filter by metric MRI"),
   }),
   execute: async ({ tag_key, project_slug, metric }) => {
-    const data = await sentryGet(
-      `/organizations/${sentryOrg()}/metrics/tags/${encodeURIComponent(tag_key)}/`,
-      { project: project_slug, metric },
-    );
-    return JSON.stringify(data);
+    return sentryGet(`/organizations/${sentryOrg()}/metrics/tags/${encodeURIComponent(tag_key)}/`, {
+      project: project_slug,
+      metric,
+    });
   },
 });

@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { paginationQuery, payload, wrapPayloadError } from "../../client.ts";
-import { paginationInputShape, projectServiceAccount } from "../../constants.ts";
+import { paginationQuery, payload, projectPage } from "../../client.ts";
+import { paginationInputShape } from "../../constants.ts";
+import { projectServiceAccount } from "../../projections.ts";
 
 export const list_service_accounts = defineTool({
   description:
@@ -16,20 +17,11 @@ export const list_service_accounts = defineTool({
       .describe("When true, return only revoked service accounts"),
   }),
   execute: async ({ revoked_only, ...input }) => {
-    try {
-      const res = await payload.find({
-        collection: "service-accounts",
-        ...paginationQuery(input),
-        ...(revoked_only ? { where: { revoked: { equals: true } } } : {}),
-      });
-      return JSON.stringify({
-        total_docs: res.totalDocs,
-        total_pages: res.totalPages,
-        page: res.page,
-        docs: res.docs.map(projectServiceAccount),
-      });
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const res = await payload.find({
+      collection: "service-accounts",
+      ...paginationQuery(input),
+      ...(revoked_only && { where: { revoked: { equals: true } } }),
+    });
+    return res.map((page) => projectPage(page, projectServiceAccount));
   },
 });

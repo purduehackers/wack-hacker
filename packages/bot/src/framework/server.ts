@@ -1,29 +1,20 @@
 /**
- * The bot's HTTP surface.
- *
- * Deliberately tiny. The bot is not a web service; this exists so a host can
- * tell whether the process is actually doing its job. One endpoint serves every
- * host we might use — a Fly or Railway liveness probe, a Docker `HEALTHCHECK`,
- * and the Vercel Sandbox supervisor that decides whether to replace the sandbox.
- *
- * The distinction that makes it useful: readiness means *the gateway is
- * connected*, not *the process is running*. A bot whose socket has dropped is
- * alive and useless, and a probe that only proved the process existed would
- * never restart it.
+ * @fileoverview Serve gateway health and authenticated agent callbacks.
+ * Supervisors use HTTP status to detect a stalled bot. Keep returning 503 until the gateway connects and recovery finishes.
  */
 
 import { bearerMatches } from "@repo/shared/bearer";
 import type { HealthReport } from "@repo/shared/bot/health";
-import { Result } from "@repo/shared/result";
 import {
   BOT_ROUTES,
   decodeParkedPayload,
   decodeRenderWakePayload,
   decodeScheduledFirePayload,
 } from "@repo/shared/wire";
-import type { ScheduledFirePayload } from "@repo/shared/wire";
+import { Result } from "better-result";
 import type { Client } from "discord.js";
 
+import type { ConversationFlow } from "../utils/conversation/types.ts";
 import { onShutdown } from "./lifecycle.ts";
 import { continueTrace, traceOperation } from "./observability.ts";
 
@@ -39,143 +30,112 @@ function healthOf(client: Client, operationalReady: boolean): HealthReport {
   };
 }
 
-interface ConversationSink {
-  readonly wake: (hint: {
-    readonly dispatchId?: string;
-    readonly continuationKey?: string;
-  }) => void;
-  readonly admitSchedule: (payload: ScheduledFirePayload) => Promise<void>;
-}
+type ConversationSink = Pick<ConversationFlow, "wake" | "admitSchedule">;
 
 interface ServerDeps {
   readonly port: number;
   readonly client: Client;
   readonly conversations: ConversationSink;
-  /** Bearer the agent must present on internal callbacks. */
   readonly ingressSecret: string;
-  /** Final startup latch: recovery, handlers, and schedules must all be attached. */
+  /** Recovery, handlers and schedules must all finish startup before this returns true. */
   readonly operationalReady: () => boolean;
 }
 
-/**
- * The routing table, as a pure function of a request.
- *
- * Split out from `Bun.serve` so the routing logic is a plain function of a
- * request and the runtime-specific server is one line.
- *
- * A not-ready gateway answers 503 so a probe treats it as failing. Returning 200
- * with `ready: false` would leave a wedged bot running indefinitely, since most
- * probes only look at the status code.
- */
-async function handleRequestInTrace(request: Request, deps: ServerDeps): Promise<Response> {
-  const { pathname } = new URL(request.url);
-
+async function handleRequestInTrace(
+  request: Request,
+  pathname: string,
+  deps: ServerDeps,
+): Promise<Response> {
   if (pathname === BOT_ROUTES.health) {
     const report = healthOf(deps.client, deps.operationalReady());
     return Response.json(report, { status: report.ready ? 200 : 503 });
   }
+  if (
+    pathname !== BOT_ROUTES.parked &&
+    pathname !== BOT_ROUTES.render &&
+    pathname !== BOT_ROUTES.scheduled
+  ) {
+    return new Response("not found", { status: 404 });
+  }
+  if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+  if (!bearerMatches(request.headers.get("authorization") ?? undefined, deps.ingressSecret)) {
+    return new Response("unauthorized", { status: 401 });
+  }
 
-  if (pathname === BOT_ROUTES.parked) {
-    return handleParked(request, deps);
-  }
-  if (pathname === BOT_ROUTES.render) {
-    return handleRender(request, deps);
-  }
-  if (pathname === BOT_ROUTES.scheduled) {
-    return handleScheduled(request, deps);
+  const body = await Result.tryPromise(() => request.json());
+  if (Result.isError(body)) {
+    return Response.json({ ok: false, issues: ["invalid JSON"] }, { status: 400 });
   }
 
-  return new Response("not found", { status: 404 });
+  if (pathname === BOT_ROUTES.parked) return handleParked(body.value, deps.conversations);
+  if (pathname === BOT_ROUTES.render) return handleRender(body.value, deps.conversations);
+  return handleScheduled(body.value, deps.conversations);
 }
 
-async function handleRequest(request: Request, deps: ServerDeps): Promise<Response> {
+/** Route one health probe or authenticated callback without opening a listening socket. */
+export async function handleRequest(request: Request, deps: ServerDeps): Promise<Response> {
+  const address = URL.parse(request.url);
+  if (!address) return new Response("invalid URL", { status: 400 });
+  const { pathname } = address;
   const traceparent = request.headers.get("traceparent") ?? undefined;
-  if (traceparent === undefined) return handleRequestInTrace(request, deps);
-  const pathname = new URL(request.url).pathname;
+  if (traceparent === undefined) return handleRequestInTrace(request, pathname, deps);
   return continueTrace(traceparent, () =>
-    traceOperation("bot.internal.request", () => handleRequestInTrace(request, deps), {
+    traceOperation("bot.internal.request", () => handleRequestInTrace(request, pathname, deps), {
       "http.request.method": request.method,
       "url.path": pathname,
     }),
   );
 }
 
-/**
- * The queue-release callback from the agent.
- *
- * It carries no render body. The router waits for the matching durable terminal
- * paint outcome before releasing the next queued turn. Answering 200 on a payload
- * we could not act on would be a lie, but answering 500 would invite the agent
- * to retry a callback that will never succeed, so a bad payload is a 400.
- */
-async function handleParked(request: Request, deps: ServerDeps): Promise<Response> {
-  if (request.method !== "POST") {
-    return new Response("method not allowed", { status: 405 });
-  }
-
-  if (!bearerMatches(request.headers.get("authorization") ?? undefined, deps.ingressSecret)) {
-    return new Response("unauthorized", { status: 401 });
-  }
-
-  const body = await request.json().catch((): unknown => undefined);
+/** The queue waits for the durable final render outcome. A parked callback only wakes the router. */
+function handleParked(body: unknown, conversations: ConversationSink): Response {
   const decoded = decodeParkedPayload(body);
   if (Result.isError(decoded)) {
     return Response.json({ ok: false, issues: decoded.error.issues }, { status: 400 });
   }
 
-  deps.conversations.wake({
+  conversations.wake({
     dispatchId: decoded.value.dispatchId,
     continuationKey: decoded.value.continuationKey,
   });
   return Response.json({ ok: true });
 }
 
-async function handleRender(request: Request, deps: ServerDeps): Promise<Response> {
-  if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
-  if (!bearerMatches(request.headers.get("authorization") ?? undefined, deps.ingressSecret)) {
-    return new Response("unauthorized", { status: 401 });
-  }
-
-  const body = await request.json().catch((): unknown => undefined);
+function handleRender(body: unknown, conversations: ConversationSink): Response {
   const decoded = decodeRenderWakePayload(body);
   if (Result.isError(decoded)) {
     return Response.json({ ok: false, issues: decoded.error.issues }, { status: 400 });
   }
-  deps.conversations.wake({ dispatchId: decoded.value.dispatchId });
+  conversations.wake({ dispatchId: decoded.value.dispatchId });
   return Response.json({ ok: true }, { status: 202 });
 }
 
-async function handleScheduled(request: Request, deps: ServerDeps): Promise<Response> {
-  if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
-  if (!bearerMatches(request.headers.get("authorization") ?? undefined, deps.ingressSecret)) {
-    return new Response("unauthorized", { status: 401 });
-  }
-
-  const body = await request.json().catch((): unknown => undefined);
+/** Let the scheduler retry an admission failure but reject malformed requests permanently. */
+async function handleScheduled(body: unknown, conversations: ConversationSink): Promise<Response> {
   const decoded = decodeScheduledFirePayload(body);
   if (Result.isError(decoded)) {
     return Response.json({ ok: false, issues: decoded.error.issues }, { status: 400 });
   }
 
-  try {
-    await deps.conversations.admitSchedule(decoded.value);
-    return Response.json({ ok: true }, { status: 202 });
-  } catch (cause) {
-    console.error("scheduled fire could not enter the agent router", cause);
+  const admitted = await Result.tryPromise(() => conversations.admitSchedule(decoded.value));
+  const outcome = Result.flatten(admitted);
+  if (Result.isError(outcome)) {
+    console.error("scheduled fire could not enter the agent router", outcome.error);
     return Response.json(
       { ok: false, message: "scheduled fire was not accepted" },
       { status: 503 },
     );
   }
+  return Response.json({ ok: true }, { status: 202 });
 }
 
 interface RunningServer {
-  /** The bound port. Differs from the requested one when asking for port 0. */
+  /** Bun picks a free port when the caller requests port 0. */
   readonly port: number;
   readonly stop: () => Promise<void>;
 }
 
-/** Starts the health server and registers its own shutdown. */
+/** Start the health server and register its shutdown hook. */
 export function startServer(deps: ServerDeps): RunningServer {
   const server = Bun.serve({
     port: deps.port,
@@ -187,8 +147,7 @@ export function startServer(deps: ServerDeps): RunningServer {
   };
   onShutdown("http-server", stop);
 
-  // Bun types `port` as optional because a server can bind a unix socket; this
-  // one always binds TCP, so the requested port is a sound fallback.
+  // This server always binds TCP. Unix sockets can omit the port in Bun's API.
   const port = server.port ?? deps.port;
   console.info(`health server listening on :${port}${BOT_ROUTES.health}`);
   return { port, stop };

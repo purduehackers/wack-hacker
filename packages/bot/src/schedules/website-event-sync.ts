@@ -1,9 +1,9 @@
-/** Publish the next Hack Night, then create Discord events from the website. */
+/** @fileoverview Publish the next Hack Night, then create Discord events from the website. */
 
 import { REST } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { messageOf, Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { InvalidInput, messageOf, Transient } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel, Routes } from "discord.js";
 import type { GuildScheduledEvent, GuildScheduledEventCreateOptions } from "discord.js";
 import { z } from "zod";
@@ -16,12 +16,25 @@ const EVENTS_ORIGIN = "https://events.purduehackers.com";
 const HACK_NIGHT_NAME = /^hack night\s+\d+\.\d+(?:\.\d+)?(?=$|[\s:])/iu;
 const PUBLICATION_LOOKAHEAD_MS = 7 * 24 * 60 * 60 * 1_000;
 
-const lexicalNodeSchema = z.object({
+interface LexicalNode {
+  readonly type?: string | undefined;
+  readonly text?: string | undefined;
+  readonly children?: readonly LexicalNode[] | undefined;
+}
+const lexicalNodeSchema: z.ZodType<LexicalNode> = z.object({
   type: z.string().optional(),
   text: z.string().optional(),
-  children: z.array(z.unknown()).optional(),
+  // Ignore malformed children without dropping valid siblings.
+  children: z
+    .array(
+      z.transform((value): LexicalNode => {
+        const child = lexicalNodeSchema.safeParse(value);
+        return child.success ? child.data : {};
+      }),
+    )
+    .optional(),
 });
-const richTextSchema = z.object({ root: z.unknown() });
+const richTextSchema = z.object({ root: lexicalNodeSchema });
 const createdEventSchema = z.object({
   name: z.string(),
   description: z.string().nullish(),
@@ -29,10 +42,7 @@ const createdEventSchema = z.object({
 });
 
 /** Lexical containers preserve paragraph breaks and inline text adjacency. */
-function lexicalText(value: unknown): string {
-  const parsed = lexicalNodeSchema.safeParse(value);
-  if (!parsed.success) return "";
-  const node = parsed.data;
+function lexicalText(node: LexicalNode): string {
   if (node.type === "linebreak") return "\n";
   const text = node.text ?? (node.children ?? []).map(lexicalText).join("");
   return ["paragraph", "heading", "listitem"].includes(node.type ?? "") ? `${text}\n` : text;
@@ -80,7 +90,9 @@ async function createDiscordEvent(rest: REST, options: GuildScheduledEventCreate
 }
 
 /** Only published future events with explicit, valid start and end times are eligible. */
-export function websiteEvent(event: CmsSyncEvent, now: Date): WebsiteEvent | undefined {
+export function websiteEvent(event: CmsSyncEvent, now: Date): Result<WebsiteEvent, InvalidInput> {
+  const invalid = (issue: string) =>
+    Result.err(new InvalidInput({ subject: `CMS event ${event.id}`, issues: [issue] }));
   const start = Date.parse(event.start ?? "");
   const end = Date.parse(event.end ?? "");
   if (
@@ -90,23 +102,22 @@ export function websiteEvent(event: CmsSyncEvent, now: Date): WebsiteEvent | und
     !Number.isFinite(end) ||
     end <= start
   ) {
-    return undefined;
+    return invalid("expected a published event with a future start and a later end");
   }
   const name = event.name?.trim();
   const slug = event.slug?.trim();
   const category = event.eventType?.trim().toLowerCase();
-  if (!name || !slug || !category) return undefined;
+  if (!name || !slug || !category) return invalid("missing name, slug or category");
 
   const sourceUrl = `${EVENTS_ORIGIN}/events/${encodeURIComponent(category)}/${encodeURIComponent(slug)}`;
-  // The id survives a title, slug, or category change. It is part of the link,
-  // so the website remains the useful user-facing identity of the event.
+  // The id survives a title, slug, or category change.
   const footer = `${sourceUrl}#cms-event-${encodeURIComponent(String(event.id))}`;
-  if (footer.length > DESCRIPTION_LIMIT) return undefined;
+  if (footer.length > DESCRIPTION_LIMIT) return invalid("source link exceeds Discord's limit");
   const text = descriptionText(event.description);
   const available = DESCRIPTION_LIMIT - footer.length - 2;
   const description = text && available > 1 ? `${truncate(text, available)}\n\n${footer}` : footer;
 
-  return {
+  return Result.ok({
     sourceUrl,
     options: {
       name: truncate(name, 100),
@@ -120,7 +131,7 @@ export function websiteEvent(event: CmsSyncEvent, now: Date): WebsiteEvent | und
       description,
       reason: "Daily sync of published website events",
     },
-  };
+  });
 }
 
 type ExistingEvent = Pick<GuildScheduledEvent, "name" | "description" | "scheduledStartTimestamp">;
@@ -150,8 +161,10 @@ function alreadyExists(
 export interface WebsiteEventSyncDeps {
   readonly cms: Pick<CmsClient, "listUpcomingEvents" | "publishEvent">;
   readonly events: {
-    readonly list: () => Promise<readonly ExistingEvent[]>;
-    readonly create: (options: GuildScheduledEventCreateOptions) => Promise<ExistingEvent>;
+    readonly list: () => Promise<Result<readonly ExistingEvent[], Transient>>;
+    readonly create: (
+      options: GuildScheduledEventCreateOptions,
+    ) => Promise<Result<ExistingEvent, Transient>>;
   };
 }
 
@@ -173,61 +186,72 @@ export async function syncWebsiteEvents(deps: WebsiteEventSyncDeps, now = new Da
     next.published = true;
   }
 
-  return Result.tryPromise({
-    try: async () => {
-      const existing = [...(await deps.events.list())];
-      const initialCount = existing.length;
-      const attemptedIds = new Set<string>();
-      const failures: string[] = [];
-      for (const source of listed.value) {
-        if (!source.published) continue;
-        const event = websiteEvent(source, now);
-        if (event === undefined) {
-          console.warn(`website-event-sync: skipped ineligible CMS event ${source.id}`);
-          continue;
-        }
-        const sourceId = String(source.id);
-        if (
-          attemptedIds.has(sourceId) ||
-          existing.some((candidate) => alreadyExists(candidate, source, event))
-        ) {
-          continue;
-        }
-        // No blind retry on POST: an ambiguous failure may already have created
-        // the event. Even duplicate CMS rows must get only one attempt per run.
-        attemptedIds.add(sourceId);
-        try {
-          existing.push(await deps.events.create(event.options));
-        } catch (cause) {
-          failures.push(`CMS event ${sourceId}: ${messageOf(cause)}`);
-        }
-      }
-      console.info(`website-event-sync: created ${existing.length - initialCount} event(s)`);
-      // Report partial failure after the batch so one bad event cannot starve
-      // the rest. Tomorrow's fresh Discord list reconciles ambiguous writes.
-      if (failures.length > 0) throw new Error(failures.join("\n"));
-      return undefined;
-    },
-    catch: (cause) =>
-      new Transient({ operation: "sync website events to Discord", detail: messageOf(cause) }),
-  });
+  const current = await deps.events.list();
+  if (Result.isError(current)) return current;
+  const existing = [...current.value];
+  const initialCount = existing.length;
+  const attemptedIds = new Set<string>();
+  const failures: string[] = [];
+  for (const source of listed.value) {
+    if (!source.published) continue;
+    const eligible = websiteEvent(source, now);
+    if (Result.isError(eligible)) {
+      console.warn(`website-event-sync: skipped ${eligible.error.message}`);
+      continue;
+    }
+    const event = eligible.value;
+    const sourceId = String(source.id);
+    if (
+      attemptedIds.has(sourceId) ||
+      existing.some((candidate) => alreadyExists(candidate, source, event))
+    ) {
+      continue;
+    }
+    // Discord can accept a POST even when the response never arrives. Attempt each id only once.
+    attemptedIds.add(sourceId);
+    const created = await deps.events.create(event.options);
+    if (Result.isError(created)) failures.push(`CMS event ${sourceId}: ${created.error.message}`);
+    else existing.push(created.value);
+  }
+  console.info(`website-event-sync: created ${existing.length - initialCount} event(s)`);
+  // Report all failures together so one bad event cannot starve the rest.
+  if (failures.length > 0) {
+    return Result.err(
+      new Transient({ operation: "sync website events to Discord", detail: failures.join("\n") }),
+    );
+  }
+  return Result.ok(undefined);
 }
 
+/** Use a shared rate limiter and disable retries because Discord cannot deduplicate event creation. */
 export function websiteEventSync(deps: { readonly cms: WebsiteEventSyncDeps["cms"] }) {
-  // Retain the writer's rate-limit buckets across runs, but never retry a
-  // timeout or 5xx POST: Discord offers no event-creation idempotency key.
   const writer = new REST({ retries: 0 });
   return {
     name: "website-event-sync",
     cron: "0 9 * * *",
     run: async ({ client }) => {
-      const guild = await client.guilds.fetch(DISCORD_GUILD_ID);
+      const guild = await Result.tryPromise({
+        try: () => client.guilds.fetch(DISCORD_GUILD_ID),
+        catch: (cause) =>
+          new Transient({ operation: "fetch Discord guild", detail: messageOf(cause) }),
+      });
+      if (Result.isError(guild)) return Result.err(guild.error);
       writer.setToken(client.token);
       return syncWebsiteEvents({
         cms: deps.cms,
         events: {
-          list: async () => [...(await guild.scheduledEvents.fetch()).values()],
-          create: (options) => createDiscordEvent(writer, options),
+          list: () =>
+            Result.tryPromise({
+              try: async () => [...(await guild.value.scheduledEvents.fetch()).values()],
+              catch: (cause) =>
+                new Transient({ operation: "list Discord events", detail: messageOf(cause) }),
+            }),
+          create: (options) =>
+            Result.tryPromise({
+              try: () => createDiscordEvent(writer, options),
+              catch: (cause) =>
+                new Transient({ operation: "create Discord event", detail: messageOf(cause) }),
+            }),
         },
       });
     },

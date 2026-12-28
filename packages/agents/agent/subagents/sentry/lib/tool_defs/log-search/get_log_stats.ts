@@ -1,8 +1,9 @@
-import { queryExploreEventsInTimeseriesFormat, unwrapResult } from "@sentry/api";
+import type { ListOrganizationEventsTimeseriesData } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg, sentryProjectId } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg, sentryProjectId } from "../../client.ts";
 
 export const get_log_stats = defineTool({
   description:
@@ -21,19 +22,23 @@ export const get_log_stats = defineTool({
       .describe("Time range (e.g. '24h', '7d'). Defaults to '24h'."),
   }),
   execute: async ({ project_slug, query, y_axis, stat_period }) => {
-    const projectId = await sentryProjectId(project_slug);
-    const result = await queryExploreEventsInTimeseriesFormat({
-      ...sentryOpts(),
-      path: { organization_id_or_slug: sentryOrg() },
-      query: {
-        dataset: "logs",
-        ...(project_slug === undefined ? {} : { project: [projectId] }),
-        statsPeriod: stat_period ?? "24h",
-        yAxis: y_axis ?? "count()",
-        ...(query === undefined ? {} : { query }),
-      },
-    });
-    const { data } = unwrapResult(result, "getLogStats");
-    return JSON.stringify(data);
+    const project = await sentryProjectId(project_slug);
+    if (Result.isError(project)) return Result.err(project.error);
+    const projectId = project.value;
+    const params: NonNullable<ListOrganizationEventsTimeseriesData["query"]> = {
+      dataset: "logs",
+      project: [projectId],
+      statsPeriod: stat_period ?? "24h",
+      yAxis: [y_axis ?? "count()"],
+    };
+    if (query !== undefined) params.query = query;
+    const result = await sentryCall(
+      "getLogStats",
+      sentry.listOrganizationEventsTimeseries({
+        path: { organization_id_or_slug: sentryOrg() },
+        query: params,
+      }),
+    );
+    return result.map((data) => JSON.stringify(data));
   },
 });

@@ -1,9 +1,9 @@
 import type { PageObjectResponse } from "@notionhq/client/build/src/api-endpoints";
+import { wireNull } from "@repo/shared/json";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { notion } from "../../client.ts";
-import { ABSENT } from "../../constants.ts";
 
 export const get_email_status = defineTool({
   description: `Read the outreach tracking properties off a Company or Contact page. Returns Last Outreach ID, Outreach Status, Outreach Last Event At, Do Not Contact. \`send_outreach_email\` writes these when it sends.`,
@@ -18,19 +18,19 @@ export const get_email_status = defineTool({
     const props = page.properties;
     type PageProperty = PageObjectResponse["properties"][string];
     const readRich = (property: PageProperty | undefined) => {
-      if (property?.type !== "rich_text") return ABSENT;
+      if (property?.type !== "rich_text") return wireNull;
       return property.rich_text.map((item) => item.plain_text).join("");
     };
     const readSelect = (property: PageProperty | undefined) => {
-      if (property?.type !== "select") return ABSENT;
-      return property.select?.name ?? ABSENT;
+      if (property?.type !== "select") return wireNull;
+      return property.select?.name ?? wireNull;
     };
     const readDate = (property: PageProperty | undefined) => {
-      if (property?.type !== "date") return ABSENT;
-      return property.date?.start ?? ABSENT;
+      if (property?.type !== "date") return wireNull;
+      return property.date?.start ?? wireNull;
     };
     const readCheckbox = (property: PageProperty | undefined) => {
-      if (property?.type !== "checkbox") return ABSENT;
+      if (property?.type !== "checkbox") return wireNull;
       return property.checkbox;
     };
     return {

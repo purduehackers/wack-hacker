@@ -1,20 +1,12 @@
+import { wireNull } from "@repo/shared/json";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { octokit } from "../../client.ts";
 import { branchName, env, repoField } from "../../constants.ts";
 
-/**
- * Value the branch-protection request body carries to clear a rule. GitHub
- * treats an explicit `null` as "remove this rule" and a missing key as "leave
- * it alone", so the literal is part of the wire contract. One named sentinel
- * keeps the rest of this file under the no-null rule.
- */
-// oxlint-disable-next-line unicorn/no-null -- GitHub clears a protection rule only when the request body sends an explicit null
-const CLEAR_RULE = null;
-
 export const set_branch_protection = defineTool({
-  description: `Set or update branch protection rules — status checks, admin enforcement, review requirements, and push restrictions. Pass null to clear a rule.`,
+  description: `Replace branch protection rules for status checks, admin enforcement, reviews, and push restrictions. Omitted rules and explicit nulls clear existing settings. Read the current rules first and include every setting to keep.`,
   access: { risk: "destructive" },
   input: z.strictObject({
     repo: repoField,
@@ -48,10 +40,10 @@ export const set_branch_protection = defineTool({
       owner: env.GITHUB_ORG,
       repo,
       branch,
-      required_status_checks: rules.required_status_checks ?? CLEAR_RULE,
-      enforce_admins: rules.enforce_admins ?? CLEAR_RULE,
-      required_pull_request_reviews: rules.required_pull_request_reviews ?? CLEAR_RULE,
-      restrictions: rules.restrictions ?? CLEAR_RULE,
+      required_status_checks: rules.required_status_checks ?? wireNull,
+      enforce_admins: rules.enforce_admins ?? wireNull,
+      required_pull_request_reviews: rules.required_pull_request_reviews ?? wireNull,
+      restrictions: rules.restrictions ?? wireNull,
     });
     return JSON.stringify({ updated: true, repo, branch });
   },

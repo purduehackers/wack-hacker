@@ -1,44 +1,27 @@
 #!/usr/bin/env bun
 
-/**
- * Does the delivery writer actually move a record through Redis?
- *
- * It exists because "it compiles" has been a misleading signal in this layer
- * more than once: the scripts are strings, and a Lua typo, a wrong KEYS index,
- * or a fence reading a field the record does not carry all typecheck perfectly.
- *
- * The dispatch id is read back from the claim rather than fixed here. `enqueue`
- * mints it, and a check that asserts against an id the code never used passes
- * while testing nothing — which is exactly how an earlier checker in this repo
- * managed to report success against scripts that were all answering "stale".
- *
- * Synthetic conversation key, scrubbed either side, so it is safe anywhere.
- */
+/** @fileoverview Exercise delivery transitions against Redis with the dispatch ID from each claim. */
+
+import { panic, Result } from "better-result";
 
 import { DeliveryReader } from "../src/conversations/readers/delivery.ts";
 import { DeliveryWriter } from "../src/conversations/writers/delivery.ts";
-import { redisEnv } from "../src/env/scripts.ts";
-import { closeRedis, getRedis } from "../src/redis/client.ts";
-import { Result } from "../src/result/index.ts";
 import type { MessagePayload } from "../src/wire.ts";
-import { createProbe, probeMessage, scrubProbe } from "./probe.ts";
-
-const redis = getRedis(redisEnv());
-const writer = new DeliveryWriter(redis);
-const reader = new DeliveryReader(redis);
-const { check, report } = createProbe();
+import { createProbe, probeMessage } from "./probe.ts";
 
 const KEY = "99999999999999701";
 const MESSAGE_ID = "99999999999999700";
 const SESSION = "wrun_writer_probe";
 
+await using probe = createProbe(KEY);
+const { check, report, redis, minted, scrub } = probe;
+const writer = new DeliveryWriter(redis);
+const reader = new DeliveryReader(redis);
+
 const message = probeMessage(
   { continuationKey: KEY, messageId: MESSAGE_ID, userId: "99999999999999699" },
   "writer probe",
 );
-
-const minted = new Set<string>();
-const scrub = (): Promise<void> => scrubProbe(redis, KEY, minted);
 
 /** Queue one message and take it, returning the dispatch the writer minted. */
 async function queueAndClaim(payload: MessagePayload): Promise<{
@@ -47,9 +30,8 @@ async function queueAndClaim(payload: MessagePayload): Promise<{
 }> {
   await writer.enqueue(payload);
   const claimed = await writer.claim(KEY);
-  if (Result.isError(claimed) || claimed.value === undefined) {
-    throw new Error("claim returned nothing");
-  }
+  if (Result.isError(claimed)) panic(claimed.error.message, claimed.error);
+  if (claimed.value === undefined) panic("claim returned nothing");
   minted.add(claimed.value.payload.dispatchId);
   return { dispatchId: claimed.value.payload.dispatchId, claimToken: claimed.value.claimToken };
 }
@@ -64,7 +46,8 @@ check("a repeat message is deduped", await reader.queueDepth(KEY), 1);
 
 const first = await writer.claim(KEY);
 check("claim returns the delivery", Result.isOk(first) && first.value !== undefined, true);
-if (Result.isError(first) || first.value === undefined) process.exit(1);
+if (Result.isError(first)) panic(first.error.message, first.error);
+if (first.value === undefined) panic("claim returned nothing");
 const dispatchId = first.value.payload.dispatchId;
 const claimToken = first.value.claimToken;
 minted.add(dispatchId);
@@ -186,10 +169,13 @@ check(
 );
 // The barrier lapses with no cutover — nothing else in the system will run one.
 await redis.del(`agent:reset:${KEY}`);
-check("claim drains what the reset diverted", Result.isOk(await writer.claim(KEY)), true);
+const restored = await writer.claim(KEY);
+if (Result.isOk(restored) && restored.value) minted.add(restored.value.payload.dispatchId);
+check(
+  "claim drains what the reset diverted",
+  Result.isOk(restored) && restored.value !== undefined,
+  true,
+);
 check("so it is claimed rather than lost", (await reader.read(KEY))?.phase, "claimed");
 
-await scrub();
 report("the delivery writer moves a record through every transition it owns");
-
-await closeRedis();

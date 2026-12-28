@@ -1,4 +1,5 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 
 import { env } from "../../../env.ts";
 import { createDomainRuntime } from "../../../lib/policy/domain-runtime.ts";
@@ -19,12 +20,14 @@ export const GITHUB_RUNTIME = createDomainRuntime({
     env.GITHUB_APP_PRIVATE_KEY === undefined ||
     env.GITHUB_APP_INSTALLATION_ID === undefined ||
     env.GITHUB_ORG === undefined
-      ? new UpstreamError({
-          service: "GitHub",
-          status: 401,
-          detail: "GitHub integration is not configured",
-        })
-      : undefined,
+      ? Result.err(
+          new UpstreamError({
+            service: "GitHub",
+            status: 401,
+            detail: "GitHub integration is not configured",
+          }),
+        )
+      : Result.ok(),
   projectAuditInput: redactProviderSecrets,
   projectOutput: projectProviderOutput,
   sanitizeErrorText: redactProviderText,

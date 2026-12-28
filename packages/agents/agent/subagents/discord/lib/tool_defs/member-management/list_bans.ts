@@ -1,17 +1,16 @@
-/* oxlint-disable unicorn/no-null -- Discord's JSON API uses null for explicit absence/field clearing. */
-
 import { makeURLSearchParams } from "@discordjs/rest";
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import {
-  Routes,
-  type RESTGetAPIGuildBansQuery,
-  type RESTGetAPIGuildBansResult,
-} from "discord-api-types/v10";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
+import { Routes, type RESTGetAPIGuildBansQuery } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordObject, discordRest } from "../../client.ts";
+import { discordResponse, discordRest } from "../../client.ts";
 import { discordSnowflakeSchema } from "../../constants.ts";
+import { userNameSchema } from "../../members.ts";
+
+const bansSchema = z.array(z.object({ user: userNameSchema, reason: z.string().nullish() }));
 
 export const list_bans = defineTool({
   access: { risk: "read", minRole: "admin" },
@@ -24,25 +23,19 @@ export const list_bans = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    return discordArray<RESTGetAPIGuildBansResult>(
-      await rest.get(Routes.guildBans(DISCORD_GUILD_ID), {
-        query: makeURLSearchParams<RESTGetAPIGuildBansQuery>({
-          limit: input.limit ?? 100,
-          ...(input.before === undefined ? {} : { before: input.before }),
-          ...(input.after === undefined ? {} : { after: input.after }),
-        }),
-      }),
+    const query: RESTGetAPIGuildBansQuery = { limit: input.limit ?? 100 };
+    if (input.before !== undefined) query.before = input.before;
+    if (input.after !== undefined) query.after = input.after;
+    const bans = discordResponse(
+      bansSchema,
+      await rest.get(Routes.guildBans(DISCORD_GUILD_ID), { query: makeURLSearchParams(query) }),
       "list guild bans",
-    ).map((ban) => {
-      const user = discordObject<RESTGetAPIGuildBansResult[number]["user"]>(
-        ban.user,
-        "guild ban user",
-      );
-      return {
-        userId: user.id,
-        username: user.global_name ?? user.username,
-        reason: ban.reason ?? null,
-      };
-    });
+    );
+    if (Result.isError(bans)) return bans;
+    return bans.value.map(({ user, reason }) => ({
+      userId: user.id,
+      username: user.global_name ?? user.username,
+      reason: reason ?? wireNull,
+    }));
   },
 });

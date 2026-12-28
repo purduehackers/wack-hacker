@@ -1,7 +1,8 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryGet, sentryResponse } from "../../client.ts";
+import { sentryRequest, sentryResponse } from "../../client.ts";
 import { sentryNumericId } from "../../constants.ts";
 
 const issueTagsResponseSchema = z.array(
@@ -21,11 +22,11 @@ export const list_issue_tags = defineTool({
     issue_id: sentryNumericId.describe("Sentry issue ID (numeric)"),
   }),
   execute: async ({ issue_id }) => {
-    // No direct SDK method for listing all tags; use raw fetch
-    const data = sentryResponse(
-      issueTagsResponseSchema,
-      await sentryGet(`/issues/${issue_id}/tags/`),
-    );
+    const response = await sentryRequest(`/issues/${issue_id}/tags/`);
+    if (Result.isError(response)) return Result.err(response.error);
+    const tags = sentryResponse(issueTagsResponseSchema, response.value);
+    if (Result.isError(tags)) return Result.err(tags.error);
+    const data = tags.value;
     return JSON.stringify(
       data.map((t) => ({
         key: t.key,

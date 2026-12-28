@@ -1,75 +1,63 @@
-/**
- * Reads items out of a Vercel Global Config store.
- *
- * Vercel renamed Edge Config to Global Config; ids still carry the `ecfg_`
- * prefix and existing connection strings still point at
- * `edge-config.vercel.com`, so both forms have to keep working. Nothing here
- * reads the hostname, which is what makes that free.
- *
- * One `fetch` rather than `@vercel/global-config`, so this workspace needs no
- * dependency for a single GET.
- */
+/** Read the organizer roster using either Global Config or legacy Edge Config URLs. */
 
 import { UpstreamError } from "@repo/shared/errors";
-import { z } from "zod";
+import { Result } from "better-result";
+import { json, z } from "zod";
 
 const SERVICE = "Global Config";
+const globalConfigItemsSchema = z.record(z.string(), json());
 
-/** Global Config items arrive as `response.json()`, so every value is a JSON value. */
-const globalConfigItemsSchema = z.record(z.string(), z.json());
+function configError(status: number, detail: string): UpstreamError {
+  return new UpstreamError({ service: SERVICE, status, detail });
+}
 
-/** Parse the URL form Vercel emits, without retaining its token in the URL. */
+/** Send the token only in the Authorization header. */
 function parseGlobalConfigConnection(connectionString: string) {
-  try {
-    const url = new URL(connectionString);
-    if (url.protocol !== "https:") return undefined;
-    const token = url.searchParams.get("token");
-    const id = url.pathname.split("/").filter(Boolean).at(0);
-    if (!token || !id) return undefined;
-
-    const version = url.searchParams.get("version") ?? "1";
-    const baseUrl = `${url.origin}${url.pathname.replace(/\/$/u, "")}`;
-    return {
-      endpoint: `${baseUrl}/items?version=${encodeURIComponent(version)}`,
-      authorization: `Bearer ${token}`,
-    } as const;
-  } catch {
-    return undefined;
-  }
-}
-
-export function isGlobalConfigConnectionConfigured(connectionString: string): boolean {
-  return parseGlobalConfigConnection(connectionString) !== undefined;
-}
-
-export async function readGlobalConfigItems(connectionString: string) {
-  const connection = parseGlobalConfigConnection(connectionString);
-  if (connection === undefined) {
-    throw new UpstreamError({
-      service: SERVICE,
-      status: 503,
-      detail: "connection is not configured correctly",
-    });
+  const url = URL.parse(connectionString);
+  const token = url?.searchParams.get("token");
+  if (url?.protocol !== "https:" || !token || !url.pathname.split("/").some(Boolean)) {
+    return Result.err(configError(503, "connection is not configured correctly"));
   }
 
-  const response = await fetch(connection.endpoint, {
-    headers: { Authorization: connection.authorization },
+  const version = url.searchParams.get("version") ?? "1";
+  const baseUrl = `${url.origin}${url.pathname.replace(/\/$/u, "")}`;
+  return Result.ok({
+    endpoint: `${baseUrl}/items?version=${encodeURIComponent(version)}`,
+    authorization: `Bearer ${token}`,
   });
-  if (!response.ok) {
-    throw new UpstreamError({
-      service: SERVICE,
-      status: response.status,
-      detail: "organizer roster request failed",
-    });
+}
+
+/** Check the connection format without contacting Vercel. */
+export function isGlobalConfigConnectionConfigured(connectionString: string): boolean {
+  return Result.isOk(parseGlobalConfigConnection(connectionString));
+}
+
+/** Keep credentials and raw roster data out of errors that tools may display. */
+export async function readGlobalConfigItems(
+  connectionString: string,
+): Promise<Result<z.output<typeof globalConfigItemsSchema>, UpstreamError>> {
+  const connection = parseGlobalConfigConnection(connectionString);
+  if (Result.isError(connection)) return connection;
+
+  const response = await Result.tryPromise({
+    try: () =>
+      fetch(connection.value.endpoint, {
+        headers: { Authorization: connection.value.authorization },
+      }),
+    catch: () => configError(502, "organizer roster request failed"),
+  });
+  if (Result.isError(response)) return response;
+  if (!response.value.ok) {
+    return Result.err(configError(response.value.status, "organizer roster request failed"));
   }
 
-  const parsed = globalConfigItemsSchema.safeParse(await response.json());
-  if (!parsed.success) {
-    throw new UpstreamError({
-      service: SERVICE,
-      status: 502,
-      detail: `organizer roster response was invalid: ${z.prettifyError(parsed.error)}`,
-    });
-  }
-  return parsed.data;
+  const body = await Result.tryPromise({
+    try: () => response.value.json(),
+    catch: () => configError(502, "organizer roster response was invalid"),
+  });
+  if (Result.isError(body)) return body;
+  const parsed = globalConfigItemsSchema.safeParse(body.value);
+  return parsed.success
+    ? Result.ok(parsed.data)
+    : Result.err(configError(502, "organizer roster response was invalid"));
 }

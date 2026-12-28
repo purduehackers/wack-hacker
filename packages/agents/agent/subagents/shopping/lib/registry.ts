@@ -1,14 +1,4 @@
-/**
- * Every tool and skill this domain declares.
- *
- * One registry rather than a tool map here and a skill catalog there: the two
- * are the same fact seen twice, and splitting them is what lets a tool exist
- * that no skill describes. `tool_defs/` mirrors the skill list exactly, and
- * `check:capabilities` fails if it stops doing so.
- *
- * Skill prose lives in `lib/skill_defs/<name>.md` and is imported as text, so the
- * markdown is a real document while policy stays here next to the tools.
- */
+/** @fileoverview Keep cart mutations in the organizer skill and expose both reads in the base catalog. */
 
 import type { DomainToolSpec } from "../../../lib/policy/domain-tools.ts";
 import type { IntegrationSkillDefinition } from "../../../lib/policy/skill-catalog.ts";

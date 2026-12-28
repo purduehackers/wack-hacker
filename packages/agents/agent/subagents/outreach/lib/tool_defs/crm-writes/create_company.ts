@@ -4,7 +4,7 @@ import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain
 import { toolJsonObject } from "../../../../../lib/schema.ts";
 import { notion } from "../../client.ts";
 import { COMPANIES_DATA_SOURCE_ID } from "../../constants.ts";
-import { isCreateProperties } from "../../notion-input.ts";
+import { invalidNotionInput, isCreateProperties } from "../../notion-input.ts";
 
 export const create_company = defineTool({
   description: `Create a new Company row in the CRM. Provide at least the company name; other properties should match the Companies data source schema (call retrieve_crm_schema first if unsure).`,
@@ -19,7 +19,7 @@ export const create_company = defineTool({
   execute: async ({ name, properties }) => {
     const additionalProperties = properties ?? {};
     if (!isCreateProperties(additionalProperties)) {
-      return { error: "Invalid Notion CRM properties" };
+      return invalidNotionInput("Supply a supported Notion property type for each company field");
     }
     const page = await notion.pages.create({
       parent: { data_source_id: COMPANIES_DATA_SOURCE_ID },

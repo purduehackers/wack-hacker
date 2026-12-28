@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 
+/** @fileoverview Inspect Redis leases, queue indexes and scheduled tasks without changing them. */
+
 import { createClient } from "@libsql/client";
-import { z } from "zod";
+import { json, z } from "zod";
 
 import { BOT_ACTIVE_GENERATION_KEY, BOT_SUPERVISOR_MUTEX_KEY } from "../src/bot/generation.ts";
 import {
@@ -22,19 +24,12 @@ import {
   resetPendingKey,
 } from "../src/conversations/keys.ts";
 import { redisEnv, tursoEnv } from "../src/env/scripts.ts";
-import { jsonCodec } from "../src/json.ts";
+import { jsonCodec, wireNull } from "../src/json.ts";
 import { closeRedis, getRedis } from "../src/redis/client.ts";
 
-/**
- * JSON text to an unvalidated value — deliberately, and only here.
- *
- * This used to live in `json.ts` as an export, where it was a standing invitation
- * to skip validation at an io boundary. This tool is the one place the shape
- * genuinely is unknown: it prints whatever is under an arbitrary Redis key, for a
- * person reading the output. Every other reader of a Redis record knows what it
- * expects and says so with `stored(schema)`.
- */
-const jsonText = jsonCodec(z.unknown());
+/** Redis can return raw text or an object with fields specific to that key. */
+const jsonText = jsonCodec(json());
+const recordSchema = z.record(z.string(), json());
 
 function usage(): never {
   console.error(`usage:
@@ -43,41 +38,18 @@ function usage(): never {
   process.exit(2);
 }
 
-function option(arguments_: readonly string[], name: string): string | undefined {
-  const index = arguments_.indexOf(name);
-  if (index === -1) return undefined;
-  const value = arguments_[index + 1];
-  if (value === undefined || value.startsWith("--")) usage();
-  return value;
-}
+/** Validate each argument before interpolating it into a Redis key. */
+const optionsSchema = z.object({
+  continuation: z
+    .string()
+    .max(256)
+    .regex(/^[^\r\n]*$/u)
+    .optional(),
+  dispatch: z.stringFormat("dispatch-id", /^[A-Za-z0-9_-]{1,128}$/u).optional(),
+});
 
-/** Redis keys are built by interpolation, so an argument's shape is a guard. */
-const continuationKeySchema = z
-  .string()
-  .max(256)
-  .regex(/^[^\r\n]*$/u);
-const dispatchIdSchema = z.stringFormat("dispatch-id", /^[A-Za-z0-9_-]{1,128}$/u);
-
-function check<S extends z.ZodType<string, string>>(
-  schema: S,
-  value: string | undefined,
-): string | undefined {
-  if (value === undefined) return undefined;
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new Error(z.prettifyError(parsed.error));
-  return parsed.data;
-}
-
-/** Any keyed blob; the fields wanted differ per key, so none are declared. */
-const anyRecordSchema = z.looseObject({});
-
-/**
- * Picks fields out of an arbitrary Redis blob for display. Nothing here is
- * validated beyond "is it a keyed object", so the result stays `unknown`: it is
- * the any-barrier over `JSON.parse`/`Object.fromEntries`, not an erasure. The
- * only consumer is `JSON.stringify`.
- */
-function summary(raw: unknown, fields: readonly string[]): unknown {
+/** Only include fields that the operator needs to diagnose a stuck lease. */
+function summary(raw: unknown, fields: readonly string[]) {
   const text = z.string().safeParse(raw);
   if (text.success) {
     const decoded = jsonText.safeParse(text.data);
@@ -87,14 +59,11 @@ function summary(raw: unknown, fields: readonly string[]): unknown {
   return pick(raw, fields);
 }
 
-function pick(value: unknown, fields: readonly string[]): unknown {
-  const record = anyRecordSchema.safeParse(value);
-  if (!record.success) return { present: value !== undefined && value !== null };
+function pick(value: unknown, fields: readonly string[]) {
+  const record = recordSchema.safeParse(value);
+  if (!record.success) return { present: value !== undefined && value !== wireNull };
   return Object.fromEntries(
-    fields.flatMap((fieldName) => {
-      const candidate = record.data[fieldName];
-      return candidate === undefined ? [] : [[fieldName, candidate]];
-    }),
+    Object.entries(record.data).filter(([fieldName]) => fields.includes(fieldName)),
   );
 }
 
@@ -104,8 +73,8 @@ interface ConversationReport {
   readonly resetPendingDepth: number;
   readonly resetPresent: boolean;
   readonly readyMember: boolean;
-  readonly active: unknown;
-  readonly parked: unknown;
+  readonly active: ReturnType<typeof summary>;
+  readonly parked: ReturnType<typeof summary>;
 }
 
 interface RenderReport {
@@ -122,7 +91,7 @@ interface RenderReport {
 interface OpsReport {
   readonly at: string;
   readonly supervisor: {
-    readonly active: unknown;
+    readonly active: ReturnType<typeof summary>;
     readonly mutexPresent: boolean;
     readonly mutexTtlMs: number;
   };
@@ -135,14 +104,32 @@ interface OpsReport {
   render?: RenderReport;
 }
 
-async function inspectRedis(arguments_: readonly string[]): Promise<void> {
-  const allowed = new Set(["--continuation", "--dispatch"]);
+function redisOptions(arguments_: readonly string[]) {
+  const flags = new Map<string, string>();
   for (let index = 0; index < arguments_.length; index += 2) {
-    if (!allowed.has(arguments_[index] ?? "") || arguments_[index + 1] === undefined) usage();
+    const name = arguments_[index];
+    const value = arguments_[index + 1];
+    if (
+      (name !== "--continuation" && name !== "--dispatch") ||
+      value === undefined ||
+      value.startsWith("--")
+    )
+      usage();
+    if (!flags.has(name)) flags.set(name, value);
   }
-  const continuation = check(continuationKeySchema, option(arguments_, "--continuation"));
-  const dispatch = check(dispatchIdSchema, option(arguments_, "--dispatch"));
+  const options = optionsSchema.safeParse({
+    continuation: flags.get("--continuation"),
+    dispatch: flags.get("--dispatch"),
+  });
+  if (!options.success) {
+    console.error(z.prettifyError(options.error));
+    process.exit(1);
+  }
+  return options.data;
+}
 
+async function inspectRedis(arguments_: readonly string[]): Promise<void> {
+  const { continuation, dispatch } = redisOptions(arguments_);
   const redis = getRedis(redisEnv());
 
   const [active, mutexExists, mutexTtlMs, conversationCount, ready, renderReady] =
@@ -187,8 +174,7 @@ async function inspectRedis(arguments_: readonly string[]): Promise<void> {
       resetPendingDepth: resetPending,
       resetPresent: reset === 1,
       readyMember: readyMember === 1,
-      // Which lease is held and until when is the whole answer to "why is this
-      // stuck", so all three are printed.
+      // Show every lease and its expiry.
       active: summary(activeRecord, [
         "phase",
         "messageId",

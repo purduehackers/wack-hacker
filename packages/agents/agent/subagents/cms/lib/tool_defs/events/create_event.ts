@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { payload, wrapPayloadError } from "../../client.ts";
-import { eventFields, projectEvent, richTextParagraph } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { eventFields } from "../../constants.ts";
+import { richTextParagraph } from "../../documents.ts";
+import { projectEvent } from "../../projections.ts";
 
 export const create_event = defineTool({
   description:
@@ -10,17 +12,13 @@ export const create_event = defineTool({
   access: { risk: "write" },
   input: z.strictObject(eventFields),
   execute: async ({ event_type, description, ...rest }) => {
-    try {
-      const data = {
-        ...rest,
-        eventType: event_type ?? "hack-night",
-        description: richTextParagraph(description),
-        published: rest.published ?? false,
-      };
-      const doc = await payload.create({ collection: "events", data });
-      return JSON.stringify(projectEvent(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const data = {
+      ...rest,
+      eventType: event_type ?? "hack-night",
+      description: richTextParagraph(description),
+      published: rest.published ?? false,
+    };
+    const result = await payload.create({ collection: "events", data });
+    return result.map((doc) => JSON.stringify(projectEvent(doc)));
   },
 });

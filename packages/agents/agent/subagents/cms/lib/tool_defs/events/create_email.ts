@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { payload, wrapPayloadError } from "../../client.ts";
-import { emailFields, projectEmail } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { emailFields } from "../../constants.ts";
+import { projectEmail } from "../../projections.ts";
 
 export const create_email = defineTool({
   description:
@@ -10,14 +11,10 @@ export const create_email = defineTool({
   access: { risk: "write" },
   input: z.strictObject(emailFields),
   execute: async ({ event_id, subject, body }) => {
-    try {
-      const doc = await payload.create({
-        collection: "emails",
-        data: { event: event_id, subject, body, send: false },
-      });
-      return JSON.stringify(projectEmail(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const result = await payload.create({
+      collection: "emails",
+      data: { event: event_id, subject, body, send: false },
+    });
+    return result.map((doc) => JSON.stringify(projectEmail(doc)));
   },
 });

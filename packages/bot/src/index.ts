@@ -1,21 +1,7 @@
 /**
- * Bot entry point.
- *
- * Boot order matters, in both directions.
- *
- * The health server binds *first*, so a supervisor polling `/health` during a
- * slow or failing login gets a structured 503 rather than a refused connection.
- * Readiness stays honest regardless of order, because it is derived from the
- * gateway's current WebSocket status rather than from a flag set at startup.
- *
- * Login readiness is then *awaited*, so a bad token aborts the process instead
- * of leaving a bot that is running and receiving nothing. Exiting is deliberate:
- * every host this runs on restarts a failed container with backoff, which is a
- * better outcome than a live process that silently does nothing.
- *
- * Event handlers and schedules attach only *after* readiness, because both need
- * a `Client<true>` — and because a schedule firing mid-login would act on a
- * gateway that cannot yet send anything.
+ * @fileoverview Start the health server before login so the supervisor can distinguish a slow login from an unreachable bot.
+ * Exit if login fails so the host can restart with backoff.
+ * Handlers and schedules need a ready gateway. Advertise readiness only after recovery and registration.
  */
 
 import { readSaveGrant } from "@repo/shared/commit-overflow";
@@ -25,15 +11,20 @@ import { messageOf } from "@repo/shared/errors";
 import { isOptedOut } from "@repo/shared/privacy";
 import { getRedis } from "@repo/shared/redis";
 import type { RedisClient } from "@repo/shared/redis";
-import { Result } from "@repo/shared/result";
 import * as Sentry from "@sentry/bun";
+import { Result } from "better-result";
 import { Events } from "discord.js";
 import type { Client } from "discord.js";
 
-import { createAgentClient } from "./agent/client.ts";
+import { parseExecutionTargets } from "./agent/execution-targets.ts";
 import { createHitlInteractionHandler } from "./agent/hitl/interaction.ts";
 import type { HitlInteractionHandler } from "./agent/hitl/interaction.ts";
 import { createDiscordRest } from "./agent/render/discord-rest.ts";
+import {
+  createWorkCardInteractionHandler,
+  type WorkCardInteractionHandler,
+} from "./agent/render/work-card-interaction.ts";
+import { createRoutedAgentClient } from "./agent/routed-client.ts";
 import { createScheduledDiscordAdapter } from "./agent/scheduled.ts";
 import { createTurnMessageStore } from "./agent/turn-messages.ts";
 import { buildCommands } from "./commands/index.ts";
@@ -61,18 +52,35 @@ function attachInteractionDispatcher(
   client: ReturnType<typeof createClient>,
   commands: readonly SlashCommand[],
   hitl: HitlInteractionHandler,
+  workCard: WorkCardInteractionHandler,
   redis: RedisClient,
 ): void {
-  client.on(Events.InteractionCreate, (interaction) => {
-    void dispatchInteraction(interaction, {
-      commands,
-      reporter: consoleReporter,
-      hitl,
-      redis,
-    }).catch((cause: unknown) =>
-      consoleReporter.captureDefect(cause, { op: "interaction.dispatch" }),
+  client.on(Events.InteractionCreate, async (interaction) => {
+    const dispatched = await Result.tryPromise(() =>
+      dispatchInteraction(interaction, {
+        commands,
+        reporter: consoleReporter,
+        hitl,
+        workCard,
+        redis,
+      }),
     );
+    if (Result.isError(dispatched)) {
+      consoleReporter.captureDefect(dispatched.error.cause, { op: "interaction.dispatch" });
+    }
   });
+}
+
+function agentFor(store: ConversationStore) {
+  const secret = env.AGENT_INGRESS_SECRET;
+  if (env.AGENT_EXECUTION_TARGETS === undefined)
+    return createRoutedAgentClient({ store, secret, baseUrl: env.AGENT_URL });
+  const parsed = parseExecutionTargets(env.AGENT_EXECUTION_TARGETS);
+  if (Result.isError(parsed)) {
+    console.error(`startup aborted: ${messageOf(parsed.error)}`);
+    process.exit(1);
+  }
+  return createRoutedAgentClient({ store, secret, config: parsed.value });
 }
 
 function createConversationSeam(
@@ -82,10 +90,7 @@ function createConversationSeam(
   commands: readonly SlashCommand[],
 ) {
   const flow = createConversationFlow({
-    eve: createAgentClient({
-      baseUrl: env.AGENT_URL,
-      secret: env.AGENT_INGRESS_SECRET,
-    }),
+    eve: agentFor(conversations),
     store: conversations,
     rest: createDiscordRest(client.rest),
     turnMessages: createTurnMessageStore(redis),
@@ -99,7 +104,14 @@ function createConversationSeam(
     reporter: consoleReporter,
     guildId: DISCORD_GUILD_ID,
   });
-  attachInteractionDispatcher(client, commands, hitl, redis);
+  const workCard = createWorkCardInteractionHandler({
+    flow,
+    renders: conversations.renders,
+    cancellations: conversations.cancellations,
+    reporter: consoleReporter,
+    guildId: DISCORD_GUILD_ID,
+  });
+  attachInteractionDispatcher(client, commands, hitl, workCard, redis);
   return flow;
 }
 
@@ -134,6 +146,9 @@ function logStartupSummary(input: {
 
 function configuredCommands(redis: RedisClient) {
   const built = buildCommands({
+    badgesUrl: env.BADGES_URL,
+    badgesSecret: env.BADGES_API_SECRET,
+    badgesChannelId: env.BADGES_CHANNEL_ID,
     commitSecret: env.COMMIT_OVERFLOW_SECRET,
     redis,
     phackToken: env.PHACK_TOKEN,
@@ -152,6 +167,9 @@ function configuredCommands(redis: RedisClient) {
 
 function configuredSchedules(redis: RedisClient) {
   return buildSchedules({
+    badgesUrl: env.BADGES_URL,
+    badgesSecret: env.BADGES_API_SECRET,
+    badgesChannelId: env.BADGES_CHANNEL_ID,
     commitSecret: env.COMMIT_OVERFLOW_SECRET,
     redis,
     cmsApiKey: env.PAYLOAD_CMS_API_KEY,

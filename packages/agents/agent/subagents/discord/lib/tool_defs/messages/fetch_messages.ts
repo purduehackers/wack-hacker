@@ -1,19 +1,13 @@
 import { makeURLSearchParams } from "@discordjs/rest";
-import {
-  Routes,
-  type RESTGetAPIChannelMessagesQuery,
-  type RESTGetAPIChannelMessagesResult,
-} from "discord-api-types/v10";
+import { Result } from "better-result";
+import { Routes, type RESTGetAPIChannelMessagesQuery } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordArray, discordRest } from "../../client.ts";
-import {
-  channelId,
-  discordSnowflakeSchema,
-  guildChannel,
-  summarizeMessage,
-} from "../../constants.ts";
+import { guildChannel } from "../../channels.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { channelId, discordSnowflakeSchema } from "../../constants.ts";
+import { messageSchema, summarizeMessage } from "../../messages.ts";
 
 export const fetch_messages = defineTool({
   access: { risk: "read" },
@@ -27,19 +21,21 @@ export const fetch_messages = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    await guildChannel(rest, input.channel_id);
-    const fetchedMessages = discordArray<RESTGetAPIChannelMessagesResult>(
+    const channel = await guildChannel(rest, input.channel_id);
+    if (Result.isError(channel)) return channel;
+    const query: RESTGetAPIChannelMessagesQuery = { limit: input.limit };
+    if (input.before !== undefined) query.before = input.before;
+    if (input.after !== undefined) query.after = input.after;
+    return discordResponse(
+      z.array(messageSchema),
       await rest.get(Routes.channelMessages(input.channel_id), {
-        query: makeURLSearchParams<RESTGetAPIChannelMessagesQuery>({
-          limit: input.limit,
-          ...(input.before === undefined ? {} : { before: input.before }),
-          ...(input.after === undefined ? {} : { after: input.after }),
-        }),
+        query: makeURLSearchParams(query),
       }),
       "fetch channel messages",
+    ).map((fetchedMessages) =>
+      fetchedMessages
+        .toSorted((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp))
+        .map(summarizeMessage),
     );
-    return [...fetchedMessages]
-      .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp))
-      .map(summarizeMessage);
   },
 });

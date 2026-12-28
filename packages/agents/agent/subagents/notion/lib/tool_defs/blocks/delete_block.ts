@@ -14,7 +14,7 @@ export const delete_block = defineTool({
     const block = await notion.blocks.delete({ block_id });
     return {
       id: block.id,
-      archived: "archived" in block ? block.archived : true,
+      archived: "in_trash" in block ? block.in_trash : true,
     };
   },
 });

@@ -1,12 +1,23 @@
 #!/usr/bin/env bun
 
+/** @fileoverview Check the release artifact, verify the live bot or print the rollback image. */
+
+import { Result, TaggedError } from "better-result";
+import { $ } from "bun";
 import { z } from "zod";
 
 import { readActiveBotGeneration } from "../src/bot/generation.ts";
 import { readyHealthReportSchema } from "../src/bot/health.ts";
 import { redisEnv } from "../src/env/scripts.ts";
+import { messageOf } from "../src/errors.ts";
 import { vcrDigestImage } from "../src/formats.ts";
 import { closeRedis, getRedis } from "../src/redis/client.ts";
+
+class ReleaseCheckFailed extends TaggedError("ReleaseCheckFailed")<{ message: string }> {}
+
+function failure(message: string) {
+  return Result.err(new ReleaseCheckFailed({ message }));
+}
 
 function usage(): never {
   console.error(`usage:
@@ -16,62 +27,60 @@ function usage(): never {
   process.exit(2);
 }
 
-function requireImage(value: string | undefined): string {
-  const parsed = vcrDigestImage.safeParse(value);
-  if (!parsed.success) {
-    throw new Error(
-      "image must be a lowercase vcr.vercel.com repository followed by @sha256:<64 lowercase hex>",
-    );
+async function checkImage(image: string) {
+  const inspect = await $`docker buildx imagetools inspect ${image}`.quiet().nothrow();
+  if (inspect.exitCode !== 0) {
+    const reason = inspect.stderr.toString().trim() || `exit ${inspect.exitCode}`;
+    return failure(`VCR did not serve the exact digest: ${reason}`);
   }
-  return parsed.data;
-}
-
-async function checkImage(image: string): Promise<void> {
-  const process = Bun.spawn(["docker", "buildx", "imagetools", "inspect", image], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [status, stdout, stderr] = await Promise.all([
-    process.exited,
-    new Response(process.stdout).text(),
-    new Response(process.stderr).text(),
-  ]);
-  if (status !== 0) {
-    throw new Error(`VCR did not serve the exact digest: ${stderr.trim() || `exit ${status}`}`);
+  const output = inspect.text();
+  const digest = /^Digest:\s+(sha256:[a-f0-9]{64})$/mu.exec(output)?.[1];
+  if (digest === undefined || !image.endsWith(`@${digest}`)) {
+    return failure("registry inspection did not report the requested digest");
   }
-  if (!/^Digest:\s+sha256:[a-f0-9]{64}$/mu.test(stdout)) {
-    throw new Error("registry inspection did not report an immutable digest");
-  }
-  if (!/^\s*Platform:\s+linux\/amd64\s*$/mu.test(stdout)) {
-    throw new Error("image index does not contain linux/amd64");
+  if (!/^\s*Platform:\s+linux\/amd64\s*$/mu.test(output)) {
+    return failure("image index does not contain linux/amd64");
   }
   console.info(JSON.stringify({ ok: true, check: "vcr-image", image }));
+  return Result.ok();
 }
 
-async function smoke(expectedImage: string): Promise<void> {
-  const redis = getRedis(redisEnv());
-  const active = await readActiveBotGeneration(redis);
-  if (active === undefined) throw new Error("active bot generation is missing");
+async function smoke(expectedImage: string) {
+  const generation = await readActiveBotGeneration(getRedis(redisEnv()));
+  if (Result.isError(generation)) return generation;
+  const active = generation.value;
+  if (active === undefined) return failure("active bot generation is missing");
   if (active.image !== expectedImage) {
-    throw new Error(`active image mismatch: expected ${expectedImage}, received ${active.image}`);
+    return failure(`active image mismatch: expected ${expectedImage}, received ${active.image}`);
   }
   if (Date.parse(active.expiresAt) <= Date.now()) {
-    throw new Error(`active sandbox ${active.sandboxName} is already expired`);
+    return failure(`active sandbox ${active.sandboxName} is already expired`);
   }
 
-  const response = await fetch(active.healthUrl, {
-    headers: { Accept: "application/json" },
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
+  const response = await Result.tryPromise({
+    try: () =>
+      fetch(active.healthUrl, {
+        headers: { Accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      }),
+    catch: (cause) =>
+      new ReleaseCheckFailed({ message: `bot health request failed: ${messageOf(cause)}` }),
   });
-  if (!response.ok) throw new Error(`bot health returned ${response.status}`);
-  const parsedHealth = readyHealthReportSchema.safeParse(await response.json());
-  if (!parsedHealth.success) {
-    throw new Error(
-      `bot health payload is invalid or not ready:\n${z.prettifyError(parsedHealth.error)}`,
+  if (Result.isError(response)) return response;
+  if (!response.value.ok) return failure(`bot health returned ${response.value.status}`);
+  const parsedHealth = await Result.tryPromise({
+    try: async () => readyHealthReportSchema.safeParse(await response.value.json()),
+    catch: (cause) =>
+      new ReleaseCheckFailed({ message: `invalid bot health response: ${messageOf(cause)}` }),
+  });
+  if (Result.isError(parsedHealth)) return parsedHealth;
+  if (!parsedHealth.value.success) {
+    return failure(
+      `bot health payload is invalid or not ready:\n${z.prettifyError(parsedHealth.value.error)}`,
     );
   }
-  const health = parsedHealth.data;
+  const health = parsedHealth.value.data;
   console.info(
     JSON.stringify({
       ok: true,
@@ -83,31 +92,36 @@ async function smoke(expectedImage: string): Promise<void> {
       uptimeSeconds: health.uptimeSeconds,
     }),
   );
+  return Result.ok();
 }
 
-/**
- * The digest currently serving, for a release record to name as the rollback
- * target. Prints `unknown` rather than failing when nothing is active yet — the
- * first promotion into an empty environment has no predecessor, and that is not
- * an error.
- */
-async function printActiveImage(): Promise<void> {
-  const active = await readActiveBotGeneration(getRedis(redisEnv()));
-  console.log(active?.image ?? "unknown");
-}
-
-try {
+async function run() {
   const [command, imageArgument, ...extra] = process.argv.slice(2);
   if (extra.length > 0 || (command !== "image" && command !== "smoke" && command !== "active")) {
     usage();
   }
   if (command === "active") {
     if (imageArgument !== undefined) usage();
-    await printActiveImage();
-  } else {
-    const image = requireImage(imageArgument);
-    if (command === "image") await checkImage(image);
-    else await smoke(image);
+    const active = await readActiveBotGeneration(getRedis(redisEnv()));
+    if (Result.isError(active)) return active;
+    // The first promotion into an empty environment has no rollback image.
+    console.info(active.value?.image ?? "unknown");
+    return Result.ok();
+  }
+  const image = vcrDigestImage.safeParse(imageArgument);
+  if (!image.success) {
+    return failure(
+      "image must be a lowercase vcr.vercel.com repository followed by @sha256:<64 lowercase hex>",
+    );
+  }
+  return command === "image" ? checkImage(image.data) : smoke(image.data);
+}
+
+try {
+  const result = await run();
+  if (result.isErr()) {
+    console.error(result.error.message);
+    process.exitCode = 1;
   }
 } finally {
   await closeRedis();

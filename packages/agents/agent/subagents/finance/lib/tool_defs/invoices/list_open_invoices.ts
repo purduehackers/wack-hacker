@@ -2,9 +2,9 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { hcbOrgSlug, hcbPaginate } from "../../client.ts";
-import { hcbInvoiceSchema, projectInvoice } from "../../constants.ts";
+import { hcbInvoiceSchema, projectInvoice } from "../../records.ts";
 
-/** HCB has no `open` status; an invoice is open until it reaches one of these. */
+/** Treat an invoice as open until HCB reports one of these statuses. */
 const CLOSED_INVOICE_STATUSES = new Set(["paid", "void", "voided", "deposited"]);
 
 export const list_open_invoices = defineTool({
@@ -13,15 +13,17 @@ export const list_open_invoices = defineTool({
   access: { risk: "read" },
   input: z.strictObject({}),
   execute: async () => {
-    const all = await hcbPaginate(
+    const result = await hcbPaginate(
       `/organizations/${hcbOrgSlug()}/invoices`,
       {},
       { maxItems: 500, maxPages: 10, perPage: 100 },
       hcbInvoiceSchema,
     );
-    const open = all.filter(
-      (invoice) => !CLOSED_INVOICE_STATUSES.has((invoice.status ?? "").toLowerCase()),
-    );
-    return open.map(projectInvoice);
+    return result.map((all) => {
+      const open = all.filter(
+        (invoice) => !CLOSED_INVOICE_STATUSES.has((invoice.status ?? "").toLowerCase()),
+      );
+      return open.map(projectInvoice);
+    });
   },
 });

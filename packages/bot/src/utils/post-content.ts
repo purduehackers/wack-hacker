@@ -9,6 +9,7 @@ export function postContent(message: Message): string {
   return sections.filter((value) => value !== "").join("\n");
 }
 
+/** Replace links with spaces to keep adjacent words separate during text analysis. */
 export function postTextWithoutUrls(content: string): string {
   return content.replace(/<?https?:\/\/[^\s<>]+>?/giu, " ");
 }

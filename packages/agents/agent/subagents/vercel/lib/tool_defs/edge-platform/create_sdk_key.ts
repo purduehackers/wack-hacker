@@ -5,11 +5,11 @@ import { vercel } from "../../client.ts";
 import { TEAM } from "../../constants.ts";
 
 export const create_sdk_key = defineTool({
-  description: "Create a new feature-flags SDK key for a project.",
+  description: "Create a server SDK key for Vercel feature flags. Return only its metadata.",
   access: { risk: "destructive" },
   input: z.strictObject({
     project_id_or_name: z.string(),
-    sdkKeyType: z.enum(["server", "client"]),
+    sdkKeyType: z.literal("server"),
     environment: z.string(),
     label: z.string().optional(),
   }),
@@ -19,6 +19,15 @@ export const create_sdk_key = defineTool({
       projectIdOrName: project_id_or_name,
       requestBody: { sdkKeyType, environment, label },
     });
-    return JSON.stringify(result);
+    const { hashKey, partialKeyValue, projectId, type, createdAt } = result;
+    return JSON.stringify({
+      hashKey,
+      partialKeyValue,
+      projectId,
+      type,
+      createdAt,
+      environment,
+      label,
+    });
   },
 });

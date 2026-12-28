@@ -9,7 +9,7 @@ export const list_global_configs = defineTool({
   access: { risk: "read" },
   input: z.strictObject({}),
   execute: async () => {
-    const result = await vercel().edgeConfig.getEdgeConfigs({ ...TEAM });
+    const result = await vercel().globalConfig.getEdgeConfigs({ ...TEAM });
     return JSON.stringify(result);
   },
 });

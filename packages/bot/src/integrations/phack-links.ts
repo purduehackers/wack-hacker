@@ -1,6 +1,6 @@
 import { messageOf, Transient, UpstreamError } from "@repo/shared/errors";
 import { writePhackLink } from "@repo/shared/phack";
-import { Result } from "@repo/shared/result";
+import { Result } from "better-result";
 
 export type CreateLinkOutcome = "created" | "exists" | "same";
 export type CreateLinkError = Transient | UpstreamError;
@@ -12,31 +12,35 @@ export interface PhackLinkWriter {
   ) => Promise<Result<CreateLinkOutcome, CreateLinkError>>;
 }
 
+/** Preserve slug conflicts as outcomes so the bot can distinguish them from service failures. */
 export function createPhackLinkWriter(token: string, url: string): PhackLinkWriter {
   return {
-    create: (slug, destination) =>
-      Result.tryPromise({
-        try: async () => {
-          const result = await writePhackLink({
+    create: async (slug, destination) => {
+      const attempt = await Result.tryPromise({
+        try: () =>
+          writePhackLink({
             slug,
             destination,
             token,
             url,
             signal: AbortSignal.timeout(10_000),
-          });
-          if (!("detail" in result)) return result.kind;
-          throw result.status !== undefined && result.status < 500
-            ? new UpstreamError({
-                service: "phack-api",
-                status: result.status,
-                detail: result.detail,
-              })
-            : new Transient({ operation: "create phack.rs link", detail: result.detail });
-        },
+          }),
         catch: (cause) =>
           cause instanceof UpstreamError || cause instanceof Transient
             ? cause
             : new Transient({ operation: "create phack.rs link", detail: messageOf(cause) }),
-      }),
+      });
+      if (Result.isError(attempt)) return Result.err(attempt.error);
+      const result = attempt.value;
+      if (!("detail" in result)) return Result.ok(result.kind);
+      if (result.status !== undefined && result.status < 500) {
+        return Result.err(
+          new UpstreamError({ service: "phack-api", status: result.status, detail: result.detail }),
+        );
+      }
+      return Result.err(
+        new Transient({ operation: "create phack.rs link", detail: result.detail }),
+      );
+    },
   };
 }

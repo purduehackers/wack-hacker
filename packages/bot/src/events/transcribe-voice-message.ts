@@ -1,27 +1,15 @@
 /**
- * Transcribes Discord voice messages with Whisper.
+ * @fileoverview Transcribe Discord voice messages with Whisper.
  *
- * The interesting part is size. Whisper rejects uploads past a limit that
- * Discord voice messages can exceed, so anything large is split into several
- * valid Ogg Opus streams and transcribed in parallel.
- *
- * Two behaviours carried over deliberately:
- *
- * - **Partial results beat no result.** If one chunk fails after a retry, its
- *   place is held by a `[part n/m failed]` marker and the rest is still posted.
- *   A forty-minute recording losing thirty seconds is far better than losing all
- *   of it.
- * - **The fast path can fall back.** A file under the threshold is sent whole,
- *   but Whisper's limit is not exactly ours, so a size complaint on that path
- *   retries as chunks rather than giving up.
+ * Split large recordings into independent Ogg Opus streams and transcribe them
+ * in parallel. Mark gaps in the transcript if a chunk fails twice.
  */
 
 import { createGroq } from "@ai-sdk/groq";
-import { messageOf } from "@repo/shared/errors";
-import { Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { messageOf, Transient } from "@repo/shared/errors";
 import { splitWithFooter } from "@repo/shared/text";
 import { transcribe } from "ai";
+import { Result } from "better-result";
 import { MessageFlags } from "discord.js";
 import type { Message } from "discord.js";
 
@@ -43,17 +31,26 @@ export interface TranscriberDeps {
   readonly apiKey: string;
 }
 
+/** Try short recordings whole, then split if Whisper reports a size limit. */
 export function createTranscriber(deps: TranscriberDeps) {
   const groq = createGroq({ apiKey: deps.apiKey });
 
-  const once = async (audio: Uint8Array): Promise<string> => {
-    const result = await transcribe({
-      model: groq.transcription("whisper-large-v3-turbo"),
-      audio,
-      providerOptions: { groq: { language: "en" } },
-    });
-    return result.text;
-  };
+  const transcribeAudio = (audio: Uint8Array, retries = 0) =>
+    Result.tryPromise(
+      {
+        try: async () => {
+          const result = await transcribe({
+            model: groq.transcription("whisper-large-v3-turbo"),
+            audio,
+            providerOptions: { groq: { language: "en" } },
+          });
+          return result.text;
+        },
+        catch: (cause) =>
+          new Transient({ operation: "transcribe audio", detail: messageOf(cause) }),
+      },
+      { retry: { times: retries, delayMs: CHUNK_RETRY_DELAY_MS, backoff: "constant" } },
+    );
 
   /** Transcribes every chunk concurrently, tolerating individual failures. */
   const chunked = async (
@@ -65,31 +62,21 @@ export function createTranscriber(deps: TranscriberDeps) {
     }
 
     const audioSegments = split.value;
-    const settled = await Promise.all(
-      audioSegments.map(async (segment, index) => {
-        try {
-          return await once(segment);
-        } catch {
-          // One retry: these failures are usually transient upstream capacity.
-          await new Promise<void>((r) => setTimeout(r, CHUNK_RETRY_DELAY_MS));
-          try {
-            return await once(segment);
-          } catch (cause) {
-            console.warn(`transcription chunk ${index + 1}/${audioSegments.length} failed`, cause);
-            return undefined;
-          }
-        }
-      }),
-    );
+    const settled = await Promise.all(audioSegments.map((segment) => transcribeAudio(segment, 1)));
+    for (const [index, part] of settled.entries()) {
+      if (Result.isError(part)) {
+        console.warn(`transcription chunk ${index + 1}/${audioSegments.length} failed`, part.error);
+      }
+    }
 
-    if (settled.every((part) => part === undefined)) {
+    if (settled.every((part) => Result.isError(part))) {
       return Result.err(
         new Transient({ operation: "transcribe audio", detail: "every chunk failed" }),
       );
     }
 
     const text = settled
-      .map((part, index) => part ?? `[part ${index + 1}/${audioSegments.length} failed]`)
+      .map((part, index) => part.unwrapOr(`[part ${index + 1}/${audioSegments.length} failed]`))
       .join(" ")
       .trim();
 
@@ -102,21 +89,11 @@ export function createTranscriber(deps: TranscriberDeps) {
     ): Promise<Result<{ text: string; partCount: number }, Transient>> => {
       if (buffer.byteLength > CHUNK_THRESHOLD_BYTES) return chunked(buffer);
 
-      const whole = await Result.tryPromise({
-        try: () => once(buffer),
-        catch: (cause) => cause,
-      });
+      const whole = await transcribeAudio(buffer);
       if (Result.isOk(whole)) return Result.ok({ text: whole.value, partCount: 1 });
 
-      // Our threshold is a guess at Whisper's; when it disagrees, chunk.
-      if (TOO_LARGE_PATTERN.test(String(whole.error))) return chunked(buffer);
-
-      return Result.err(
-        new Transient({
-          operation: "transcribe audio",
-          detail: messageOf(whole.error),
-        }),
-      );
+      if (TOO_LARGE_PATTERN.test(whole.error.detail)) return chunked(buffer);
+      return Result.err(whole.error);
     },
   };
 }
@@ -137,6 +114,7 @@ async function postTranscript(message: Message, text: string, partCount: number)
   }
 }
 
+/** Acknowledge voice notes with a microphone and reply with the transcript. */
 export function transcribeVoiceMessage(transcriber: Transcriber) {
   return defineEvent({
     name: "transcribe-voice-message",

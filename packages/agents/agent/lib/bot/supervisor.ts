@@ -1,11 +1,7 @@
 /**
- * Fenced Vercel Sandbox supervisor for the long-running Discord bot.
- *
- * Redis is the authority for both mutual exclusion and the active generation.
- * A sandbox is never made active until its structured `/health` response says
- * that the Discord gateway is ready. The bot token and the rest of the bot's
- * already-validated environment are explicit dependencies; this module never
- * reads an agent or bot environment singleton.
+ * @fileoverview Fence concurrent bot replacements with a Redis lease.
+ * Promote a sandbox only after its gateway reports readiness on /health.
+ * The caller supplies credentials and a validated container environment.
  */
 
 import { createHash } from "node:crypto";
@@ -14,17 +10,22 @@ import {
   BOT_ACTIVE_GENERATION_KEY,
   BOT_SUPERVISOR_FENCE_KEY,
   BOT_SUPERVISOR_MUTEX_KEY,
-  decodeActiveBotGeneration,
+  BotSupervisorCoordinationFailed,
+  InvalidBotActiveGeneration,
+  readActiveBotGeneration,
   type ActiveBotGeneration,
 } from "@repo/shared/bot/generation";
 import { readyHealthReportSchema } from "@repo/shared/bot/health";
 import { messageOf } from "@repo/shared/errors";
 import type { RedisClient } from "@repo/shared/redis";
-import { Result, TaggedError } from "@repo/shared/result";
-import { APIError, Sandbox } from "@vercel/sandbox";
+import type { Sandbox } from "@vercel/sandbox";
+import { Result, TaggedError } from "better-result";
 import { z } from "zod";
 
 import { storedInt, storedJson } from "../schema.ts";
+import { isManaged, LIST_FILTER_TAG, MANAGED_TAGS, withinFence } from "./ownership.ts";
+
+export { BotSupervisorCoordinationFailed, InvalidBotActiveGeneration };
 
 /** The port the bot process listens on inside its sandbox. */
 export const BOT_PORT_DEFAULT = 8080;
@@ -37,27 +38,6 @@ const HEALTH_REQUEST_TIMEOUT_MS = 5_000;
 const HEALTH_POLL_INTERVAL_MS = 2_000;
 const DRAIN_TIMEOUT_MS = 20_000;
 const MUTEX_TTL_MS = 10 * 60_000;
-
-const MANAGED_TAGS = Object.freeze({
-  managedBy: "wack-hacker",
-  workload: "discord-bot",
-});
-
-/**
- * The one tag the Sandbox API will filter on.
- *
- * `list` rejects more than one — "Only one tag filter is supported at a time" —
- * so passing the whole managed set failed every call. The orphan sweep swallowed
- * that as a non-fatal issue and reconciled anyway, which is why terminated
- * candidates accumulated instead of being reaped. The remaining tags are matched
- * client-side against what the API returns.
- */
-const LIST_FILTER_TAG = Object.freeze({ managedBy: MANAGED_TAGS.managedBy });
-
-/** Whether a listed sandbox carries every tag this supervisor manages by. */
-function isManaged(tags: Readonly<Record<string, string>> | undefined): boolean {
-  return Object.entries(MANAGED_TAGS).every(([key, value]) => tags?.[key] === value);
-}
 
 const ACQUIRE_MUTEX_SCRIPT = `
 -- wack:bot-sandbox:acquire
@@ -115,6 +95,7 @@ type BotSandboxOperation =
   | "stop-sandbox"
   | "delete-sandbox";
 
+/** Reject invalid deployment settings before acquiring a lease. */
 export class InvalidBotSandboxConfig extends TaggedError("InvalidBotSandboxConfig")<{
   field: "BOT_IMAGE" | "botEnv" | "credentials";
   detail: string;
@@ -125,6 +106,7 @@ export class InvalidBotSandboxConfig extends TaggedError("InvalidBotSandboxConfi
   }
 }
 
+/** A concurrent supervisor owns the lease. A later tick can retry. */
 export class BotSupervisorBusy extends TaggedError("BotSupervisorBusy")<{
   message: string;
 }> {
@@ -133,33 +115,7 @@ export class BotSupervisorBusy extends TaggedError("BotSupervisorBusy")<{
   }
 }
 
-export class BotSupervisorCoordinationFailed extends TaggedError(
-  "BotSupervisorCoordinationFailed",
-)<{
-  operation: "acquire" | "read-active" | "renew" | "commit" | "release";
-  detail: string;
-  message: string;
-}> {
-  constructor(props: {
-    operation: "acquire" | "read-active" | "renew" | "commit" | "release";
-    detail: string;
-  }) {
-    super({
-      ...props,
-      message: `bot sandbox Redis ${props.operation} failed: ${props.detail}`,
-    });
-  }
-}
-
-export class InvalidBotActiveGeneration extends TaggedError("InvalidBotActiveGeneration")<{
-  detail: string;
-  message: string;
-}> {
-  constructor(detail: string) {
-    super({ detail, message: `invalid active bot sandbox generation: ${detail}` });
-  }
-}
-
+/** Stop a stale supervisor before it can overwrite a newer generation. */
 export class BotSupervisorFenceLost extends TaggedError("BotSupervisorFenceLost")<{
   generation: number;
   stage: string;
@@ -173,6 +129,7 @@ export class BotSupervisorFenceLost extends TaggedError("BotSupervisorFenceLost"
   }
 }
 
+/** Identify the API operation and sandbox that failed. */
 export class BotSandboxOperationFailed extends TaggedError("BotSandboxOperationFailed")<{
   operation: BotSandboxOperation;
   sandboxName?: string;
@@ -189,6 +146,7 @@ export class BotSandboxOperationFailed extends TaggedError("BotSandboxOperationF
   }
 }
 
+/** Report failed readiness checks together with any candidate cleanup issues. */
 export class BotSandboxUnhealthy extends TaggedError("BotSandboxUnhealthy")<{
   sandboxName: string;
   detail: string;
@@ -207,6 +165,7 @@ export class BotSandboxUnhealthy extends TaggedError("BotSandboxUnhealthy")<{
   }
 }
 
+/** Keep all cleanup failures so an operator can locate the remaining sandboxes. */
 export class BotSandboxCleanupFailed extends TaggedError("BotSandboxCleanupFailed")<{
   issues: readonly string[];
   message: string;
@@ -238,11 +197,7 @@ export type BotSandboxSupervisorOutcome =
       readonly previousSandboxName?: string;
     };
 
-/**
- * SDK projections. Every parameter and member is derived from @vercel/sandbox
- * rather than restated, so an upstream signature change is a compile error here
- * instead of a runtime failure in production.
- */
+/** Derive request and response types from the installed Vercel SDK. */
 type SandboxCreateParams = NonNullable<Parameters<typeof Sandbox.create>[0]>;
 type SandboxGetParams = Parameters<typeof Sandbox.get>[0];
 type SandboxListParams = NonNullable<Parameters<typeof Sandbox.list>[0]>;
@@ -256,69 +211,46 @@ export type BotSandboxCredentials = Pick<
   "token" | "teamId" | "projectId"
 >;
 
-/**
- * The Sandbox calls this module makes, bound to one identity.
- *
- * It exists so credentials are threaded in exactly one place rather than at
- * every call site, which is also what keeps OIDC and token auth
- * indistinguishable to the reconcile path.
- */
+/** Bind sandbox calls to one Vercel identity for an entire reconcile tick. */
 interface SandboxApi {
+  readonly hasStatus: (cause: unknown, status: number) => boolean;
   readonly create: (input: SandboxCreateParams) => Promise<SdkSandbox>;
   readonly get: (input: SandboxGetParams) => Promise<SdkSandbox>;
   readonly list: (input: SandboxListParams) => Promise<SdkSandboxPaginator>;
 }
 
-/**
- * The Redis commands required for fencing and active-generation coordination.
- * Nothing else in the client is reachable from here, so a supervisor bug cannot
- * reach conversation or render state.
- */
+/** Restrict the supervisor to the Redis commands it uses. */
 type SupervisorRedis = Pick<RedisClient, "eval" | "get">;
 
-export type BotProcessEnvironment = Readonly<Record<string, string>> & {
-  readonly DISCORD_BOT_TOKEN: string;
-  readonly DISCORD_BOT_CLIENT_ID: string;
-  readonly AGENT_URL: string;
-  readonly AGENT_INGRESS_SECRET: string;
-  readonly BOT_INGRESS_SECRET: string;
-  readonly REDIS_URL: string;
-  readonly VERCEL_API_TOKEN: string;
-  readonly PHACK_TOKEN: string;
-  readonly PHACK_URL: string;
-  readonly DASHBOARD_GLOBAL_CONFIG: string;
-  readonly PAYLOAD_CMS_API_KEY: string;
-  readonly SHIP_API_KEY: string;
-  readonly PHACK_API_KEY: string;
-  readonly GROQ_API_KEY: string;
-  readonly AI_GATEWAY_API_KEY: string;
-  readonly INSTAGRAM_USER_ID: string;
-  readonly INSTAGRAM_ACCESS_TOKEN: string;
-};
+const requiredValue = z.string().regex(/\S/u);
 
-const REQUIRED_BOT_ENV_KEYS = [
-  "DISCORD_BOT_TOKEN",
-  "DISCORD_BOT_CLIENT_ID",
-  "AGENT_URL",
-  "AGENT_INGRESS_SECRET",
-  "BOT_INGRESS_SECRET",
-  "REDIS_URL",
-  "VERCEL_API_TOKEN",
-  "PHACK_TOKEN",
-  "PHACK_URL",
-  "DASHBOARD_GLOBAL_CONFIG",
-  "PAYLOAD_CMS_API_KEY",
-  "SHIP_API_KEY",
-  "PHACK_API_KEY",
-  "GROQ_API_KEY",
-  "AI_GATEWAY_API_KEY",
-  "INSTAGRAM_USER_ID",
-  "INSTAGRAM_ACCESS_TOKEN",
-] as const satisfies readonly (keyof BotProcessEnvironment)[];
+/** Select only these required settings when projecting the agent environment into the bot. */
+export const requiredBotEnvironment = z.object({
+  DISCORD_BOT_TOKEN: requiredValue,
+  DISCORD_BOT_CLIENT_ID: requiredValue,
+  AGENT_URL: requiredValue,
+  AGENT_INGRESS_SECRET: requiredValue,
+  BOT_INGRESS_SECRET: requiredValue,
+  REDIS_URL: requiredValue,
+  VERCEL_API_TOKEN: requiredValue,
+  PHACK_TOKEN: requiredValue,
+  PHACK_URL: requiredValue,
+  DASHBOARD_GLOBAL_CONFIG: requiredValue,
+  PAYLOAD_CMS_API_KEY: requiredValue,
+  SHIP_API_KEY: requiredValue,
+  PHACK_API_KEY: requiredValue,
+  GROQ_API_KEY: requiredValue,
+  AI_GATEWAY_API_KEY: requiredValue,
+  INSTAGRAM_USER_ID: requiredValue,
+  INSTAGRAM_ACCESS_TOKEN: requiredValue,
+});
+
+const containerEnvironment = requiredBotEnvironment.catchall(z.string());
+export type BotProcessEnvironment = Readonly<z.output<typeof containerEnvironment>>;
 
 export interface BotSandboxSupervisorDeps {
   readonly redis: SupervisorRedis;
-  /** Digest-pinned VCR image. Tags, including `latest`, are rejected. */
+  /** Specify the VCR image by digest to pin each generation. */
   readonly image: string;
   /** A validated bot-process record supplied by the composition root. */
   readonly botEnv: BotProcessEnvironment;
@@ -340,7 +272,7 @@ interface ValidatedConfig {
   readonly imageDigest: string;
   readonly env: Record<string, string>;
   readonly port: number;
-  readonly credentials?: BotSandboxCredentials;
+  readonly credentials: BotSandboxCredentials | undefined;
 }
 
 interface HealthResult {
@@ -348,47 +280,10 @@ interface HealthResult {
   readonly detail: string;
 }
 
-/**
- * Every value `typeof` reports as something other than an object.
- *
- * `null` is deliberately absent: `typeof null` is `"object"`, so the caller
- * rejects it with its own explicit comparison, exactly as before. `z.number()`
- * rejects the non-finite doubles, so `NaN` and both infinities are matched
- * separately — otherwise a non-finite `botEnv` would slip past this gate and
- * fail later with the wrong diagnostic.
- */
-const nonObjectSchema = z.union([
-  z.string(),
-  z.boolean(),
-  z.number(),
-  z.nan(),
-  z.literal(Number.POSITIVE_INFINITY),
-  z.literal(Number.NEGATIVE_INFINITY),
-  z.bigint(),
-  z.symbol(),
-  z.undefined(),
-  z.function(),
-]);
-
-/** Env values arrive as strings; anything else is a caller error. */
-const envValueSchema = z.string();
-
-function detailOf(cause: unknown): string {
-  return messageOf(cause);
-}
-
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
   });
-}
-
-function isNotFound(cause: unknown): boolean {
-  return cause instanceof APIError && cause.response.status === 404;
-}
-
-function isAlreadyStopped(cause: unknown): boolean {
-  return cause instanceof APIError && cause.response.status === 410;
 }
 
 function immutableImageDigest(image: string): string | undefined {
@@ -437,11 +332,21 @@ function validateBotEnv(
   { readonly env: Record<string, string>; readonly port: number },
   InvalidBotSandboxConfig
 > {
-  if (nonObjectSchema.safeParse(source).success || source === null) {
-    return Result.err(new InvalidBotSandboxConfig({ field: "botEnv", detail: "must be a record" }));
+  const parsed = containerEnvironment.safeParse(source);
+  if (!parsed.success) {
+    const key = parsed.error.issues[0]?.path[0];
+    return Result.err(
+      new InvalidBotSandboxConfig({
+        field: "botEnv",
+        detail:
+          key === undefined
+            ? "must be a record"
+            : `${String(key)} must be a valid environment string`,
+      }),
+    );
   }
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(source)) {
+  const env = parsed.data;
+  for (const [key, value] of Object.entries(env)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key)) {
       return Result.err(
         new InvalidBotSandboxConfig({
@@ -450,22 +355,11 @@ function validateBotEnv(
         }),
       );
     }
-    if (!envValueSchema.safeParse(value).success || value.includes("\0")) {
+    if (value.includes("\0")) {
       return Result.err(
         new InvalidBotSandboxConfig({
           field: "botEnv",
           detail: `${key} must be a string without NUL characters`,
-        }),
-      );
-    }
-    env[key] = value;
-  }
-  for (const key of REQUIRED_BOT_ENV_KEYS) {
-    if (!env[key]?.trim()) {
-      return Result.err(
-        new InvalidBotSandboxConfig({
-          field: "botEnv",
-          detail: `${key} must be present and non-empty`,
         }),
       );
     }
@@ -517,24 +411,24 @@ function validateConfig(
     imageDigest: image.value.digest,
     env: bot.value.env,
     port: bot.value.port,
-    ...(credentials.value === undefined ? {} : { credentials: credentials.value }),
+    credentials: credentials.value,
   });
 }
 
-function createSandboxApi(credentials?: BotSandboxCredentials): SandboxApi {
+function createSandboxApi(
+  { Sandbox, APIError }: typeof import("@vercel/sandbox"),
+  credentials?: BotSandboxCredentials,
+): SandboxApi {
   const auth = credentials ?? {};
   return {
+    hasStatus: (cause, status) => cause instanceof APIError && cause.response.status === status,
     create: (input) => Sandbox.create({ ...input, ...auth }),
     get: (input) => Sandbox.get({ ...input, ...auth }),
     list: (input) => Sandbox.list({ ...input, ...auth }),
   };
 }
 
-/**
- * What `ACQUIRE_MUTEX_SCRIPT` returns from `cjson.encode`. Upstash hands it back
- * either as that JSON text or as an already-deserialized object, so both are
- * accepted; the Lua `INCR` result may likewise arrive as a number or as text.
- */
+/** Redis can return a lease as JSON text or an object, with a numeric or decimal generation. */
 const leaseSchema = storedJson(
   z.looseObject({
     lease: z.string().min(1),
@@ -542,27 +436,29 @@ const leaseSchema = storedJson(
   }),
 ).transform((decoded): Lease => ({ value: decoded.lease, generation: decoded.generation }));
 
-function parseLease(raw: unknown): Lease | undefined {
-  return leaseSchema.safeParse(raw).data;
-}
-
-function healthUrlFor(sandbox: SdkSandbox, port: number): string {
-  const url = new URL(sandbox.domain(port));
-  if (url.protocol !== "https:") throw new Error("sandbox health domain is not HTTPS");
-  url.username = "";
-  url.password = "";
-  url.pathname = HEALTH_PATH;
-  url.search = "";
-  url.hash = "";
-  return url.toString();
-}
-
-function validHealthPayload(value: unknown): boolean {
-  return readyHealthReportSchema.safeParse(value).success;
+function healthUrlFor(
+  sandbox: SdkSandbox,
+  port: number,
+): Result<string, BotSandboxOperationFailed> {
+  const invalidDomain = (detail: string) =>
+    new BotSandboxOperationFailed({
+      operation: "inspect-active",
+      sandboxName: sandbox.name,
+      detail,
+    });
+  const parsed = Result.try({
+    try: () => new URL(sandbox.domain(port)),
+    catch: (cause) => invalidDomain(messageOf(cause)),
+  });
+  if (Result.isError(parsed)) return parsed;
+  if (parsed.value.protocol !== "https:") {
+    return Result.err(invalidDomain("sandbox health domain is not HTTPS"));
+  }
+  return Result.ok(`${parsed.value.origin}${HEALTH_PATH}`);
 }
 
 async function checkHealth(healthUrl: string): Promise<HealthResult> {
-  try {
+  const probe = await Result.tryPromise(async () => {
     const response = await fetch(healthUrl, {
       method: "GET",
       headers: { Accept: "application/json" },
@@ -581,50 +477,48 @@ async function checkHealth(healthUrl: string): Promise<HealthResult> {
     if (text.length > 4_096) {
       return { ready: false, detail: "GET /health response exceeded 4096 characters" };
     }
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
+    const body = Result.try((): unknown => JSON.parse(text));
+    if (Result.isError(body)) {
       return { ready: false, detail: "GET /health returned invalid JSON" };
     }
-    return validHealthPayload(body)
+    return readyHealthReportSchema.safeParse(body.value).success
       ? { ready: true, detail: "ready" }
       : { ready: false, detail: "GET /health returned an invalid or not-ready report" };
-  } catch (cause) {
-    return { ready: false, detail: detailOf(cause) };
-  }
+  });
+  return Result.isError(probe)
+    ? { ready: false, detail: messageOf(probe.error.cause) }
+    : probe.value;
+}
+
+function coordinationFailure(operation: BotSupervisorCoordinationFailed["operation"]) {
+  return (cause: unknown) =>
+    new BotSupervisorCoordinationFailed({ operation, detail: messageOf(cause) });
 }
 
 async function acquireLease(
   redis: SupervisorRedis,
   owner: string,
 ): Promise<Result<Lease, BotSupervisorBusy | BotSupervisorCoordinationFailed>> {
-  try {
-    const raw: unknown = await redis.eval(
-      ACQUIRE_MUTEX_SCRIPT,
-      [BOT_SUPERVISOR_MUTEX_KEY, BOT_SUPERVISOR_FENCE_KEY],
-      [owner, MUTEX_TTL_MS],
-    );
-    if (!raw) {
-      return Result.err(new BotSupervisorBusy());
-    }
-    const lease = parseLease(raw);
-    return lease === undefined
-      ? Result.err(
-          new BotSupervisorCoordinationFailed({
-            operation: "acquire",
-            detail: "Redis returned a malformed lease",
-          }),
-        )
-      : Result.ok(lease);
-  } catch (cause) {
-    return Result.err(
-      new BotSupervisorCoordinationFailed({
-        operation: "acquire",
-        detail: detailOf(cause),
-      }),
-    );
-  }
+  const raw = await Result.tryPromise({
+    try: () =>
+      redis.eval(
+        ACQUIRE_MUTEX_SCRIPT,
+        [BOT_SUPERVISOR_MUTEX_KEY, BOT_SUPERVISOR_FENCE_KEY],
+        [owner, MUTEX_TTL_MS],
+      ),
+    catch: coordinationFailure("acquire"),
+  });
+  if (Result.isError(raw)) return raw;
+  if (!raw.value) return Result.err(new BotSupervisorBusy());
+  const lease = leaseSchema.safeParse(raw.value);
+  return lease.success
+    ? Result.ok(lease.data)
+    : Result.err(
+        new BotSupervisorCoordinationFailed({
+          operation: "acquire",
+          detail: "Redis returned a malformed lease",
+        }),
+      );
 }
 
 async function renewLease(
@@ -632,68 +526,29 @@ async function renewLease(
   lease: Lease,
   stage: string,
 ): Promise<Result<void, BotSupervisorCoordinationFailed | BotSupervisorFenceLost>> {
-  try {
-    const renewed = Number(
-      await redis.eval(RENEW_MUTEX_SCRIPT, [BOT_SUPERVISOR_MUTEX_KEY], [lease.value, MUTEX_TTL_MS]),
-    );
-    return renewed === 1
-      ? Result.ok(undefined)
-      : Result.err(new BotSupervisorFenceLost({ generation: lease.generation, stage }));
-  } catch (cause) {
-    return Result.err(
-      new BotSupervisorCoordinationFailed({
-        operation: "renew",
-        detail: detailOf(cause),
-      }),
-    );
-  }
+  const renewed = await Result.tryPromise({
+    try: () =>
+      redis.eval(RENEW_MUTEX_SCRIPT, [BOT_SUPERVISOR_MUTEX_KEY], [lease.value, MUTEX_TTL_MS]),
+    catch: coordinationFailure("renew"),
+  });
+  if (Result.isError(renewed)) return renewed;
+  return Number(renewed.value) === 1
+    ? Result.ok(undefined)
+    : Result.err(new BotSupervisorFenceLost({ generation: lease.generation, stage }));
 }
 
 async function releaseLease(
   redis: SupervisorRedis,
   lease: Lease,
 ): Promise<Result<void, BotSupervisorCoordinationFailed | BotSupervisorFenceLost>> {
-  try {
-    const released = Number(
-      await redis.eval(RELEASE_MUTEX_SCRIPT, [BOT_SUPERVISOR_MUTEX_KEY], [lease.value]),
-    );
-    return released === 1
-      ? Result.ok(undefined)
-      : Result.err(new BotSupervisorFenceLost({ generation: lease.generation, stage: "release" }));
-  } catch (cause) {
-    return Result.err(
-      new BotSupervisorCoordinationFailed({
-        operation: "release",
-        detail: detailOf(cause),
-      }),
-    );
-  }
-}
-
-async function readActive(
-  redis: SupervisorRedis,
-): Promise<
-  Result<
-    ActiveBotGeneration | undefined,
-    BotSupervisorCoordinationFailed | InvalidBotActiveGeneration
-  >
-> {
-  let raw: unknown;
-  try {
-    raw = await redis.get(BOT_ACTIVE_GENERATION_KEY);
-  } catch (cause) {
-    return Result.err(
-      new BotSupervisorCoordinationFailed({
-        operation: "read-active",
-        detail: detailOf(cause),
-      }),
-    );
-  }
-  try {
-    return Result.ok(decodeActiveBotGeneration(raw));
-  } catch (cause) {
-    return Result.err(new InvalidBotActiveGeneration(detailOf(cause)));
-  }
+  const released = await Result.tryPromise({
+    try: () => redis.eval(RELEASE_MUTEX_SCRIPT, [BOT_SUPERVISOR_MUTEX_KEY], [lease.value]),
+    catch: coordinationFailure("release"),
+  });
+  if (Result.isError(released)) return released;
+  return Number(released.value) === 1
+    ? Result.ok(undefined)
+    : Result.err(new BotSupervisorFenceLost({ generation: lease.generation, stage: "release" }));
 }
 
 async function commitGeneration(
@@ -707,9 +562,9 @@ async function commitGeneration(
     BotSupervisorCoordinationFailed | BotSupervisorFenceLost | InvalidBotActiveGeneration
   >
 > {
-  try {
-    const committed = Number(
-      await redis.eval(
+  const result = await Result.tryPromise({
+    try: () =>
+      redis.eval(
         COMMIT_GENERATION_SCRIPT,
         [BOT_SUPERVISOR_MUTEX_KEY, BOT_ACTIVE_GENERATION_KEY],
         [
@@ -720,60 +575,44 @@ async function commitGeneration(
           lease.generation,
         ],
       ),
-    );
-    if (committed === 1) return Result.ok(undefined);
-    if (committed === -1) {
-      return Result.err(
-        new BotSupervisorFenceLost({ generation: lease.generation, stage: "commit" }),
-      );
-    }
+    catch: coordinationFailure("commit"),
+  });
+  if (Result.isError(result)) return result;
+  const committed = Number(result.value);
+  if (committed === 1) return Result.ok(undefined);
+  if (committed === -1) {
     return Result.err(
-      new InvalidBotActiveGeneration(
-        committed === -2
-          ? "new generation did not advance the fencing token"
-          : "active generation changed while the candidate was starting",
-      ),
-    );
-  } catch (cause) {
-    return Result.err(
-      new BotSupervisorCoordinationFailed({
-        operation: "commit",
-        detail: detailOf(cause),
-      }),
+      new BotSupervisorFenceLost({ generation: lease.generation, stage: "commit" }),
     );
   }
+  return Result.err(
+    new InvalidBotActiveGeneration(
+      committed === -2
+        ? "new generation did not advance the fencing token"
+        : "active generation changed while the candidate was starting",
+    ),
+  );
 }
 
 async function inspectActive(
   client: SandboxApi,
   active: ActiveBotGeneration,
 ): Promise<Result<SdkSandbox | undefined, BotSandboxOperationFailed>> {
-  try {
-    return Result.ok(await client.get({ name: active.sandboxName, resume: false }));
-  } catch (cause) {
-    if (isNotFound(cause)) return Result.ok(undefined);
-    return Result.err(
-      new BotSandboxOperationFailed({
-        operation: "inspect-active",
-        sandboxName: active.sandboxName,
-        detail: detailOf(cause),
-      }),
-    );
-  }
+  const inspected = await Result.tryPromise(() =>
+    client.get({ name: active.sandboxName, resume: false }),
+  );
+  if (Result.isOk(inspected)) return Result.ok(inspected.value);
+  if (client.hasStatus(inspected.error.cause, 404)) return Result.ok(undefined);
+  return Result.err(
+    new BotSandboxOperationFailed({
+      operation: "inspect-active",
+      sandboxName: active.sandboxName,
+      detail: messageOf(inspected.error.cause),
+    }),
+  );
 }
 
-/**
- * Fingerprint of the environment a container was started with.
- *
- * A sandbox receives its environment once, at creation. Rotating a secret on the
- * project changes what *this* deployment reads and nothing about the process
- * already running, so without this the bot kept a revoked credential until the
- * image digest happened to change or the sandbox aged out — a day, for a
- * key rotation that looked like it had taken effect immediately.
- *
- * Hashed rather than compared: the value is a record of secrets, and the
- * generation record is read by tooling that has no business seeing them.
- */
+/** Detect secret rotations without storing the secrets in the generation record. */
 function environmentFingerprint(botEnv: Readonly<Record<string, string>>): string {
   const canonical = Object.keys(botEnv)
     .sort()
@@ -801,40 +640,48 @@ function sandboxMatches(
 }
 
 async function terminateSandbox(
+  client: SandboxApi,
   sandbox: SdkSandbox,
   commandId: string | undefined,
 ): Promise<readonly string[]> {
   const issues: string[] = [];
   if (commandId !== undefined) {
-    try {
+    const signaled = await Result.tryPromise(async () => {
       const command = await sandbox.getCommand(commandId);
       await command.kill("SIGTERM", {
         abortSignal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS),
       });
-      try {
-        await command.wait({ signal: AbortSignal.timeout(DRAIN_TIMEOUT_MS) });
-      } catch (cause) {
+      return command;
+    });
+    // An unhealthy process can exit before the supervisor sends SIGTERM.
+    if (Result.isError(signaled)) {
+      const { cause } = signaled.error;
+      if (!client.hasStatus(cause, 404))
+        issues.push(`SIGTERM ${sandbox.name}: ${messageOf(cause)}`);
+    } else {
+      const drained = await Result.tryPromise(() =>
+        signaled.value.wait({ signal: AbortSignal.timeout(DRAIN_TIMEOUT_MS) }),
+      );
+      if (Result.isError(drained)) {
+        const { cause } = drained.error;
         if (!(cause instanceof DOMException && cause.name === "TimeoutError")) {
-          issues.push(`drain ${sandbox.name}: ${detailOf(cause)}`);
+          issues.push(`drain ${sandbox.name}: ${messageOf(cause)}`);
         }
       }
-    } catch (cause) {
-      // A command that has already exited is gone, not a failure to stop: the
-      // candidate we are tearing down is usually one whose process died on its
-      // own, which is why we are here at all.
-      if (!isNotFound(cause)) issues.push(`SIGTERM ${sandbox.name}: ${detailOf(cause)}`);
     }
   }
 
-  try {
-    await sandbox.stop({ signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS) });
-  } catch (cause) {
-    if (!isAlreadyStopped(cause)) issues.push(`stop ${sandbox.name}: ${detailOf(cause)}`);
+  const stopped = await Result.tryPromise(() =>
+    sandbox.stop({ signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS) }),
+  );
+  if (Result.isError(stopped) && !client.hasStatus(stopped.error.cause, 410)) {
+    issues.push(`stop ${sandbox.name}: ${messageOf(stopped.error.cause)}`);
   }
-  try {
-    await sandbox.delete({ signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS) });
-  } catch (cause) {
-    if (!isNotFound(cause)) issues.push(`delete ${sandbox.name}: ${detailOf(cause)}`);
+  const deleted = await Result.tryPromise(() =>
+    sandbox.delete({ signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS) }),
+  );
+  if (Result.isError(deleted) && !client.hasStatus(deleted.error.cause, 404)) {
+    issues.push(`delete ${sandbox.name}: ${messageOf(deleted.error.cause)}`);
   }
   return issues;
 }
@@ -844,100 +691,85 @@ async function sweepOrphans(
   activeName: string,
   maximumGeneration: number,
 ): Promise<Result<void, BotSandboxOperationFailed | BotSandboxCleanupFailed>> {
-  let listed: SdkSandboxPaginator;
-  try {
-    listed = await client.list({ tags: { ...LIST_FILTER_TAG } });
-  } catch (cause) {
-    return Result.err(
-      new BotSandboxOperationFailed({
-        operation: "list-orphans",
-        detail: detailOf(cause),
-      }),
-    );
-  }
-
   const issues: string[] = [];
-  try {
-    for await (const entry of listed) {
-      if (entry.name === activeName || !isManaged(entry.tags)) continue;
-      const generationTag = entry.tags?.["generation"];
-      const taggedGeneration = Number(generationTag);
-      // A lease may expire during a long sweep. Never let its stale owner
-      // delete a candidate fenced by a supervisor that acquired a newer lease,
-      // or anything whose fencing tag is missing/malformed.
-      if (
-        generationTag === undefined ||
-        !/^[1-9]\d*$/u.test(generationTag) ||
-        !Number.isSafeInteger(taggedGeneration) ||
-        taggedGeneration > maximumGeneration
-      ) {
-        continue;
+  const sweep = await Result.tryPromise({
+    try: async () => {
+      const listed = await client.list({ tags: { ...LIST_FILTER_TAG } });
+      for await (const entry of listed) {
+        if (entry.name === activeName || !isManaged(entry.tags)) continue;
+        const generationTag = entry.tags?.["generation"];
+        if (!withinFence(generationTag, maximumGeneration)) continue;
+        const inspected = await Result.tryPromise(() =>
+          client.get({ name: entry.name, resume: false }),
+        );
+        if (Result.isError(inspected)) {
+          const { cause } = inspected.error;
+          if (!client.hasStatus(cause, 404))
+            issues.push(`inspect orphan ${entry.name}: ${messageOf(cause)}`);
+          continue;
+        }
+        // The name could point to a different sandbox since the list request.
+        const orphan = inspected.value;
+        if (!isManaged(orphan.tags) || orphan.tags?.["generation"] !== generationTag) {
+          issues.push(`ownership or generation changed for ${entry.name}`);
+          continue;
+        }
+        issues.push(...(await terminateSandbox(client, orphan, undefined)));
       }
-      try {
-        const orphan = await client.get({ name: entry.name, resume: false });
-        issues.push(...(await terminateSandbox(orphan, undefined)));
-      } catch (cause) {
-        if (!isNotFound(cause)) issues.push(`inspect orphan ${entry.name}: ${detailOf(cause)}`);
-      }
-    }
-  } catch (cause) {
-    return Result.err(
+    },
+    catch: (cause) =>
       new BotSandboxOperationFailed({
         operation: "list-orphans",
-        detail: detailOf(cause),
+        detail: messageOf(cause),
       }),
-    );
-  }
+  });
+  if (Result.isError(sweep)) return sweep;
   return issues.length === 0
     ? Result.ok(undefined)
     : Result.err(new BotSandboxCleanupFailed(issues));
 }
 
-function candidateName(): string {
-  const suffix = crypto.randomUUID().replaceAll("-", "").toLowerCase();
-  if (!/^[a-f0-9]{32}$/u.test(suffix)) {
-    throw new Error("randomUUID returned an invalid UUID");
-  }
-  return `wack-bot-${suffix.slice(0, 20)}`;
-}
-
+/** Reconcile one sandbox per lease. Always attempt release, even after an SDK failure. */
 export function createBotSandboxSupervisor(deps: BotSandboxSupervisorDeps): BotSandboxSupervisor {
   return {
     ensure: async () => {
       const validated = validateConfig(deps);
       if (Result.isError(validated)) return validated;
       const config = validated.value;
-      const client = createSandboxApi(config.credentials);
-
-      let owner: string;
-      try {
-        owner = crypto.randomUUID();
-      } catch (cause) {
-        return Result.err(
+      // Only deployments that run the supervisor need the Sandbox SDK.
+      const loaded = await Result.tryPromise({
+        try: () => import("@vercel/sandbox"),
+        catch: (cause) =>
           new BotSandboxOperationFailed({
             operation: "reconcile",
-            detail: `could not create supervisor identity: ${detailOf(cause)}`,
+            detail: `could not load Sandbox SDK: ${messageOf(cause)}`,
           }),
-        );
-      }
-      const acquired = await acquireLease(deps.redis, owner);
+      });
+      if (Result.isError(loaded)) return loaded;
+      const client = createSandboxApi(loaded.value, config.credentials);
+
+      const owner = Result.try({
+        try: () => crypto.randomUUID(),
+        catch: (cause) =>
+          new BotSandboxOperationFailed({
+            operation: "reconcile",
+            detail: `could not create supervisor identity: ${messageOf(cause)}`,
+          }),
+      });
+      if (Result.isError(owner)) return owner;
+      const acquired = await acquireLease(deps.redis, owner.value);
       if (Result.isError(acquired)) return acquired;
       const lease = acquired.value;
-
-      let result: Result<BotSandboxSupervisorOutcome, BotSandboxSupervisorError>;
-      try {
-        result = await reconcile({ redis: deps.redis, lease, config, client });
-      } catch (cause) {
-        result = Result.err(
+      const result = await Result.tryPromise({
+        try: () => reconcile({ redis: deps.redis, lease, config, client }),
+        catch: (cause) =>
           new BotSandboxOperationFailed({
             operation: "reconcile",
-            detail: detailOf(cause),
+            detail: messageOf(cause),
           }),
-        );
-      }
-
+      });
       const released = await releaseLease(deps.redis, lease);
-      return Result.isError(released) ? released : result;
+      return Result.isError(released) ? released : Result.flatten(result);
     },
   };
 }
@@ -969,7 +801,7 @@ interface ReadyCandidate {
 async function inspectPrevious(
   input: ReconcileInput,
 ): Promise<Result<PreviousGeneration, BotSandboxSupervisorError>> {
-  const active = await readActive(input.redis);
+  const active = await readActiveBotGeneration(input.redis);
   if (Result.isError(active)) return active;
   if (active.value === undefined) {
     return Result.ok({ record: undefined, sandbox: undefined });
@@ -1008,24 +840,12 @@ async function useHealthyActive(
     return Result.ok(undefined);
   }
 
-  let healthUrl: string;
-  try {
-    healthUrl = healthUrlFor(sandbox, input.config.port);
-  } catch (cause) {
-    return Result.err(
-      new BotSandboxOperationFailed({
-        operation: "inspect-active",
-        sandboxName: sandbox.name,
-        detail: detailOf(cause),
-      }),
-    );
-  }
-  // The Redis endpoint is consumed by the agent, while this URL comes from
-  // the inspected Sandbox. A record pointing anywhere else must be rotated
-  // even when the Sandbox itself is healthy.
-  if (record.healthUrl !== healthUrl) return Result.ok(undefined);
+  const healthUrl = healthUrlFor(sandbox, input.config.port);
+  if (Result.isError(healthUrl)) return healthUrl;
+  // Replace a stale Redis endpoint even if the inspected sandbox still answers.
+  if (record.healthUrl !== healthUrl.value) return Result.ok(undefined);
 
-  const health = await checkHealth(healthUrl);
+  const health = await checkHealth(healthUrl.value);
   if (!health.ready) return Result.ok(undefined);
 
   const renewed = await renewLease(input.redis, input.lease, "before orphan sweep");
@@ -1037,11 +857,12 @@ async function useHealthyActive(
 }
 
 async function cleanupUnhealthyCandidate(
+  client: SandboxApi,
   sandbox: SdkSandbox,
   detail: string,
   commandId?: string,
 ): Promise<Result<never, BotSandboxUnhealthy>> {
-  const cleanupIssues = await terminateSandbox(sandbox, commandId);
+  const cleanupIssues = await terminateSandbox(client, sandbox, commandId);
   return Result.err(new BotSandboxUnhealthy({ sandboxName: sandbox.name, detail, cleanupIssues }));
 }
 
@@ -1051,35 +872,46 @@ async function createCandidate(
   const renewed = await renewLease(input.redis, input.lease, "before candidate creation");
   if (Result.isError(renewed)) return renewed;
 
-  let name: string;
-  try {
-    name = candidateName();
-  } catch (cause) {
-    return Result.err(
-      new BotSandboxOperationFailed({ operation: "create-candidate", detail: detailOf(cause) }),
-    );
-  }
-  try {
-    const sandbox = await input.client.create({
-      name,
-      image: input.config.image,
-      ports: [input.config.port],
-      timeout: BOT_SANDBOX_TIMEOUT_MS,
-      resources: { vcpus: 1 },
-      persistent: false,
-      env: { ...input.config.env },
-      tags: { ...MANAGED_TAGS, generation: String(input.lease.generation) },
-    });
-    return Result.ok({ requestedName: name, sandbox });
-  } catch (cause) {
+  const suffix = Result.try({
+    try: () => crypto.randomUUID().replaceAll("-", "").toLowerCase(),
+    catch: (cause) =>
+      new BotSandboxOperationFailed({
+        operation: "create-candidate",
+        detail: messageOf(cause),
+      }),
+  });
+  if (Result.isError(suffix)) return suffix;
+  if (!/^[a-f0-9]{32}$/u.test(suffix.value)) {
     return Result.err(
       new BotSandboxOperationFailed({
         operation: "create-candidate",
-        sandboxName: name,
-        detail: detailOf(cause),
+        detail: "randomUUID returned an invalid UUID",
       }),
     );
   }
+  const name = `wack-bot-${suffix.value.slice(0, 20)}`;
+  const created = await Result.tryPromise({
+    try: () =>
+      input.client.create({
+        name,
+        image: input.config.image,
+        ports: [input.config.port],
+        timeout: BOT_SANDBOX_TIMEOUT_MS,
+        resources: { vcpus: 1 },
+        persistent: false,
+        env: { ...input.config.env },
+        tags: { ...MANAGED_TAGS, generation: String(input.lease.generation) },
+      }),
+    catch: (cause) =>
+      new BotSandboxOperationFailed({
+        operation: "create-candidate",
+        sandboxName: name,
+        detail: messageOf(cause),
+      }),
+  });
+  return Result.isError(created)
+    ? created
+    : Result.ok({ requestedName: name, sandbox: created.value });
 }
 
 async function waitForCandidateHealth(
@@ -1110,7 +942,7 @@ async function startCandidate(
   const candidate = created.sandbox;
   const renewed = await renewLease(input.redis, input.lease, "after candidate creation");
   if (Result.isError(renewed)) {
-    await terminateSandbox(candidate, undefined);
+    await terminateSandbox(input.client, candidate, undefined);
     return renewed;
   }
 
@@ -1125,39 +957,40 @@ async function startCandidate(
     !Number.isFinite(expiresAt.getTime())
   ) {
     return cleanupUnhealthyCandidate(
+      input.client,
       candidate,
       "Vercel returned candidate metadata that did not match the request",
     );
   }
 
-  let command: SdkBotCommand;
-  try {
-    // `bun run start`, which is the package script the image also defaults to.
-    // Spelling the flags out here produced `bun --preload X run Y` — not a valid
-    // invocation — so every candidate exited immediately, served nothing, and
-    // was torn down as unhealthy with a 502 that looked like a platform fault.
-    command = await candidate.runCommand({
+  // The package start script owns Bun preload flags.
+  const started = await Result.tryPromise(() =>
+    candidate.runCommand({
       cmd: "bun",
       args: ["run", "start"],
       cwd: "/app/packages/bot",
       detached: true,
-    });
-  } catch (cause) {
-    return cleanupUnhealthyCandidate(candidate, `could not start bot command: ${detailOf(cause)}`);
+    }),
+  );
+  if (Result.isError(started)) {
+    return cleanupUnhealthyCandidate(
+      input.client,
+      candidate,
+      `could not start bot command: ${messageOf(started.error.cause)}`,
+    );
   }
-
-  let healthUrl: string;
-  try {
-    healthUrl = healthUrlFor(candidate, input.config.port);
-  } catch (cause) {
-    return cleanupUnhealthyCandidate(candidate, detailOf(cause), command.cmdId);
+  const command = started.value;
+  const endpoint = healthUrlFor(candidate, input.config.port);
+  if (Result.isError(endpoint)) {
+    return cleanupUnhealthyCandidate(input.client, candidate, endpoint.error.detail, command.cmdId);
   }
+  const healthUrl = endpoint.value;
   const ready = await waitForCandidateHealth(input, candidate.name, healthUrl);
   if (Result.isError(ready)) {
     if (BotSandboxUnhealthy.is(ready.error)) {
-      return cleanupUnhealthyCandidate(candidate, ready.error.detail, command.cmdId);
+      return cleanupUnhealthyCandidate(input.client, candidate, ready.error.detail, command.cmdId);
     }
-    await terminateSandbox(candidate, command.cmdId);
+    await terminateSandbox(input.client, candidate, command.cmdId);
     return ready;
   }
   return Result.ok({ sandbox: candidate, command, healthUrl, expiresAt });
@@ -1170,7 +1003,7 @@ async function activateCandidate(
 ): Promise<Result<BotSandboxSupervisorOutcome, BotSandboxSupervisorError>> {
   const renewed = await renewLease(input.redis, input.lease, "before generation commit");
   if (Result.isError(renewed)) {
-    await terminateSandbox(candidate.sandbox, candidate.command.cmdId);
+    await terminateSandbox(input.client, candidate.sandbox, candidate.command.cmdId);
     return renewed;
   }
 
@@ -1187,24 +1020,27 @@ async function activateCandidate(
   };
   const committed = await commitGeneration(input.redis, input.lease, previous.record, next);
   if (Result.isError(committed)) {
-    await terminateSandbox(candidate.sandbox, candidate.command.cmdId);
+    await terminateSandbox(input.client, candidate.sandbox, candidate.command.cmdId);
     return committed;
   }
 
   const cleanupIssues: string[] = [];
   if (previous.sandbox !== undefined && previous.sandbox.name !== candidate.sandbox.name) {
-    cleanupIssues.push(...(await terminateSandbox(previous.sandbox, previous.record?.commandId)));
+    cleanupIssues.push(
+      ...(await terminateSandbox(input.client, previous.sandbox, previous.record?.commandId)),
+    );
   }
   const swept = await sweepOrphans(input.client, candidate.sandbox.name, input.lease.generation);
   if (Result.isError(swept)) cleanupIssues.push(swept.error.message);
   if (cleanupIssues.length > 0) {
     return Result.err(new BotSandboxCleanupFailed(cleanupIssues));
   }
-  return Result.ok({
-    status: "replaced",
-    active: next,
-    ...(previous.record === undefined ? {} : { previousSandboxName: previous.record.sandboxName }),
-  });
+  const outcome = { status: "replaced", active: next } as const;
+  return Result.ok(
+    previous.record === undefined
+      ? outcome
+      : { ...outcome, previousSandboxName: previous.record.sandboxName },
+  );
 }
 
 async function reconcile(

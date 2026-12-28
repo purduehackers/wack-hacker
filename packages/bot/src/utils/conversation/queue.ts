@@ -1,15 +1,13 @@
 /**
- * The inbound operations: everything a caller asks the flow to do.
+ * @fileoverview Handle one inbound conversation request.
  *
- * Each one moves the durable queue forward exactly one step and then, where a
- * delivery slot may have opened, calls `kick` to claim the next item. Nothing
- * here loops — the sweep owns repetition.
+ * Each operation advances the queue once. The recovery sweep retries pending
+ * deliveries after a timeout or restart.
  */
 
-import type { Holder } from "@repo/shared/conversations";
-import { messageOf, tagOf, Transient } from "@repo/shared/errors";
+import type { ConversationStore, Holder } from "@repo/shared/conversations";
+import { InvariantViolated, messageOf, tagOf, Transient } from "@repo/shared/errors";
 import type { KnownError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
 import { sliceText } from "@repo/shared/text";
 import { MAX_CONTENT_CHARS, MAX_SCHEDULE_CONTENT_CHARS } from "@repo/shared/wire";
 import type {
@@ -18,6 +16,7 @@ import type {
   ResetPayload,
   ScheduledFirePayload,
 } from "@repo/shared/wire";
+import { isPanic, Result } from "better-result";
 
 import type { AgentError } from "../../agent/client.ts";
 import { reportPendingRender } from "./render.ts";
@@ -29,21 +28,26 @@ import type {
   FlowRuntime,
 } from "./types.ts";
 
+type AdmissionDeps = Pick<ConversationFlowDeps, "eve" | "store" | "reporter">;
+
+/** Forward at most one delivery. A busy or empty queue needs no immediate action. */
 export async function kick(
-  deps: ConversationFlowDeps,
+  deps: AdmissionDeps,
   continuationKey: string,
-): Promise<AgentError | undefined> {
+): Promise<Result<void, AgentError>> {
   const next = await deps.store.delivery.claim(continuationKey);
   if (Result.isError(next)) {
     deps.reporter.captureDefect(next.error, {
       op: "agent.router.claim",
       attributes: { continuationKey },
     });
-    return;
+    // A corrupt queued item can predate this submission. Retrying the new
+    // submission cannot repair it and risks a duplicate.
+    return Result.ok(undefined);
   }
 
   const claimed = next.value;
-  if (claimed === undefined) return;
+  if (claimed === undefined) return Result.ok(undefined);
   const sent = await deps.eve.sendMessage(claimed.payload);
   if (Result.isOk(sent)) {
     // The Eve confirmation and this acknowledgement cover different crash
@@ -54,7 +58,7 @@ export async function kick(
       claimed.payload.messageId,
       sent.value.sessionId,
     );
-    return;
+    return Result.ok(undefined);
   }
 
   deps.reporter.emit({
@@ -68,38 +72,25 @@ export async function kick(
       dispatchId: claimed.payload.dispatchId,
     },
   });
-  return sent.error;
+  return sent;
 }
 
 /**
- * The cap a folded message must respect, which depends on the kind.
- *
- * `content` carries `max(9_000)` on the schema, but a refinement holds anything
- * that did not come from a schedule to 4_000 — Discord's own ceiling. Folding to
- * the larger number produced a payload `enqueue` stored happily and `claim` could
- * never decode, wedging the conversation until the turn lease lapsed.
+ * Respect Discord's smaller content limit when folding two messages.
+ * Otherwise the queue can store a payload that the delivery decoder rejects.
  */
 function contentLimit(payload: MessagePayload): number {
   return payload.kind === "scheduled" ? MAX_SCHEDULE_CONTENT_CHARS : MAX_CONTENT_CHARS;
 }
 
-/** Every durable step here fails the same way: a `Transient` naming what failed. */
+/** Attach the operation name to failures in durable storage. */
 function transient(operation: string) {
   return (cause: unknown): Transient => new Transient({ operation, detail: messageOf(cause) });
 }
 
 /**
- * Fold the request being corrected into the correction itself.
- *
- * Steering cancels the running turn, and eve's durable history "keeps only what
- * had already settled" — so a turn cancelled a second in takes its request with
- * it. Asked to check some channels and then told "the channels are in discord
- * btw", the agent replied asking what you wanted, having genuinely forgotten.
- *
- * Both utterances are in hand right here, so they go in as one message rather
- * than being stashed somewhere for the agent to reassemble. eve then has the
- * whole request in the only place it needs to look, which is the message. This
- * is what eve's own TUI means by coalescing a queued message into the next turn.
+ * Eve keeps only settled turns in its history. Include the interrupted request
+ * in the correction so the next turn can use both.
  */
 function coalesce(payload: MessagePayload, superseded: string | undefined): MessagePayload {
   if (superseded === undefined || superseded === "") return payload;
@@ -108,19 +99,15 @@ function coalesce(payload: MessagePayload, superseded: string | undefined): Mess
 }
 
 /**
- * Interrupt the turn holding this conversation, if one is.
- *
- * Someone who types while the agent is working is correcting it, not waiting in
- * line. Cancelling happens agent-side; this only tells it to. Failures are
- * reported and swallowed — the message stays queued either way, and the hard cap
- * eventually releases the conversation even if the agent is unreachable.
+ * Ask the agent to interrupt the previous turn. The queue keeps the correction
+ * even if the agent cannot accept the interrupt.
  */
 async function steerHolder(
-  deps: ConversationFlowDeps,
+  deps: AdmissionDeps,
   holder: Holder,
   continuationKey: string,
 ): Promise<void> {
-  const steered = await deps.eve.sendSteer({ continuationKey });
+  const steered = await deps.eve.sendSteer({ continuationKey }, holder.dispatchId);
   if (Result.isOk(steered)) return;
   deps.reporter.emit({
     op: "agent.router.steer",
@@ -131,36 +118,37 @@ async function steerHolder(
   });
 }
 
+/** Queue the request before interrupting the active turn so a restart preserves the correction. */
 export async function submitMessage(
-  runtime: FlowRuntime,
+  runtime: Pick<FlowRuntime, "isStopped"> & { readonly deps: AdmissionDeps },
   payload: MessagePayload,
 ): Promise<Result<void, AgentError>> {
   const { deps } = runtime;
+  // A restarted bot must see the selected deployment before it can recover this queue.
+  const prepared = await deps.eve.prepareContinuation({ continuationKey: payload.continuationKey });
+  if (Result.isError(prepared)) return prepared;
   const submitted = await Result.tryPromise({
     try: async () => {
-      // Asked before anything is enqueued or claimed. A turn holding the
-      // conversation now was started by an earlier delivery and is working on a
-      // request this message corrects, so its text joins this one and then it is
-      // interrupted to let the queue move. Asking after the claim instead finds
-      // the turn *this* message just started and cancels it, which is a turn
-      // that never gets to answer anything.
+      // A lookup after enqueue could select this new turn and cancel it.
       const holder = await deps.store.deliveries.holder(payload.continuationKey);
       await deps.store.delivery.enqueue(coalesce(payload, holder?.content));
-      if (runtime.isStopped()) return undefined;
+      if (runtime.isStopped()) return Result.ok(undefined);
       if (holder !== undefined) await steerHolder(deps, holder, payload.continuationKey);
       return kick(deps, payload.continuationKey);
     },
     catch: transient("agent.router.submit"),
   });
-  if (Result.isError(submitted)) return submitted;
-  return submitted.value === undefined ? Result.ok(undefined) : Result.err(submitted.value);
+  return Result.flatten(submitted);
 }
 
+/** Hold the queue behind the reset barrier until the agent confirms the reset. */
 export async function resetAndKick(
   runtime: FlowRuntime,
   payload: ResetPayload,
 ): Promise<Result<void, KnownError>> {
   const { deps } = runtime;
+  const owner = await deps.eve.prepareContinuation({ continuationKey: payload.continuationKey });
+  if (Result.isError(owner)) return owner;
   const prepared = await Result.tryPromise({
     try: () => deps.store.delivery.beginReset(payload.continuationKey),
     catch: transient("agent.router.begin-reset"),
@@ -190,6 +178,7 @@ export async function resetAndKick(
   return Result.ok(undefined);
 }
 
+/** Claim a Discord interaction before forwarding its answer to prevent duplicate decisions. */
 export async function answerHitl(
   deps: ConversationFlowDeps,
   { claim, payload }: ConversationAnswer,
@@ -204,48 +193,95 @@ export async function answerHitl(
     claim.interactionId,
   );
   if (!completed) {
-    deps.reporter.captureDefect(new Error("accepted HITL claim could not be completed"), {
-      op: "agent.hitl.complete",
-      attributes: { dispatchId: claim.dispatchId, interactionId: claim.interactionId },
-    });
+    deps.reporter.captureDefect(
+      new InvariantViolated({
+        invariant: "accepted interactions retain their claim",
+        detail: "accepted HITL claim could not be completed",
+      }),
+      {
+        op: "agent.hitl.complete",
+        attributes: { dispatchId: claim.dispatchId, interactionId: claim.interactionId },
+      },
+    );
   }
   return { status: "accepted" };
 }
 
-export async function admitScheduledFire(
-  deps: ConversationFlowDeps,
-  payload: ScheduledFirePayload,
-  submit: ConversationFlow["submit"],
-): Promise<void> {
-  const claimToken = crypto.randomUUID();
-  const claim = await deps.store.schedules.claim(payload, claimToken);
-  if (claim === "accepted") return;
-  if (claim === "in-progress") throw new Error("scheduled occurrence is already being admitted");
-  try {
-    await deps.schedules.admit(payload, submit);
-    if (!(await deps.store.schedules.complete(payload, claimToken))) {
-      throw new Error("scheduled occurrence admission receipt ownership was lost");
-    }
-  } catch (cause) {
-    await deps.store.schedules
-      .release(payload.occurrenceId, claimToken)
-      .catch((releaseCause: unknown) =>
-        console.warn("could not release scheduled occurrence claim", releaseCause),
-      );
-    throw cause;
-  }
+interface ScheduleAdmission {
+  readonly store: {
+    readonly schedules: Pick<ConversationStore["schedules"], "claim" | "complete" | "release">;
+  };
+  readonly schedules: ConversationFlowDeps["schedules"];
+  readonly reporter: Pick<ConversationFlowDeps["reporter"], "emit">;
 }
 
+/** Admit one scheduled occurrence. Retries can reuse the receipt after a lost acknowledgement. */
+export async function admitScheduledFire(
+  deps: ScheduleAdmission,
+  payload: ScheduledFirePayload,
+  submit: ConversationFlow["submit"],
+): Promise<Result<void, KnownError>> {
+  const claimToken = crypto.randomUUID();
+  const receipts = deps.store.schedules;
+  const claim = await Result.tryPromise({
+    try: () => receipts.claim(payload, claimToken),
+    catch: (cause) =>
+      isPanic(cause) && InvariantViolated.is(cause.cause)
+        ? cause.cause
+        : transient("agent.schedule.claim")(cause),
+  });
+  if (Result.isError(claim)) return claim;
+  if (claim.value === "accepted") return Result.ok(undefined);
+  if (claim.value === "in-progress") {
+    return Result.err(
+      new Transient({
+        operation: "agent.schedule.claim",
+        detail: "scheduled occurrence is already being admitted",
+      }),
+    );
+  }
+
+  const admission = await Result.tryPromise({
+    try: async () => {
+      const admitted = await deps.schedules.admit(payload, submit);
+      if (Result.isError(admitted)) return admitted;
+      if (await receipts.complete(payload, claimToken)) return Result.ok(undefined);
+      return Result.err(
+        new Transient({
+          operation: "agent.schedule.complete",
+          detail: "scheduled occurrence admission receipt ownership was lost",
+        }),
+      );
+    },
+    catch: transient("agent.schedule.admit"),
+  });
+  const result = Result.flatten(admission);
+  if (Result.isError(result)) {
+    // Release only this attempt's lease. Cleanup must preserve the original failure.
+    const released = await Result.tryPromise(() =>
+      receipts.release(payload.occurrenceId, claimToken),
+    );
+    if (Result.isError(released)) {
+      deps.reporter.emit({
+        op: "agent.schedule.release",
+        status: "error",
+        errorTag: tagOf(released.error.cause),
+        errorMessage: messageOf(released.error.cause),
+        attributes: { occurrenceId: payload.occurrenceId },
+      });
+    }
+  }
+  return result;
+}
+
+/** Release the next request only once Discord shows the terminal outcome. */
 export async function onParked(runtime: FlowRuntime, payload: ParkedPayload): Promise<void> {
   const { deps } = runtime;
-  /** The paint has not landed yet; the next sweep will try again. */
-  const waitForPaint = (): void => {
-    runtime.pendingDispatches.add(payload.dispatchId);
-    reportPendingRender(deps, payload);
-  };
-
   if (runtime.isStopped()) return;
-  if ((await deps.store.renders.outcome(payload.dispatchId)) === undefined) return waitForPaint();
+  if ((await deps.store.renders.outcome(payload.dispatchId)) === undefined) {
+    waitForPaint(runtime, payload);
+    return;
+  }
   if (runtime.isStopped()) return;
 
   const status = await deps.store.delivery.complete(payload);
@@ -260,6 +296,12 @@ export async function onParked(runtime: FlowRuntime, payload: ParkedPayload): Pr
       completion: status,
     },
   });
-  if (status === "pending") return waitForPaint();
+  if (status === "pending") waitForPaint(runtime, payload);
   if (status === "completed") await kick(deps, payload.continuationKey);
+}
+
+/** Ask the next sweep to render this dispatch before it retries queue completion. */
+function waitForPaint(runtime: FlowRuntime, payload: ParkedPayload): void {
+  runtime.pendingDispatches.add(payload.dispatchId);
+  reportPendingRender(runtime.deps, payload);
 }

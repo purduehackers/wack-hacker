@@ -5,11 +5,11 @@ import { vercel } from "../../client.ts";
 import { TEAM } from "../../constants.ts";
 
 export const get_sandbox = defineTool({
-  description: "Retrieve a Vercel Sandbox by id.",
+  description: "Retrieve a Vercel Sandbox session by id.",
   access: { risk: "read" },
   input: z.strictObject({ sandbox_id: z.string() }),
   execute: async ({ sandbox_id }) => {
-    const result = await vercel().sandboxes.getSandbox({ ...TEAM, sandboxId: sandbox_id });
+    const result = await vercel().sandboxes.getSession({ ...TEAM, sessionId: sandbox_id });
     return JSON.stringify(result);
   },
 });

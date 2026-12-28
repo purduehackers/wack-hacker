@@ -1,8 +1,8 @@
-import { retrieveAMonitor, unwrapResult } from "@sentry/api";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryOpts, sentryOrg, sentryPut } from "../../client.ts";
+import { sentry, sentryCall, sentryOrg, sentryPut } from "../../client.ts";
 
 export const update_monitor = defineTool({
   description: "Update a Sentry cron monitor's name, schedule, or runtime configuration.",
@@ -40,31 +40,29 @@ export const update_monitor = defineTool({
     max_runtime,
     timezone,
   }) => {
-    // Fetch current monitor to get required fields for the SDK
-    const getResult = await retrieveAMonitor({
-      ...sentryOpts(),
-      path: {
-        organization_id_or_slug: sentryOrg(),
-        monitor_id_or_slug: monitor_slug,
-      },
-    });
-    const { data: existing } = unwrapResult(getResult, "getMonitorForUpdate");
-    const current = existing;
+    const getResult = await sentryCall(
+      "getMonitorForUpdate",
+      sentry.getOrganizationMonitor({
+        path: {
+          organization_id_or_slug: sentryOrg(),
+          monitor_id_or_slug: monitor_slug,
+        },
+      }),
+    );
+    if (Result.isError(getResult)) return Result.err(getResult.error);
+    const current = getResult.value;
     const currentConfig = current.config;
 
-    const resolvedCheckinMargin = checkin_margin ?? currentConfig.checkin_margin;
-    const resolvedMaxRuntime = max_runtime ?? currentConfig.max_runtime;
-    const resolvedTimezone = timezone ?? currentConfig.timezone ?? undefined;
     const monitorConfig = {
       schedule_type: schedule_type ?? currentConfig.schedule_type,
       schedule: schedule ?? currentConfig.schedule,
-      ...(resolvedCheckinMargin === undefined ? {} : { checkin_margin: resolvedCheckinMargin }),
-      ...(resolvedMaxRuntime === undefined ? {} : { max_runtime: resolvedMaxRuntime }),
-      ...(resolvedTimezone === undefined ? {} : { timezone: resolvedTimezone }),
+      checkin_margin: checkin_margin ?? currentConfig.checkin_margin,
+      max_runtime: max_runtime ?? currentConfig.max_runtime,
+      timezone: timezone ?? currentConfig.timezone ?? undefined,
     };
 
-    const data = await sentryPut(
-      `/organizations/${sentryOrg()}/monitors/${monitor_slug}/`,
+    return sentryPut(
+      `/organizations/${sentryOrg()}/monitors/${encodeURIComponent(monitor_slug)}/`,
       {},
       {
         name: name ?? current.name,
@@ -73,6 +71,5 @@ export const update_monitor = defineTool({
         project: current.project.slug,
       },
     );
-    return JSON.stringify(data);
   },
 });

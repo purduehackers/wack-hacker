@@ -9,7 +9,7 @@ export const delete_sandbox_snapshot = defineTool({
   access: { risk: "destructive" },
   input: z.strictObject({ snapshot_id: z.string() }),
   execute: async ({ snapshot_id }) => {
-    const result = await vercel().sandboxes.deleteSnapshot({
+    const result = await vercel().sandboxes.deleteSessionSnapshot({
       ...TEAM,
       snapshotId: snapshot_id,
     });

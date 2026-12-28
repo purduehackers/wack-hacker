@@ -31,10 +31,10 @@ is a request that someone still has to act on by hand.
 
 Reachable without loading a skill.
 
-| Tool              | Risk | Role   | What it does                                 |
-| ----------------- | ---- | ------ | -------------------------------------------- |
-| `search_products` | read | public | Search Amazon for products matching a query. |
-| `view_cart`       | read | public | View the shared cart.                        |
+| Tool              | Risk | Role      | What it does                                 |
+| ----------------- | ---- | --------- | -------------------------------------------- |
+| `search_products` | read | organizer | Search Amazon for products matching a query. |
+| `view_cart`       | read | organizer | View the shared cart.                        |
 
 ## `cart`
 

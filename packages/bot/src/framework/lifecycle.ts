@@ -1,30 +1,19 @@
-/**
- * Process lifecycle for the long-running bot.
- *
- * The bot is a single always-on process, so shutdown is a real concern rather
- * than an afterthought: whatever host it runs on (Vercel Sandbox, Fly, a
- * homelab box) will eventually send SIGTERM, and the gateway socket, the HTTP
- * server, and any in-flight Redis lock all need releasing before the process
- * goes away. Handlers run in reverse registration order, so a resource always
- * tears down before the thing it depends on.
- */
+/** Release the gateway, HTTP server and Redis locks before the host stops the process. */
 
-/** Reverse-order teardown. Registered by whoever owns the resource. */
+import { Result } from "better-result";
+
 const handlers: { name: string; run: () => Promise<void> | void }[] = [];
 
 let shuttingDown = false;
 
+/** Register cleanup after startup so each resource stops before its dependencies. */
 export function onShutdown(name: string, run: () => Promise<void> | void): void {
   handlers.push({ name, run });
 }
 
 /**
- * Runs every registered handler, newest first. Each handler is isolated: one
- * that throws is reported and the rest still run, because a failed teardown
- * must not strand the resources behind it.
- *
- * Returns the names of handlers that failed, so the caller decides the exit
- * code. Idempotent — a second signal while draining is ignored.
+ * Drain handlers once, newest first. A failure must leave later handlers free to run.
+ * The caller uses the names of failed handlers to select the exit code.
  */
 export async function shutdown(reason: string): Promise<readonly string[]> {
   if (shuttingDown) return [];
@@ -32,24 +21,23 @@ export async function shutdown(reason: string): Promise<readonly string[]> {
 
   const failed: string[] = [];
   for (const handler of [...handlers].reverse()) {
-    try {
-      await handler.run();
-    } catch (error) {
+    const outcome = await Result.tryPromise(async () => handler.run());
+    if (Result.isError(outcome)) {
       failed.push(handler.name);
-      console.error(`shutdown handler "${handler.name}" failed during ${reason}`, error);
+      console.error(`shutdown handler "${handler.name}" failed during ${reason}`, outcome.error);
     }
   }
   return failed;
 }
 
 /**
- * Installs the signal handlers. `graceMs` bounds the drain so a wedged handler
- * cannot hold the process open past the host's own grace period — Vercel
- * Sandbox and most container hosts allow about 30s before SIGKILL.
+ * Keep the drain deadline below the host's shutdown timeout.
+ * Duplicate signals share the first shutdown so they cannot cut cleanup short.
  */
 export function installSignalHandlers(graceMs = 20_000): void {
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => {
+      if (shuttingDown) return;
       void (async () => {
         const timer = setTimeout(() => {
           console.error(`shutdown exceeded ${graceMs}ms after ${signal}; exiting anyway`);

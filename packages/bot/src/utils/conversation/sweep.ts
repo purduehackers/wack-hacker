@@ -1,16 +1,11 @@
 /**
- * The recovery loop: durable indexes, not HTTP delivery luck, are the truth.
- *
- * One sweep renders every ready dispatch, reconciles every parked delivery, and
- * then re-claims every active queue, in that order. Each step re-checks
- * `isStopped` before doing more work, so shutdown cuts in promptly without
- * abandoning an in-flight Discord write.
+ * @fileoverview Recover pending renders and deliveries from their durable indexes.
  */
 
 import { RecoveryRequired } from "@repo/shared/errors";
 import type { KnownError } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
 import type { DeliveryPayload } from "@repo/shared/wire";
+import { Result } from "better-result";
 
 import { kick, onParked } from "./queue.ts";
 import { applyLatest, reportFailure } from "./render.ts";
@@ -38,10 +33,7 @@ const UNACKNOWLEDGED = {
 type BadEnding = typeof EXPIRED | typeof UNACKNOWLEDGED;
 
 /**
- * Report whichever way a bad ending went, and say whether the sweep may continue.
- *
- * `false` means the transition itself failed rather than the delivery — nothing
- * useful is known about this conversation, so the pass moves on to the next.
+ * Report a failed delivery. Return false when the recovery operation itself failed.
  */
 function announce(
   deps: ConversationFlowDeps,
@@ -73,14 +65,8 @@ function announce(
 }
 
 /**
- * Make sure a delegated turn is being watched.
- *
- * Started here rather than from a paint, because a paint only happens when a
- * render is published and a delegated turn publishes none — that silence is the
- * whole reason the follower exists.
- *
- * Idempotent per delivery, so revisiting a conversation every sweep costs a
- * lookup rather than a second stream.
+ * Delegated turns publish no renders. Start their follower from the sweep and
+ * reuse that stream across subsequent sweeps.
  */
 async function watchDelegation(deps: ConversationFlowDeps, continuationKey: string): Promise<void> {
   const holder = await deps.store.deliveries.holder(continuationKey);
@@ -88,8 +74,7 @@ async function watchDelegation(deps: ConversationFlowDeps, continuationKey: stri
   const { dispatchId } = holder;
   const delegation = await deps.store.delegations.current(dispatchId);
   if (Result.isError(delegation)) {
-    // Silence here is indistinguishable from "no delegation": the follower never
-    // starts, the turn narrates nothing, and its lease is refreshed by nothing.
+    // Without the follower this turn cannot renew its lease.
     deps.reporter.captureDefect(delegation.error, {
       op: "agent.router.decode-delegation",
       attributes: { continuationKey, dispatchId },
@@ -105,32 +90,28 @@ async function watchDelegation(deps: ConversationFlowDeps, continuationKey: stri
   });
 }
 
+async function recoverQueue(runtime: FlowRuntime, continuationKey: string): Promise<void> {
+  const { deps } = runtime;
+  // Expire abandoned turns first so they cannot block later messages.
+  announce(deps, continuationKey, await deps.store.delivery.expire(continuationKey), EXPIRED);
+  const held = await deps.store.deliveries.read(continuationKey);
+  if (held !== undefined) {
+    const recovery = await deps.store.delivery.recover(continuationKey, held.dispatchId);
+    if (!announce(deps, continuationKey, recovery, UNACKNOWLEDGED)) return;
+    if (runtime.isStopped()) return;
+    await watchDelegation(deps, continuationKey);
+  }
+  await kick(deps, continuationKey);
+}
+
 async function recoverActiveQueues(runtime: FlowRuntime): Promise<void> {
   const { deps } = runtime;
   if (runtime.isStopped()) return;
   for (const continuationKey of await deps.store.deliveries.conversations()) {
     if (runtime.isStopped()) break;
-    try {
-      // Before anything else: a delivery that has held this conversation past the
-      // hard cap is given up on, which is what lets a turn that died without
-      // parking stop blocking every message behind it.
-      announce(deps, continuationKey, await deps.store.delivery.expire(continuationKey), EXPIRED);
-
-      // Recovery needs the dispatch named, because unlike expiry the record
-      // outlives the call and the announcement has to say which delivery it is.
-      const held = await deps.store.deliveries.read(continuationKey);
-      if (held === undefined) {
-        await kick(deps, continuationKey);
-        continue;
-      }
-      const recovery = await deps.store.delivery.recover(continuationKey, held.dispatchId);
-      if (!announce(deps, continuationKey, recovery, UNACKNOWLEDGED)) continue;
-
-      if (runtime.isStopped()) break;
-      await watchDelegation(deps, continuationKey);
-      await kick(deps, continuationKey);
-    } catch (cause) {
-      deps.reporter.captureDefect(cause, {
+    const recovered = await Result.tryPromise(() => recoverQueue(runtime, continuationKey));
+    if (Result.isError(recovered)) {
+      deps.reporter.captureDefect(recovered.error.cause, {
         op: "agent.router.recover-queue",
         attributes: { continuationKey },
       });
@@ -144,17 +125,13 @@ async function reconcileParked(runtime: FlowRuntime): Promise<void> {
   for (const continuationKey of runtime.pendingContinuations) keys.add(continuationKey);
   runtime.pendingContinuations.clear();
   for (const continuationKey of keys) {
-    // A marker that will not decode reads as absent: one unreadable marker must
-    // not stop the sweep reaching the rest, and there is nothing to do with a
-    // half-understood one.
+    // Unreadable markers count as absent so one bad marker cannot block the sweep.
     const parked = await deps.store.deliveries.parked(continuationKey);
     if (parked !== undefined) {
       await onParked(runtime, parked);
       continue;
     }
-    // Nothing else drops this member: every path that does needs the marker or
-    // the record it points at, and both are gone. Left alone it is re-read on
-    // every sweep for the life of the deployment.
+    // Drop orphaned entries here so later sweeps avoid repeating the lookup.
     await deps.store.delivery.unadvertise(continuationKey);
   }
 }
@@ -171,12 +148,13 @@ async function renderDispatches(runtime: FlowRuntime): Promise<void> {
     while (cursor < dispatches.length && !runtime.isStopped()) {
       const dispatchId = dispatches[cursor++];
       if (dispatchId === undefined) return;
-      try {
+      const drained = await Result.tryPromise(async () => {
         while ((await applyLatest(deps, dispatchId)) === "newer" && !runtime.isStopped()) {
-          // Drain revisions that arrived while the previous one was painted.
+          // Drain revisions that arrive during a Discord write.
         }
-      } catch (error) {
-        reportFailure(deps, dispatchId, "agent.render.worker", error);
+      });
+      if (Result.isError(drained)) {
+        reportFailure(deps, dispatchId, "agent.render.worker", drained.error.cause);
       }
     }
   }
@@ -186,9 +164,8 @@ async function renderDispatches(runtime: FlowRuntime): Promise<void> {
   );
 }
 
+/** Render first so parked deliveries have a terminal outcome before their queues advance. */
 export async function sweepOnce(runtime: FlowRuntime): Promise<void> {
-  // Render first so a durable terminal outcome is present before the queue
-  // transition tries to advance past the parked delivery.
   await renderDispatches(runtime);
   await reconcileParked(runtime);
   await recoverActiveQueues(runtime);

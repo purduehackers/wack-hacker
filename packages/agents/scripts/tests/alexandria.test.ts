@@ -1,40 +1,25 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { join } from "node:path";
 
 import { DISCORD_IDS } from "@repo/shared/discord";
+import { jsonCodec } from "@repo/shared/json";
 import { z } from "zod";
 
 import { authFor } from "../../agent/lib/discord/auth.ts";
 import { renderFooter } from "../../agent/lib/discord/render-intent.ts";
 import {
+  acceptAlexandriaResult,
   appendStreamingMessage,
   beginDiscordTurn,
   completeStreamingMessage,
   initialDiscordState,
+  markAlexandriaRequested,
+  terminalPresentation,
+  visibleText,
 } from "../../agent/lib/discord/state.ts";
+import { skills } from "../../agent/skills/alexandria.ts";
+import { archiveInput } from "../../agent/tools/alexandria.ts";
 
-async function loadArchive() {
-  const defaults = {
-    AGENT_INGRESS_SECRET: "test",
-    BOT_URL: "https://bot.invalid",
-    BOT_INGRESS_SECRET: "test",
-    TURSO_DATABASE_URL: "file::memory:",
-    ALEXANDRIA_WACK_TOKEN: "a".repeat(32),
-    REDIS_URL: "redis://localhost",
-  };
-  const missing = Object.entries(defaults).filter(([key]) => process.env[key] === undefined);
-  // CI skips validation, so the imported env still reads process.env at test time.
-  afterAll(() => {
-    for (const [key] of missing) Reflect.deleteProperty(process.env, key);
-  });
-  for (const [key, value] of missing) process.env[key] = value;
-  return Promise.all([
-    import("../../agent/lib/policy/core-tools.ts"),
-    import("../../agent/skills/alexandria.ts"),
-    import("../../agent/tools/alexandria.ts"),
-  ]);
-}
-
-const [{ isCoreToolVisible }, { skills }, { archiveInput }] = await loadArchive();
 const parent = "1300000000000000001";
 const thread = "1300000000000000002";
 const user = "1300000000000000003";
@@ -48,57 +33,93 @@ function auth(roles: string[], destination = parent, content = "") {
       content,
       dispatchId: "test",
       renderChannelId: destination,
-      ...(destination === parent ? {} : { threadId: destination }),
+      threadId: destination === parent ? undefined : destination,
     },
   );
 }
 
-test("only the requesting organizer can use Alexandria in both channels and threads", () => {
-  for (const roles of [[], [DISCORD_IDS.roles.ADMIN], [DISCORD_IDS.roles.HACK_BISHOP]]) {
-    expect(isCoreToolVisible("alexandria", auth(roles))).toBe(false);
-  }
-  for (const roles of [[organizer], [organizer, DISCORD_IDS.roles.ADMIN]]) {
-    expect(isCoreToolVisible("alexandria", auth(roles))).toBe(true);
-    expect(isCoreToolVisible("alexandria", auth(roles, thread))).toBe(true);
-  }
-  const current = auth([organizer]);
-  for (const change of [
-    { source: "scheduled" },
-    { guildId: parent },
-    { approvalRequesterId: user },
-  ]) {
-    expect(
-      isCoreToolVisible("alexandria", {
-        ...current,
-        attributes: { ...current.attributes, ...change },
-      }),
-    ).toBe(false);
-  }
-});
+test("organizer access, archive requests and redaction work in isolation", () => {
+  const child = Bun.spawnSync(
+    [process.execPath, "--no-env-file", join(import.meta.dir, "fixtures/alexandria.ts")],
+    {
+      env: {
+        AGENT_INGRESS_SECRET: "test",
+        BOT_URL: "https://bot.invalid",
+        BOT_INGRESS_SECRET: "test",
+        TURSO_DATABASE_URL: "file::memory:",
+        ALEXANDRIA_WACK_TOKEN: "a".repeat(32),
+        EXA_API_KEY: "test",
+        DISCORD_BOT_CLIENT_ID: "1300000000000000004",
+        REDIS_URL: "redis://127.0.0.1:1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    },
+  );
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+}, 35_000);
 
 test("an explicit request cannot stream a claim on the strength of a skill load", () => {
   const state = initialDiscordState();
   const current = auth([organizer], thread, "use Alexandria to find the acrylic messages");
-  beginDiscordTurn(state, current.attributes, 1);
+  beginDiscordTurn(state, "turn-1", current);
   expect(state.alexandria).toBe("requested");
-  expect(isCoreToolVisible("web_search", current)).toBe(false);
-  appendStreamingMessage(state, { messageSoFar: "I checked Alexandria" });
-  completeStreamingMessage(state, { message: "I checked Alexandria" });
-  expect(state.text).toBe("");
-  state.alexandria = "read";
-  appendStreamingMessage(state, { messageSoFar: "I'll open the sources" });
-  completeStreamingMessage(state, { message: "I'll open the sources", finishReason: "tool-calls" });
-  expect(state.text).toBe("");
-  completeStreamingMessage(state, { message: "The original says...", finishReason: "stop" });
-  expect(state.text).toBe("The original says...");
+
+  appendStreamingMessage(state, { partId: "draft", kind: "text", delta: "I checked Alexandria" });
+  completeStreamingMessage(state, {
+    partId: "draft",
+    kind: "text",
+    phase: "reply",
+    value: "I checked Alexandria",
+  });
+  expect(visibleText(state)).toBe("");
+  acceptAlexandriaResult(state, { ok: false, error: "Unavailable" });
+  expect(state.alexandria).toBe("requested");
+  expect(terminalPresentation(state, "completed").text).toContain("No archive result");
+  acceptAlexandriaResult(state, { source: "Alexandria", result: "source message" });
+  expect(state.alexandria).toBe("read");
+  appendStreamingMessage(state, { partId: "lead", kind: "text", delta: "I'll open the sources" });
+  completeStreamingMessage(state, {
+    partId: "lead",
+    kind: "text",
+    phase: "narration",
+    value: "I'll open the sources",
+  });
+  expect(visibleText(state)).toBe("");
+  completeStreamingMessage(state, {
+    partId: "answer",
+    kind: "text",
+    phase: "reply",
+    value: "The original says...",
+  });
+  expect(visibleText(state)).toBe("The original says...");
   expect(renderFooter({ alexandria: true, tokens: 2_725_441 })).toBe(
     "Alexandria · 2,725,441 tokens",
   );
-  beginDiscordTurn(state, auth([], parent, "Hello").attributes, 2);
+  beginDiscordTurn(state, "turn-2", auth([], parent, "Hello"));
   expect(state.alexandria).toBeUndefined();
-  appendStreamingMessage(state, { messageSoFar: "Hello!" });
-  expect(state.text).toBe("Hello!");
+  appendStreamingMessage(state, { partId: "greeting", kind: "text", delta: "Hello!" });
+  expect(visibleText(state)).toBe("Hello!");
   expect(renderFooter({})).not.toContain("Alexandria");
+});
+
+test("a later archive call removes earlier narration and ignores interrupted replies", () => {
+  const state = initialDiscordState();
+  beginDiscordTurn(state, "turn-1", auth([organizer]));
+  appendStreamingMessage(state, { partId: "lead", kind: "text", delta: "Looking" });
+  markAlexandriaRequested(state);
+  expect(visibleText(state)).toBe("");
+  acceptAlexandriaResult(state, { source: "Alexandria", result: "source message" });
+  completeStreamingMessage(state, {
+    partId: "answer",
+    kind: "text",
+    phase: "reply",
+    value: "Incomplete",
+    interrupted: true,
+  });
+  expect(terminalPresentation(state, "cancelled").text).toBe("");
+  expect(renderFooter({ toolCalls: 2 })).toBe("2 root actions");
 });
 
 test("the archive accepts one lookup at a time", () => {
@@ -116,11 +137,11 @@ test("every association guide works through the same root tool", () => {
     if (skill.name === "alexandria") continue;
     expect(guide).toContain("`" + skill.name + "`");
     const block = skill.doc.match(/```json\s+([\s\S]*?)\s+```/u)?.[1];
-    const inputs = z
-      .array(z.record(z.string(), z.unknown()))
-      .min(1)
-      .parse(JSON.parse(block ?? "[]"));
-    for (const example of inputs) {
+    const inputs = jsonCodec(
+      z.array(z.record(z.string(), z.union([z.string(), z.array(z.string())]))).min(1),
+    ).safeParse(block);
+    expect(inputs.success).toBe(true);
+    for (const example of inputs.data ?? []) {
       const request = archiveInput.safeParse(
         "sql" in example ? example : { question: "What did we decide?", lead: example },
       );

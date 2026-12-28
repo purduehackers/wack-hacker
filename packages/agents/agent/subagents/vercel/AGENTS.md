@@ -1,37 +1,30 @@
-# `vercel` — notes for adding a tool here
+# Vercel tools
 
-Written for whoever extends this domain, not for the agent that runs it. Runtime
-guidance belongs in `instructions.md` and `lib/skill_defs/*.md`; this is what the
-upstream API does and where it will surprise you.
+## Provider contracts
 
-## Upstream
+The domain runtime checks `VERCEL_API_TOKEN` before executing any tool.
+Use `vercel()` from `lib/client.ts` and pass `TEAM` to team-scoped calls.
 
-`@vercel/sdk` **1.19.40** with `VERCEL_API_TOKEN`. The pin matters: 1.28 renamed
-the Edge Config accessors to `globalConfig` and dropped the item-write methods,
-so this domain still calls `edgeConfig.*`. `packages/bot` has 1.28 and talks to
-the REST endpoint directly for that reason.
+- Global Config uses `globalConfig` with methods such as `patchEdgeConfigItems`.
+- Use the Sandbox session id for `sandbox_id` and a separate snapshot id for snapshots.
+  Convert the timeout extension from seconds to milliseconds at the SDK boundary.
+- Billing and sandbox command logs use JSON Lines endpoints outside the SDK.
+  Keep their paths fixed and validate each row in `lib/streams.ts`.
+- Promotion, rollback and rolling release requests return before the traffic
+  change completes. Check deployment status before reporting completion.
 
-One of three domains wiring `provider-redaction`, with `redactInput: true`.
-The Vercel specialist inherits its model and gateway caching settings from
-`agent/lib/model.ts` alongside the other domains.
+## Credentials
 
-## Shape of the API
-
-**Traffic moves asynchronously.** `promote_deployment`, `rollback_deployment`,
-`approve_rolling_release_stage` and `complete_rolling_release` all return before
-the change is live, so a tool that reports success is reporting acceptance, not
-completion. Anything built here should say which of the two it means.
-
-Read tokens and integration secrets come back on list and get calls;
-`redactTokens` and `redactEnvValues` in `lib/constants.ts` drop them and new
-tools must route through whichever one matches the field they surface.
+The policy runtime filters audit input and output. For tools that return JSON
+text, select safe fields before serialization. Use `serializeEnvMetadata` and
+`serializeTokenMetadata` from `lib/redaction.ts` for environment variables and
+Global Config tokens. SDK key creation can return multiple cleartext secrets.
+Only expose public metadata such as the key hash and masked key.
 
 ## Adding a tool
 
-New tools go in `lib/tool_defs/<bundle>/<tool>.ts`, one per file, where
-`<bundle>` is the name of the skill that lists it (or `base`). Register it in
-`lib/registry.ts` under `VERCEL_TOOLS` and add its name to the skill's `tools`
-array — `check:capabilities` fails if a tool is unreachable from every skill and
-the base set, or if a skill names a tool that does not exist. Then run
-`bun run --filter @repo/agents readmes`; the README's tables are generated and
-CI fails when they are stale.
+Add one file per tool in `lib/tool_defs/<bundle>/`. Register it in
+`lib/registry.ts` under `VERCEL_TOOLS` and add it to the matching skill or
+the base tool set. Keep runtime instructions in `instructions.md` and
+`lib/skill_defs/*.md`. Run `bun run --filter @repo/agents readmes` and
+`bun run --filter @repo/agents check:capabilities`.

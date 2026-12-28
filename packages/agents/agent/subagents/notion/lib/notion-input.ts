@@ -1,3 +1,5 @@
+/** @fileoverview Validate tool input and build Notion SDK parameters. */
+
 import type {
   AppendBlockChildrenParameters,
   CreateDatabaseParameters,
@@ -7,7 +9,9 @@ import type {
   UpdateDataSourceParameters,
   UpdatePageParameters,
 } from "@notionhq/client/build/src/api-endpoints";
-import { z } from "zod";
+import { InvalidInput } from "@repo/shared/errors";
+import { Result } from "better-result";
+import { json, z } from "zod";
 
 type QueryFilter = NonNullable<QueryDataSourceParameters["filter"]>;
 type QuerySorts = NonNullable<QueryDataSourceParameters["sorts"]>;
@@ -26,10 +30,10 @@ type DataSourcePropertyKind = Exclude<UnionKeys<DataSourceProperty>, "id" | "nam
 type AppendBlockChild = AppendBlockChildrenParameters["children"][number];
 type BlockKind = Exclude<
   UnionKeys<UpdateBlockParameters | AppendBlockChild>,
-  "after" | "block_id" | "children" | "in_trash" | "object" | "type"
+  "block_id" | "children" | "in_trash" | "object" | "type"
 >;
 
-const jsonValueSchema = z.json();
+const jsonValueSchema = json();
 type JsonValue = z.output<typeof jsonValueSchema>;
 /** A JSON object — the shape every fragment of a Notion request body must have. */
 const jsonObjectSchema = z.record(z.string(), jsonValueSchema);
@@ -125,11 +129,7 @@ const updateBlockEnvelopeSchema = z.looseObject({
   block_id: z.string(),
   in_trash: z.boolean().optional(),
 });
-const appendBlockEnvelopeSchema = z.looseObject({
-  block_id: z.string(),
-  children: z.array(jsonObjectSchema).min(1),
-  after: z.string().optional(),
-});
+const blockChildrenSchema = z.array(jsonObjectSchema).min(1);
 const updateBlockMetadataKey = z.enum(["block_id", "in_trash", "type"]);
 const appendBlockMetadataKey = z.enum(["object", "type"]);
 
@@ -138,6 +138,7 @@ function hasPropertyKind(value: JsonValue, kind: z.ZodType<string>): boolean {
   return object.success && Object.keys(object.data).some((key) => kind.safeParse(key).success);
 }
 
+/** Check each branch of a Notion filter for a property or timestamp condition. */
 export function isQueryFilter(value: unknown): value is QueryFilter {
   const object = jsonObjectSchema.safeParse(value);
   if (!object.success) return false;
@@ -156,10 +157,12 @@ export function isQueryFilter(value: unknown): value is QueryFilter {
   return false;
 }
 
+/** Require one sort target and a direction for each entry. */
 export function isQuerySorts(value: unknown): value is QuerySorts {
   return querySortsSchema.safeParse(value).success;
 }
 
+/** Check that each page field has a supported Notion property kind. */
 export function isCreatePageProperties(value: unknown): value is CreatePageProperties {
   const object = jsonObjectSchema.safeParse(value);
   return (
@@ -168,10 +171,12 @@ export function isCreatePageProperties(value: unknown): value is CreatePagePrope
   );
 }
 
+/** Page updates accept the same property kinds as page creation. */
 export function isUpdatePageProperties(value: unknown): value is UpdatePageProperties {
   return isCreatePageProperties(value);
 }
 
+/** Require a title column and check each column kind. */
 export function isCreateDataSourceProperties(value: unknown): value is CreateDataSourceProperties {
   const object = jsonObjectSchema.safeParse(value);
   if (!object.success) return false;
@@ -182,6 +187,7 @@ export function isCreateDataSourceProperties(value: unknown): value is CreateDat
   );
 }
 
+/** Allow column definitions, renames and explicit null values for deletion. */
 export function isUpdateDataSourceProperties(value: unknown): value is UpdateDataSourceProperties {
   const object = jsonObjectSchema.safeParse(value);
   return (
@@ -216,6 +222,7 @@ function hasSingleBlockKind(value: JsonObject, metadataKey: z.ZodType<string>): 
   return present[0] === value.type;
 }
 
+/** Check the block ID, archive flag and content kind before an update. */
 export function isUpdateBlockParameters(value: unknown): value is UpdateBlockParameters {
   const object = jsonObjectSchema.safeParse(value);
   return (
@@ -225,18 +232,63 @@ export function isUpdateBlockParameters(value: unknown): value is UpdateBlockPar
   );
 }
 
-export function isAppendBlockChildrenParameters(
+/** Require at least one child and a single content kind for each child. */
+export function isBlockChildren(
   value: unknown,
-): value is AppendBlockChildrenParameters {
-  const object = jsonObjectSchema.safeParse(value);
-  if (!object.success) return false;
-  const envelope = appendBlockEnvelopeSchema.safeParse(object.data);
+): value is AppendBlockChildrenParameters["children"] {
+  const children = blockChildrenSchema.safeParse(value);
   return (
-    envelope.success &&
-    envelope.data.children.every(
+    children.success &&
+    children.data.every(
       (child) =>
         hasSingleBlockKind(child, appendBlockMetadataKey) &&
         Object.keys(child).some((key) => blockKind.safeParse(key).success),
     )
   );
+}
+
+/** Report invalid tool input before the SDK contacts Notion. */
+export function invalidNotionInput(issue: string) {
+  return Result.err(new InvalidInput({ subject: "Notion input", issues: [issue] }));
+}
+
+/** Omit the cursor for the first page of a Notion list. */
+export function pagination(page_size: number, start_cursor?: string) {
+  return start_cursor === undefined ? { page_size } : { page_size, start_cursor };
+}
+
+/** Build the same query for Notion databases and outreach records. */
+export function dataSourceQuery(
+  data_source_id: string,
+  {
+    filter,
+    sorts,
+    page_size,
+    start_cursor,
+  }: {
+    filter: QueryFilter | undefined;
+    sorts: QuerySorts | undefined;
+    page_size: number | undefined;
+    start_cursor: string | undefined;
+  },
+): QueryDataSourceParameters {
+  const params: QueryDataSourceParameters = {
+    data_source_id,
+    ...pagination(page_size ?? 25, start_cursor),
+  };
+  if (filter !== undefined) params.filter = filter;
+  if (sorts !== undefined) params.sorts = sorts;
+  return params;
+}
+
+/** Convert page icons and covers without clearing fields the caller omitted. */
+export function pageDecoration(icon: string | undefined, cover: string | undefined) {
+  const decoration: Pick<CreatePageParameters, "icon" | "cover"> = {};
+  if (icon) {
+    decoration.icon = icon.startsWith("http")
+      ? { type: "external", external: { url: icon } }
+      : { type: "emoji", emoji: icon };
+  }
+  if (cover) decoration.cover = { type: "external", external: { url: cover } };
+  return decoration;
 }

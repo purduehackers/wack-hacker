@@ -1,4 +1,5 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { wireNull } from "@repo/shared/json";
 import { Routes, type RESTPatchAPIGuildMemberJSONBody } from "discord-api-types/v10";
 import { z } from "zod";
 
@@ -14,8 +15,7 @@ export const clear_timeout = defineTool({
     const rest = discordRest();
     await rest.patch(Routes.guildMember(DISCORD_GUILD_ID, input.member_id), {
       body: {
-        // oxlint-disable-next-line unicorn/no-null -- Discord clears a timeout only when the field is explicitly null.
-        communication_disabled_until: null,
+        communication_disabled_until: wireNull,
       } satisfies RESTPatchAPIGuildMemberJSONBody,
       reason: input.reason,
     });

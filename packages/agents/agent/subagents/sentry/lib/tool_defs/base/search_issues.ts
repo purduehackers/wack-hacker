@@ -1,7 +1,8 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { sentryGet, sentryOrg, sentryProjectId, sentryResponse } from "../../client.ts";
+import { sentryRequest, sentryOrg, sentryProjectId, sentryResponse } from "../../client.ts";
 import { perPageField } from "../../constants.ts";
 
 const issueListResponseSchema = z.array(
@@ -32,17 +33,23 @@ export const search_issues = defineTool({
     cursor: z.string().optional().describe("Pagination cursor from previous response"),
   }),
   execute: async ({ query, project_slug, sort, per_page, cursor }) => {
-    const projectId = project_slug === undefined ? undefined : await sentryProjectId(project_slug);
-    const data = sentryResponse(
-      issueListResponseSchema,
-      await sentryGet(`/organizations/${sentryOrg()}/issues/`, {
+    const project =
+      project_slug === undefined ? Result.ok(undefined) : await sentryProjectId(project_slug);
+    if (Result.isError(project)) return Result.err(project.error);
+    const projectId = project.value;
+    const response = await sentryRequest(`/organizations/${sentryOrg()}/issues/`, {
+      query: {
         query,
         project: projectId,
         sort,
         limit: per_page,
         cursor,
-      }),
-    );
+      },
+    });
+    if (Result.isError(response)) return Result.err(response.error);
+    const issues = sentryResponse(issueListResponseSchema, response.value);
+    if (Result.isError(issues)) return Result.err(issues.error);
+    const data = issues.value;
     return JSON.stringify(
       data.map((i) => ({
         id: i.id,

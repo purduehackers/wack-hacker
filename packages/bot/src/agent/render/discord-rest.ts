@@ -1,14 +1,8 @@
 /** Discord REST port backed by the gateway client's single rate-limit manager. */
 
-import {
-  httpStatusOf,
-  messageOf,
-  RateLimited,
-  Transient,
-  UpstreamError,
-} from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { UpstreamError } from "@repo/shared/errors";
 import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
+import { Result } from "better-result";
 import type {
   APIMessage,
   Client,
@@ -18,28 +12,17 @@ import type {
 import { z } from "zod";
 
 import { synchronizeAttachments, type ArtifactLoader } from "./attachments.ts";
+import { type DiscordError, toDiscordError } from "./discord-error.ts";
 
-export type DiscordError = RateLimited | Transient | UpstreamError;
+export type { DiscordError } from "./discord-error.ts";
 type RestClient = Pick<Client["rest"], "delete" | "patch" | "post" | "get">;
-
-function toDiscordError(operation: string) {
-  return (cause: unknown): DiscordError => {
-    const status = httpStatusOf(cause);
-    const detail = messageOf(cause);
-    if (status === 429) return new RateLimited({ service: "discord", retryAfterMs: 1_000 });
-    if (status !== undefined && status < 500) {
-      return new UpstreamError({ service: "discord", status, detail });
-    }
-    return new Transient({ operation, detail });
-  };
-}
 
 type PostedMessage = Pick<APIMessage, "content" | "id">;
 
 /** The only fields this module reads back from a created message. */
 const postedMessageSchema = z.object({ id: z.string().min(1), content: z.string() });
 
-/** `REST#post` is declared as `Promise<unknown>`, so this is the parse boundary. */
+/** Validate the unknown response before checkpointing a new message ID. */
 function readPostedMessage(created: unknown): Result<PostedMessage, DiscordError> {
   const parsed = postedMessageSchema.safeParse(created);
   if (parsed.success) return Result.ok(parsed.data);
@@ -59,12 +42,7 @@ function attachmentSync(rest: RestClient) {
     artifacts: readonly RenderArtifact[],
     load: ArtifactLoader,
     beforeWrite: () => Promise<boolean>,
-  ) =>
-    Result.tryPromise({
-      try: () =>
-        synchronizeAttachments({ rest, channelId, messageId, artifacts, load, beforeWrite }),
-      catch: toDiscordError("synchronize reply attachments"),
-    });
+  ) => synchronizeAttachments({ rest, channelId, messageId, artifacts, load, beforeWrite });
 }
 
 /** Replace a message's embeds and leave its text and controls as they are. */
@@ -86,24 +64,26 @@ function embedSync(rest: RestClient) {
     });
 }
 
-/** Delete a message, treating one that is already gone as deleted. */
+/** A missing message already satisfies the delete request. */
 function messageDelete(rest: RestClient) {
-  return async (channelId: string, messageId: string): Promise<Result<undefined, DiscordError>> =>
-    Result.tryPromise({
-      try: async () => {
-        try {
-          await rest.delete(`/channels/${channelId}/messages/${messageId}`, {
-            signal: AbortSignal.timeout(30_000),
-          });
-        } catch (cause) {
-          if (httpStatusOf(cause) !== 404) throw cause;
-        }
-        return undefined;
-      },
+  return async (channelId: string, messageId: string): Promise<Result<undefined, DiscordError>> => {
+    const result = await Result.tryPromise({
+      try: () =>
+        rest.delete(`/channels/${channelId}/messages/${messageId}`, {
+          signal: AbortSignal.timeout(30_000),
+        }),
       catch: toDiscordError("delete discord message"),
     });
+    if (
+      Result.isOk(result) ||
+      (result.error instanceof UpstreamError && result.error.status === 404)
+    )
+      return Result.ok(undefined);
+    return result;
+  };
 }
 
+/** Use the gateway client's rate limit manager for every render request. */
 export function createDiscordRest(rest: RestClient) {
   return {
     syncAttachments: attachmentSync(rest),
@@ -140,13 +120,7 @@ export function createDiscordRest(rest: RestClient) {
         catch: toDiscordError("edit discord message"),
       }),
 
-    /**
-     * Take the controls off a message without touching what it says.
-     *
-     * `content` is omitted from the body rather than sent as `""` — Discord
-     * leaves an absent field alone, and the text here is a record of a decision
-     * that something else already wrote.
-     */
+    /** Omit content so Discord preserves the decision text when removing controls. */
     clearComponents: async (
       channelId: string,
       messageId: string,
@@ -168,7 +142,7 @@ export function createDiscordRest(rest: RestClient) {
       channelId: string,
       messageId: string,
       content: string,
-      nonce?: string,
+      nonce: string,
       components: NonNullable<RESTPostAPIChannelMessageJSONBody["components"]> = [],
     ): Promise<Result<PostedMessage, DiscordError>> => {
       const created = await Result.tryPromise({
@@ -179,7 +153,8 @@ export function createDiscordRest(rest: RestClient) {
               components,
               message_reference: { message_id: messageId, fail_if_not_exists: false },
               allowed_mentions: { parse: [] },
-              ...(nonce === undefined ? {} : { nonce, enforce_nonce: true as const }),
+              nonce,
+              enforce_nonce: true,
             },
             signal: AbortSignal.timeout(30_000),
           }),

@@ -1,9 +1,8 @@
-import type { GetTeamStylesResponse } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
-import { summarizeStyle } from "../../constants.ts";
+import { teamStyles } from "../../responses.ts";
 
 export const list_team_styles = defineTool({
   description: "List published styles (colors, text, effects, grids) across the team. Paginated.",
@@ -18,12 +17,11 @@ export const list_team_styles = defineTool({
     if (cursor) params.set("after", cursor);
     const qs = params.toString();
 
-    const data = await figma.get<GetTeamStylesResponse>(
+    const result = await figma.request(
+      "GET",
       `/v1/teams/${figma.teamId}/styles${qs ? `?${qs}` : ""}`,
+      teamStyles,
     );
-    return {
-      styles: data.meta.styles.map(summarizeStyle),
-      cursor: data.meta.cursor,
-    };
+    return result.map((data) => data.meta);
   },
 });

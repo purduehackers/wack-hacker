@@ -12,7 +12,10 @@ export const delete_dev_resource = defineTool({
     dev_resource_id: z.string().describe("The dev resource ID to delete"),
   }),
   execute: async ({ file_key, dev_resource_id }) => {
-    await figma.delete(`/v1/files/${file_key}/dev_resources/${dev_resource_id}`);
-    return { deleted: true };
+    const result = await figma.confirm(
+      "DELETE",
+      `/v1/files/${file_key}/dev_resources/${dev_resource_id}`,
+    );
+    return result.map(() => ({ deleted: true }));
   },
 });

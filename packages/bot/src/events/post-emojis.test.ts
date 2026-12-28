@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 
 import { Experimental_DecisionMockModelV4 as DecisionMockModelV4 } from "ai/test";
 import data from "emojibase-data/en/data.json";
@@ -200,50 +200,34 @@ describe("post emoji image scoring", () => {
 
 describe("post emoji empty inputs and failures", () => {
   test("skips inference for bare links without a preview", async () => {
-    const model = new DecisionMockModelV4({
-      doDecide: async () => {
-        throw new Error("Unexpected inference for a bare link");
-      },
-    });
+    const doDecide = mock(scoredModel({}).doDecide);
+    const model = new DecisionMockModelV4({ doDecide });
     const text = "https://example.org/one\n<https://example.org/two>";
     expect(await selectPostEmojis({ text, kind: "checkpoint" }, model)).toEqual([]);
+    expect(doDecide).not.toHaveBeenCalled();
   });
 
   test("rejects incomplete batches rather than ranking partial data", async () => {
     const model = new DecisionMockModelV4({
       doDecide: async () => ({ answers: {}, warnings: [] }),
     });
-    expect(await rejected(selectPostEmojis({ text: "scarf", kind: "ship" }, model))).toContain(
+    await expect(selectPostEmojis({ text: "scarf", kind: "ship" }, model)).rejects.toThrow(
       "exactly one answer for every question",
     );
   });
 
   test("rejects invalid scores", async () => {
-    expect(
-      await rejected(
-        selectPostEmojis({ text: "scarf", kind: "ship" }, scoredModel({ "🧶": Number.NaN })),
-      ),
-    ).toContain("score must be in");
+    await expect(
+      selectPostEmojis({ text: "scarf", kind: "ship" }, scoredModel({ "🧶": Number.NaN })),
+    ).rejects.toThrow("score must be in");
   });
 
   test("surfaces provider failures without fallback reactions", async () => {
     const model = new DecisionMockModelV4({
-      doDecide: async () => {
-        throw new Error("provider unavailable");
-      },
+      doDecide: mock(scoredModel({}).doDecide).mockRejectedValue(new Error("provider unavailable")),
     });
-    expect(await rejected(selectPostEmojis({ text: "scarf", kind: "ship" }, model))).toContain(
+    await expect(selectPostEmojis({ text: "scarf", kind: "ship" }, model)).rejects.toThrow(
       "provider unavailable",
     );
   });
 });
-
-async function rejected(promise: Promise<unknown>): Promise<string> {
-  try {
-    await promise;
-  } catch (cause) {
-    if (cause instanceof Error) return cause.message;
-    throw cause;
-  }
-  throw new Error("Expected a rejected promise");
-}

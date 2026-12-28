@@ -1,3 +1,4 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
@@ -14,7 +15,7 @@ export const list_project_items = defineTool({
     after: z.string().optional().describe("Cursor for pagination"),
   }),
   execute: async ({ project_number, first, after }) => {
-    const { organization } = decodeGraphql(
+    const project = decodeGraphql(
       listProjectItemsResponseSchema,
       await octokit().graphql(
         `query($org: String!, $number: Int!, $first: Int!, $after: String) {
@@ -51,7 +52,8 @@ export const list_project_items = defineTool({
         },
       ),
     );
-    const items = organization.projectV2.items;
+    if (Result.isError(project)) return project;
+    const items = project.value.organization.projectV2.items;
     return JSON.stringify({
       items: items.nodes.map((n) => ({
         id: n.id,

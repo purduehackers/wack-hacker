@@ -1,10 +1,11 @@
-/** Durable scheduled-task storage and atomic libSQL lease settlement. */
+/** @fileoverview Durable scheduled-task storage and atomic libSQL lease settlement. */
 
 import { createHash } from "node:crypto";
 
 import type { Db, scheduledTasks } from "@repo/shared/db";
 import { InvalidInput, InvariantViolated, messageOf, Transient } from "@repo/shared/errors";
-import { Result } from "@repo/shared/result";
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { Cron } from "croner";
 import { z } from "zod";
 
@@ -46,7 +47,7 @@ export type CreateRecurringSchedule = CreateScheduleBase & {
 export type CreateScheduleInput = CreateOnceSchedule | CreateRecurringSchedule;
 
 type NormalizeSqlNull<Shape, Keys extends keyof Shape> = Omit<Shape, Keys> & {
-  readonly [Key in Keys]?: Exclude<Shape[Key], null>;
+  [Key in Keys]?: Exclude<Shape[Key], null>;
 };
 
 type ScheduledTaskViewRow = Pick<
@@ -70,9 +71,9 @@ type ScheduledTaskViewRow = Pick<
 
 type ScheduledTaskViewNullable = "cron" | "lastDispatchedAt" | "lastError" | "timezone";
 
-export type ScheduledTaskView = Readonly<
-  NormalizeSqlNull<ScheduledTaskViewRow, ScheduledTaskViewNullable>
->;
+type TaskViewFields = NormalizeSqlNull<ScheduledTaskViewRow, ScheduledTaskViewNullable>;
+
+export type ScheduledTaskView = Readonly<TaskViewFields>;
 
 type ClaimedScheduleRow = Pick<
   ScheduledTaskRow,
@@ -92,12 +93,12 @@ type ClaimedScheduleRow = Pick<
 
 type ClaimedScheduleNullable = "cron" | "memberRoles" | "timezone";
 
-export type ClaimedSchedule = Readonly<
-  NormalizeSqlNull<ClaimedScheduleRow, ClaimedScheduleNullable> & {
-    leaseToken: string;
-    occurrenceId: string;
-  }
->;
+type ClaimFields = NormalizeSqlNull<ClaimedScheduleRow, ClaimedScheduleNullable> & {
+  leaseToken: string;
+  occurrenceId: string;
+};
+
+export type ClaimedSchedule = Readonly<ClaimFields>;
 
 export interface ClaimDueOptions {
   readonly leaseForMs: number;
@@ -146,25 +147,13 @@ function invalidRow(field: string, detail: string): InvariantViolated {
   });
 }
 
-function causeDetail(cause: unknown): string {
-  return messageOf(cause);
-}
-
-function isLibsqlNull<T>(value: T | null): value is null {
-  return value === null;
-}
-
-/** libSQL models SQL NULL as `null`; `undefined` is not a bindable `InValue`. */
-// oxlint-disable-next-line unicorn/no-null -- sole SQL NULL bind argument in this module
-const SQL_NULL = null;
-
 function generatedString(
   generate: () => string,
   invariant: string,
 ): Result<string, InvariantViolated> {
   return Result.try({
     try: generate,
-    catch: (cause) => new InvariantViolated({ invariant, detail: causeDetail(cause) }),
+    catch: (cause) => new InvariantViolated({ invariant, detail: messageOf(cause) }),
   });
 }
 
@@ -182,7 +171,7 @@ function execute(
 ): Promise<Result<LibsqlResult, Transient>> {
   return Result.tryPromise({
     try: () => client.execute(statement),
-    catch: (cause) => new Transient({ operation, detail: causeDetail(cause) }),
+    catch: (cause) => new Transient({ operation, detail: messageOf(cause) }),
   });
 }
 
@@ -199,12 +188,7 @@ const taskIdSchema = z.uuid();
 /** Written only by `iso()`, from `Date.prototype.toISOString`. */
 const anchorSchema = z.iso.datetime();
 
-/**
- * `scheduled_tasks_shape_check` in the durable schema already forbids the two
- * mismatched combinations, so the discriminated union restates the SQL CHECK
- * rather than adding a rule: `once` carries neither cron nor timezone,
- * `recurring` carries both.
- */
+/** The SQL constraint requires cron and timezone together for recurring schedules only. */
 const onceShape = {
   scheduleType: z.literal(ONCE),
   cron: z.null(),
@@ -216,11 +200,7 @@ const recurringShape = {
   timezone: z.string(),
 };
 
-/**
- * Elements stay bare strings. The column is documented as an advisory
- * creation-time snapshot, and a claim batch aborts on the first undecodable
- * row, so a stricter element format would let one odd row stall the dispatcher.
- */
+/** Keep advisory roles as strings so a legacy role ID cannot stall a claim batch. */
 const memberRolesJsonSchema = jsonCodec(z.array(z.string()));
 
 const taskViewBaseShape = {
@@ -245,13 +225,14 @@ const taskViewRowSchema = z
     z.strictObject({ ...taskViewBaseShape, ...onceShape }),
     z.strictObject({ ...taskViewBaseShape, ...recurringShape }),
   ])
-  .transform(({ cron, timezone, lastError, lastDispatchedAt, ...view }) => ({
-    ...view,
-    ...(isLibsqlNull(cron) ? {} : { cron }),
-    ...(isLibsqlNull(timezone) ? {} : { timezone }),
-    ...(isLibsqlNull(lastError) ? {} : { lastError }),
-    ...(isLibsqlNull(lastDispatchedAt) ? {} : { lastDispatchedAt }),
-  })) satisfies z.ZodType<ScheduledTaskView>;
+  .transform(({ cron, timezone, lastError, lastDispatchedAt, ...view }) => {
+    const fields: TaskViewFields = view;
+    if (cron !== null) fields.cron = cron;
+    if (timezone !== null) fields.timezone = timezone;
+    if (lastError !== null) fields.lastError = lastError;
+    if (lastDispatchedAt !== null) fields.lastDispatchedAt = lastDispatchedAt;
+    return fields;
+  }) satisfies z.ZodType<ScheduledTaskView>;
 
 const claimedBaseShape = {
   id: taskIdSchema,
@@ -271,13 +252,16 @@ const claimedScheduleRowSchema = z
     z.strictObject({ ...claimedBaseShape, ...onceShape }),
     z.strictObject({ ...claimedBaseShape, ...recurringShape }),
   ])
-  .transform(({ cron, timezone, memberRoles, ...claim }) => ({
-    ...claim,
-    ...(isLibsqlNull(cron) ? {} : { cron }),
-    ...(isLibsqlNull(timezone) ? {} : { timezone }),
-    ...(isLibsqlNull(memberRoles) ? {} : { memberRoles }),
-    occurrenceId: scheduleOccurrenceId(claim.id, claim.nextRunAt),
-  })) satisfies z.ZodType<ClaimedSchedule>;
+  .transform(({ cron, timezone, memberRoles, ...claim }) => {
+    const fields: ClaimFields = {
+      ...claim,
+      occurrenceId: scheduleOccurrenceId(claim.id, claim.nextRunAt),
+    };
+    if (cron !== null) fields.cron = cron;
+    if (timezone !== null) fields.timezone = timezone;
+    if (memberRoles !== null) fields.memberRoles = memberRoles;
+    return fields;
+  }) satisfies z.ZodType<ClaimedSchedule>;
 
 function malformedRow(error: z.ZodError): InvariantViolated {
   const issue = error.issues[0];
@@ -316,7 +300,7 @@ function recurringNextRun(cron: string, timezone: string, after: Date): Result<D
         schedule.stop();
       }
     },
-    catch: (cause) => inputError("recurring schedule", causeDetail(cause)),
+    catch: (cause) => inputError("recurring schedule", messageOf(cause)),
   });
   if (Result.isError(computed)) return computed;
   const next = computed.value ?? undefined;
@@ -367,8 +351,8 @@ async function createTask(
 
     const timestamp = yield* iso(createdAt, "schedule creation time");
     const nextRunAt = yield* iso(nextRun, "schedule first run");
-    const cron = input.type === RECURRING ? input.cron : SQL_NULL;
-    const timezone = input.type === RECURRING ? input.timezone : SQL_NULL;
+    const cron = input.type === RECURRING ? input.cron : wireNull;
+    const timezone = input.type === RECURRING ? input.timezone : wireNull;
     const id = yield* generatedString(newId, "scheduled task IDs can be generated");
     const result = yield* Result.await(
       execute(client, "create scheduled task", {
@@ -386,8 +370,7 @@ async function createTask(
           input.description,
           AGENT,
           input.prompt,
-          // Encoded through the same codec that decodes it back at claim time.
-          z.encode(memberRolesJsonSchema, owner.memberRoles ?? []),
+          JSON.stringify(owner.memberRoles ?? []),
           input.type,
           cron,
           timezone,
@@ -399,9 +382,9 @@ async function createTask(
       }),
     );
     const row = result.rows[0];
-    return row === undefined
-      ? Result.err(invalidRow("insert", "scheduled task insert returned no row"))
-      : taskView(row);
+    if (row === undefined)
+      return Result.err(invalidRow("insert", "scheduled task insert returned no row"));
+    return Result.ok(yield* taskView(row));
   });
 }
 
@@ -650,12 +633,23 @@ function createScheduleStore(deps: ScheduleStoreDeps) {
 
 export type ScheduleStore = ReturnType<typeof createScheduleStore>;
 
-let defaultStore: Promise<ScheduleStore> | undefined;
+let defaultStore: Promise<Result<ScheduleStore, Transient>> | undefined;
 
-/** Defers Drizzle/libSQL loading until execution; Eve evaluates authored modules at discovery. */
-export function getScheduleStore(): Promise<ScheduleStore> {
-  defaultStore ??= Promise.all([import("@repo/shared/db"), import("../../env.ts")]).then(
-    ([{ getDb }, { tursoConfig }]) => createScheduleStore({ db: getDb(tursoConfig()) }),
-  );
-  return defaultStore;
+/** Defer database setup until after Eve discovery and allow retries after failed setup. */
+export async function getScheduleStore(): Promise<Result<ScheduleStore, Transient>> {
+  defaultStore ??= Result.tryPromise({
+    try: async () => {
+      const [{ getDb }, { tursoConfig }] = await Promise.all([
+        import("@repo/shared/db"),
+        import("../../env.ts"),
+      ]);
+      return createScheduleStore({ db: getDb(tursoConfig()) });
+    },
+    catch: (cause) =>
+      new Transient({ operation: "initialize schedule store", detail: messageOf(cause) }),
+  });
+  const current = defaultStore;
+  const result = await current;
+  if (Result.isError(result) && current === defaultStore) defaultStore = undefined;
+  return result;
 }

@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
+import { wireNull } from "@repo/shared/json";
+import { panic, Result } from "better-result";
 import { ChannelType, type ThreadChannel } from "discord.js";
 
 import {
@@ -72,12 +74,12 @@ function project(options: {
     client: { user: { id: "bot" } },
     guild: { members: { fetch: async () => ({ roles: { cache: new Set() } }) } },
     messages: { fetch: async () => messages },
-    send: async ({ content }: { content: string }) => {
+    send: mock(async ({ content }: { content: string }) => {
       sent.push(content);
       return { id: "reminder" };
-    },
+    }),
   };
-  if (!isPublicThread(thread)) throw new Error("Invalid forum fixture");
+  if (!isPublicThread(thread)) return panic("Invalid forum fixture");
   return { thread, sent };
 }
 
@@ -87,7 +89,7 @@ function memory(disabled: string[] = []) {
   return {
     sismember: async (_set: string, id: string) => Number(off.has(id)),
     set: async (claim: string, _value: unknown, options?: { nx?: boolean }) => {
-      if (options?.nx && claimed.has(claim)) return undefined;
+      if (options?.nx && claimed.has(claim)) return wireNull;
       claimed.add(claim);
       return "OK";
     },
@@ -172,7 +174,9 @@ test("the disable hint names the notifications command", () => {
 test("the 6 pm ping goes to the project thread only when today is still open", async () => {
   const now = () => Date.parse("2026-12-21T18:00:00-05:00");
   const open = project({ created: Date.parse("2026-12-21T12:00:00-05:00") });
-  expect(await remindThread(open.thread, { redis: memory(), bridge, now })).toBe(true);
+  expect(await remindThread(open.thread, { redis: memory(), bridge, now })).toEqual(
+    Result.ok(true),
+  );
   expect(open.sent[0]).toContain(`<@${OWNER}>`);
   expect(open.sent[0]).toContain("12 hours left to commit today");
   expect(open.sent[0]).toContain("<t:");
@@ -182,8 +186,38 @@ test("the 6 pm ping goes to the project thread only when today is still open", a
     created: Date.parse("2026-12-21T12:00:00-05:00"),
     posts: [{ id: "today", posted: Date.parse("2026-12-21T15:00:00-05:00"), marked: true }],
   });
-  expect(await remindThread(done.thread, { redis: memory(), bridge, now })).toBe(false);
+  expect(await remindThread(done.thread, { redis: memory(), bridge, now })).toEqual(
+    Result.ok(false),
+  );
   expect(done.sent).toEqual([]);
+});
+
+test("publishing opt-out blocks reminders even when notifications are enabled", async () => {
+  const { thread, sent } = project({ created: Date.parse("2026-12-21T12:00:00-05:00") });
+  const optedOut = mock(async (id: string) => id === OWNER);
+  const result = await remindThread(thread, {
+    redis: memory(),
+    bridge: { ...bridge, optedOut },
+    now: () => Date.parse("2026-12-21T18:00:00-05:00"),
+  });
+  expect(result).toEqual(Result.ok(false));
+  expect(optedOut).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual([]);
+});
+
+test("a failed send releases the claim for one successful retry that day", async () => {
+  const { thread, sent } = project({ created: Date.parse("2026-12-21T12:00:00-05:00") });
+  const deps = { redis: memory(), bridge, now: () => Date.parse("2026-12-21T18:00:00-05:00") };
+  thread.send.mockRejectedValueOnce(new Error("Discord unavailable"));
+  const failed = await remindThread(thread, deps);
+  expect(failed).toMatchObject({
+    status: "error",
+    error: { _tag: "Transient", detail: "Discord unavailable" },
+  });
+  expect(sent).toEqual([]);
+  expect(await remindThread(thread, deps)).toEqual(Result.ok(true));
+  expect(await remindThread(thread, deps)).toEqual(Result.ok(false));
+  expect(sent).toHaveLength(1);
 });
 
 test("after two missed days the ping includes the disable hint", async () => {
@@ -196,12 +230,14 @@ test("after two missed days the ping includes the disable hint", async () => {
       now,
       commandId: "123456789012345678",
     }),
-  ).toBe(true);
+  ).toEqual(Result.ok(true));
   expect(idle.sent[0]).toContain("-# HINT:");
   expect(idle.sent[0]).toContain("</commit-overflow notifications:123456789012345678>");
   expect(idle.sent[0]).toContain("enable:false");
 
   const disabled = project({ created: Date.parse("2026-12-21T12:00:00-05:00") });
-  expect(await remindThread(disabled.thread, { redis: memory([OWNER]), bridge, now })).toBe(false);
+  expect(await remindThread(disabled.thread, { redis: memory([OWNER]), bridge, now })).toEqual(
+    Result.ok(false),
+  );
   expect(disabled.sent).toEqual([]);
 });

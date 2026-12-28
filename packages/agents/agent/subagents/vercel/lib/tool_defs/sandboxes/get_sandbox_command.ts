@@ -12,9 +12,9 @@ export const get_sandbox_command = defineTool({
     command_id: z.string(),
   }),
   execute: async ({ sandbox_id, command_id }) => {
-    const result = await vercel().sandboxes.getCommand({
+    const result = await vercel().sandboxes.getSessionCommand({
       ...TEAM,
-      sandboxId: sandbox_id,
+      sessionId: sandbox_id,
       cmdId: command_id,
     });
     return JSON.stringify(result);

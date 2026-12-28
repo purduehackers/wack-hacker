@@ -12,7 +12,7 @@ export const update_global_config = defineTool({
     slug: z.string(),
   }),
   execute: async ({ global_config_id, slug }) => {
-    const result = await vercel().edgeConfig.updateEdgeConfig({
+    const result = await vercel().globalConfig.updateEdgeConfig({
       ...TEAM,
       edgeConfigId: global_config_id,
       requestBody: { slug },

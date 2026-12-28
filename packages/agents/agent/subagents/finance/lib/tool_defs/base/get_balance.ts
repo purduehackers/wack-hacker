@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { hcbGet, hcbOrgSlug } from "../../client.ts";
-import { hcbOrganizationSchema, type HcbOrganization } from "../../constants.ts";
+import { hcbFields, hcbOrganizationSchema } from "../../records.ts";
 
 export const get_balance = defineTool({
   description:
@@ -10,17 +10,15 @@ export const get_balance = defineTool({
   access: { risk: "read" },
   input: z.strictObject({}),
   execute: async () => {
-    const data: HcbOrganization = await hcbGet(
-      `/organizations/${hcbOrgSlug()}`,
-      undefined,
-      hcbOrganizationSchema,
-    );
-    const balances = data.balances ?? {};
-    return {
-      balance_cents: balances.balance_cents,
-      fee_balance_cents: balances.fee_balance_cents,
-      incoming_balance_cents: balances.incoming_balance_cents,
-      total_raised_cents: balances.total_raised,
-    };
+    const result = await hcbGet(`/organizations/${hcbOrgSlug()}`, undefined, hcbOrganizationSchema);
+    return result.map((data) => {
+      const balances = data.balances ?? {};
+      return hcbFields({
+        balance_cents: balances.balance_cents,
+        fee_balance_cents: balances.fee_balance_cents,
+        incoming_balance_cents: balances.incoming_balance_cents,
+        total_raised_cents: balances.total_raised,
+      });
+    });
   },
 });

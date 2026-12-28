@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
-import { rejects } from "node:assert/strict";
+import { expect, mock, test } from "bun:test";
 
+import { Transient } from "@repo/shared/errors";
+import { panic, Result } from "better-result";
 import { MessageFlags, RESTJSONErrorCodes, Routes } from "discord-api-types/v10";
 import { DiscordAPIError } from "discord.js";
 
@@ -24,12 +25,12 @@ const source: SocialSource = {
   name: "Instagram",
   profileUrl: "https://www.instagram.com/purduehackers/",
   history: "paginated",
-  read: async () => [post],
+  read: async () => Result.ok([post]),
 };
 
 type Failure = "send-response" | "publish-rejected" | "publish-response" | "completion-save";
 
-function harness(failure?: Failure) {
+function harness(failure?: Failure | "initial-save" | "access") {
   let state: SocialState = {
     version: 1,
     account: source.account,
@@ -48,19 +49,22 @@ function harness(failure?: Failure) {
   }[] = [];
   const operations: string[] = [];
   let failed = false;
-  const failOnce = (at: Failure) => {
-    if (failure === at && !failed) {
-      failed = true;
-      throw new Error(`simulated ${at}`);
-    }
+  const failOnce = (at: typeof failure) => {
+    if (failure !== at || failed) return false;
+    failed = true;
+    return true;
   };
+  const rejected = mock(async () => undefined).mockRejectedValue(new Error(`simulated ${failure}`));
   const lease: SocialLease = {
-    load: async () => structuredClone(state),
+    load: async () => Result.ok(structuredClone(state)),
     save: async (next) => {
-      if (next.pending.length === 0) failOnce("completion-save");
+      if (failOnce(next.pending.length === 0 ? "completion-save" : "initial-save")) {
+        return Result.err(new Transient({ operation: "lease", detail: "save failed" }));
+      }
       state = structuredClone(next);
+      return Result.ok();
     },
-    renew: async () => {},
+    renew: async () => Result.ok(),
   };
   const delivery = createSocialDelivery(
     {
@@ -81,17 +85,17 @@ function harness(failure?: Failure) {
               embeds: [{ url: post.url }],
             };
             messages.unshift(message);
-            failOnce("send-response");
+            if (failOnce("send-response")) return rejected();
             return structuredClone(message);
           }
           const message = messages.find(
             (entry) => route === Routes.channelMessageCrosspost(CHANNEL, entry.id),
           );
-          if (message === undefined) throw new Error(`unexpected route: ${route}`);
+          if (message === undefined) return panic(`unexpected route: ${route}`);
           operations.push("publish");
-          failOnce("publish-rejected");
+          if (failOnce("publish-rejected")) return rejected();
           message.flags |= MessageFlags.Crossposted;
-          failOnce("publish-response");
+          if (failOnce("publish-response")) return rejected();
           return structuredClone(message);
         },
       },
@@ -99,6 +103,9 @@ function harness(failure?: Failure) {
     CHANNEL,
     async () => {
       operations.push("guard");
+      if (failOnce("access"))
+        return Result.err(new Transient({ operation: "access", detail: "expired" }));
+      return Result.ok();
     },
   );
   return {
@@ -111,7 +118,7 @@ function harness(failure?: Failure) {
 
 test("delivery sends and publishes before removing the pending post", async () => {
   const check = harness();
-  await check.run();
+  expect(await check.run()).toEqual(Result.ok());
   expect(check.operations).toEqual(["guard", "send", "guard", "publish"]);
   expect(check.messages).toHaveLength(1);
   expect(check.messages[0]?.flags).toBe(MessageFlags.Crossposted);
@@ -126,13 +133,13 @@ const failures: Failure[] = [
 ];
 test.each(failures)("a lost %s is recovered without another message", async (failure) => {
   const check = harness(failure);
-  await rejects(check.run(), { message: `simulated ${failure}` });
+  expect(await check.run()).toMatchObject({ status: "error", error: { _tag: "Transient" } });
   expect(check.state().pending).toHaveLength(1);
   expect(check.state().pending[0]?.attempts).toBe(1);
   const beforeRetry = check.operations.length;
-  await check.run(NOW + 59_999);
+  expect(await check.run(NOW + 59_999)).toEqual(Result.ok());
   expect(check.operations).toHaveLength(beforeRetry);
-  await check.run(NOW + 60_000);
+  expect(await check.run(NOW + 60_000)).toEqual(Result.ok());
   expect(check.messages).toHaveLength(1);
   expect(check.messages[0]?.flags).toBe(MessageFlags.Crossposted);
   expect(check.state().pending).toHaveLength(0);
@@ -141,6 +148,16 @@ test.each(failures)("a lost %s is recovered without another message", async (fai
     failure === "publish-rejected" ? 2 : 1,
   );
 });
+
+test.each(["initial-save", "access"] as const)(
+  "a failed %s prevents any Discord write",
+  async (failure) => {
+    const check = harness(failure);
+    expect(await check.run()).toMatchObject({ status: "error", error: { _tag: "Transient" } });
+    expect(check.messages).toHaveLength(0);
+    expect(check.state().pending).toHaveLength(1);
+  },
+);
 
 test.each([
   RESTJSONErrorCodes.ThisMessageWasAlreadyCrossposted,
@@ -159,18 +176,16 @@ test.each([
       user: { id: BOT },
       rest: {
         get: async () => [],
-        post: async () => {
-          throw error;
-        },
+        post: mock(async () => undefined).mockRejectedValue(error),
       },
     },
     CHANNEL,
-    async () => {},
+    async () => Result.ok(),
   );
   const publishing = delivery.publish({ id: "message-id", flags: 0 });
   if (code === RESTJSONErrorCodes.ThisMessageWasAlreadyCrossposted) {
-    expect(await publishing).toBeUndefined();
+    expect(await publishing).toEqual(Result.ok());
   } else {
-    await rejects(publishing, error);
+    expect(await publishing).toMatchObject({ status: "error", error: { _tag: "Transient" } });
   }
 });

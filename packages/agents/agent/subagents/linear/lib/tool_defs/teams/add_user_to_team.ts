@@ -1,3 +1,4 @@
+import { wireNull } from "@repo/shared/json";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
@@ -19,8 +20,7 @@ export const add_user_to_team = defineTool({
     const membership = await payload.teamMembership;
     return JSON.stringify({
       success: payload.success,
-      // oxlint-disable-next-line unicorn/no-null -- Linear absence is part of the tool output
-      membershipId: membership?.id ?? null,
+      membershipId: membership?.id ?? wireNull,
       teamId: team_id,
       userId: user_id,
     });

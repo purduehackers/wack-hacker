@@ -1,13 +1,3 @@
-/**
- * The only thing that writes authorization challenges.
- *
- * A challenge — an OAuth consent, a device code — is stored rather than kept in
- * agent state because the button that resolves it is clicked in the bot process,
- * which cannot read that state. The index exists so the pair can be cleaned up
- * together: a challenge key alone is unreachable once the turn that knew its id
- * is gone.
- */
-
 import type { RedisClient } from "../../redis/client.ts";
 import type { AuthorizationChallenge } from "../../wire.ts";
 import { authorizationChallengeKey, authorizationIndexKey } from "../keys.ts";
@@ -31,6 +21,10 @@ if redis.call("SCARD", KEYS[2]) == 0 then redis.call("DEL", KEYS[2]) end
 return 1
 `;
 
+/**
+ * Share consent challenges with the bot, which cannot read agent state.
+ * The dispatch index lets cleanup find each challenge after the turn ends.
+ */
 export class AuthorizationWriter {
   private readonly redis: Pick<RedisClient, "eval">;
 

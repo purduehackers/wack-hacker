@@ -122,6 +122,10 @@ The command uses the shortener API through the shared Eden client. Set `PHACK_TO
 The Sandbox supervisor forwards both variables. Keep `VERCEL_API_TOKEN` for `/hack-night`, which updates a separate config store.
 Before rollout, configure `PHACK_TOKEN` on the agent deployment and standalone bot hosts, then rebuild the bot image.
 
+## Badge submissions
+
+The optional [badge command](../../docs/plans/badge-discord.md) accepts SVG artwork in badge threads. The workshop owns confirmation, stock and publication.
+
 ## Commit Overflow
 
 Set `COMMIT_OVERFLOW_SECRET` to the same random signing key as the [website](https://github.com/purduehackers/commit-overflow-website). Leave it unset to disable forum sync, roles and pins. The supervisor forwards it to the bot at startup. The bot needs no ID or Turso credentials. At launch, enable the GitHub repository variable `REGISTER_COMMIT_OVERFLOW=true` for the regular guild registration job to include `/commit-overflow view [user]` and `/commit-overflow notifications [enable]`. View shows a member their Commit Overflow profile as a public embed in the channel, the same card the agent shows. Only admins can pass `user` to look up someone else. Against a site deploy without the `profile` read, it falls back to a link, update count and days toward the badge. Notifications default on. `/commit-overflow notifications enable:false` stops the daily ping; `enable:true` turns it back on.

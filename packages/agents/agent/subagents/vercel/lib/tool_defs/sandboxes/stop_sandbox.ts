@@ -9,9 +9,9 @@ export const stop_sandbox = defineTool({
   access: { risk: "destructive" },
   input: z.strictObject({ sandbox_id: z.string() }),
   execute: async ({ sandbox_id }) => {
-    const result = await vercel().sandboxes.stopSandbox({
+    const result = await vercel().sandboxes.stopSession({
       ...TEAM,
-      sandboxId: sandbox_id,
+      sessionId: sandbox_id,
     });
     return JSON.stringify(result);
   },

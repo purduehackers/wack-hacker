@@ -19,51 +19,28 @@ entry/exit path. It has no discord.js dependency and cannot read the bot token.
 
 ## Eve primitives used directly
 
-| Eve primitive                    | Project use                                                                 |
-| -------------------------------- | --------------------------------------------------------------------------- |
-| `defineAgent`                    | Root agent and concrete delegated agents                                    |
-| `defineChannel` + `POST`         | Authenticated Discord message/interaction/reset routes and lifecycle events |
-| `defineState`                    | Durable channel/code-workspace state with plain-JSON initializers           |
-| `defineDynamic`                  | Current-auth subagent, skill, and tool catalogs rebuilt at lifecycle events |
-| `defineSkill`                    | Native skill instructions loaded by Eve's framework `load_skill`            |
-| `defineTool`                     | Strict schema, approval callback, inline replayable executor                |
-| `disableTool`                    | Removes unsafe built-in sandbox capabilities                                |
-| `defineSchedule`                 | Once-per-minute durable schedule dispatch tick                              |
-| `defineSandbox` + Vercel backend | Eve-owned code subagent environment lifecycle                               |
+| Eve primitive            | Project use                                                                        |
+| ------------------------ | ---------------------------------------------------------------------------------- |
+| `defineAgent`            | Root agent and concrete delegated agents                                           |
+| `defineChannel` + `POST` | Authenticated Discord message/interaction/reset routes and lifecycle events        |
+| `defineDynamic`          | Resolves subagents, skills, tools and instructions before each ordinary model call |
+| `defineSkill`            | Returns instructions that Eve can load through `eve__skill`                        |
+| `defineTool`             | Declares input schemas, approval policies and inline executors                     |
+| `disableTool`            | Disables the generic root-copy `agent` tool                                        |
+| `defineSchedule`         | Once-per-minute durable schedule dispatch tick                                     |
 
-Project code does not reconstruct Eve's session, tool, or skill registries.
+## Framework tools
 
-## Framework default harness surface
+The root agent delegates to declared specialists. It disables Eve's generic
+`agent` tool. The root and each specialist explicitly add `ask_question`, `glob`,
+and `grep`. Eve supplies `eve__skill` when the session has skills to load.
 
-Native catalogs are not the complete model-facing tool set. Eve's default harness
-also supplies tools according to session resources:
-
-- `bash`, `read_file`, `write_file`, `glob`, and `grep` against the session's
-  Eve-owned `/workspace` sandbox;
-- app-runtime `web_fetch`, provider-managed `web_search`, durable `todo`, and
-  `ask_question` where the channel supports input;
-- root-only generic `agent` delegation in Eve, which this project explicitly
-  disables in favor of the 14 declared/dynamic subagents;
-- `load_skill` and connection discovery only when those resources exist.
-
-Every Eve agent gets a default sandbox unless it authors an override. The backend
-selection is hosted Vercel Sandbox, then local Docker, microsandbox, or just-bash
-according to availability. Sandbox application environment/credentials are not
-forwarded, but the default egress policy is `allow-all`. Root and ordinary
-provider subagents do not currently disable or restrict all default
-shell/file/web tools. Therefore their effective surface is broader than the 726
-project provider tools.
-
-Treat framework defaults as real capabilities during threat modeling and policy
-review; provider catalog parity does not count them. They also do not pass
-through the project's role descriptors, public-user budget, confirmation policy,
-or Turso action audit. Eve's own availability/approval rules apply instead. A
-public or scheduled root session can therefore use an available default even
-when a comparable project-authored tool would be hidden, audited, or denied.
-Sandbox app credentials are absent, and Eve's app-runtime `web_fetch` has its own
-private-address/stream-size protections, but sandbox shell egress remains the
-default allow-all network surface. Root `sleep`/experimental Workflow are also
-outside the project descriptor spine.
+The [workspace](../operations/durable-bash.md) stores files in Turso. The
+authored `bash` and `write_file` workflows require organizer access from every
+participant and check it again at execution. File replacement needs a matching
+digest. The native `edit_file` tool is disabled. Eve provides `read_file`,
+`glob`, `grep` and `web_fetch` outside the provider catalog.
+The root's `web_search` is a project tool with its own authorization checks.
 
 ## Session and auth lifecycle
 
@@ -108,16 +85,32 @@ flowchart LR
 
 ## Native subagents and catalogs
 
-The root rebuilds the subagent map from the current Discord identity on every turn. Run `bun run check:capabilities` to check all 14 provider domains, 726 tools and 118 skills.
+Before each ordinary model call, the root rebuilds the subagent list from
+`session.auth.current`. Commit Overflow is available to members. Saving and
+unsaving a post require its owner or an organizer. Every other specialist
+requires at least the organizer role. Tools and skills can further restrict
+access.
 
-[Alexandria](../../packages/agents/agent/lib/alexandria/alexandria.md) is a read-only root tool with nine on-demand skills. It requires the requesting member’s Organizers role in a live Purdue Hackers chat. Replies are visible to everyone who can read the destination. Set `ALEXANDRIA_WACK_TOKEN` on both services and configure the Alexandria reader.
+The root uses [Alexandria](../../packages/agents/agent/lib/alexandria/alexandria.md)
+directly for organizer history. The read-only archive tool and its nine skills
+require the Organizers role in a live Purdue Hackers Discord chat. A scheduled
+turn or a second-party approval cannot grant archive access. Configure the
+Alexandria reader and set `ALEXANDRIA_WACK_TOKEN` on the agent and the reader.
+Everyone who can read the destination can see the answer and its source links.
+
+The [direct catalog](../../packages/agents/README.md#direct-provider-access)
+also makes authorized provider tools and skills discoverable from the root.
+Both paths use the same role and approval checks.
+
+The migration baseline covers 14 specialists, 726 tools and 118 skills. Run
+`bun run check:capabilities` in `packages/agents` for the current totals.
 
 | Domain          | Tools | Skills |
 | --------------- | ----: | -----: |
 | Buffer          |    50 |     10 |
-| Commit Overflow |     6 |      2 |
 | Cloudflare      |    29 |      5 |
 | CMS             |    54 |      6 |
+| Commit Overflow |     6 |      2 |
 | Discord         |    68 |     14 |
 | Figma           |    33 |      7 |
 | Finance         |    16 |      6 |
@@ -148,29 +141,19 @@ subagents/<domain>/
 
 ### Skill lifecycle
 
-At the catalog lifecycle event, current auth is evaluated and an authorized map
-of `defineSkill` values is returned. Eve owns the `load_skill` tool and adds the
-selected instructions to context. Repeated loads and removal on later downgrade
-are framework behavior. No repository check currently exercises them: the
-compiled lifecycle canary that did was removed with the test suite, so a change
-to a catalog resolver must be verified by hand.
+The `skills/catalog.ts` resolver checks the caller's role against the
+specialist's minimum role and the skill's own requirements. Eve advertises
+the resulting map and loads a selected skill through `eve__skill`.
+Loading a skill adds instructions only. The tool resolver checks access
+independently before each model call. Approval and execution check it again.
 
-Loading a skill never grants authority. It does not mutate a local tool registry
-or become an authorization record. Tool visibility is independently rebuilt from
-current auth on `step.started`, then approval and execution re-evaluate.
+### Dynamic tools and replay
 
-### Replay constraint
-
-Eve 0.31.3 reconstructs dynamic tools by scanning authored source syntax.
-Consequently every integration tool catalog keeps:
-
-- an inline `defineDynamic` expression;
-- direct inline `defineTool({ approval, execute })` calls;
-- the replayable `execute` closure at the definition site.
-
-The closure may delegate to shared policy/runtime code, but a factory may not hide
-`defineTool`. `scripts/check-serialization-boundaries.ts` also verifies tool
-executors and state initializers are guarded plain-JSON boundaries.
+Eve rebuilds dynamic tools after a restart. The project keeps each
+`defineTool` call inside its `defineDynamic` resolver so
+`scripts/check-serialization-boundaries.ts` can check the approval request,
+approval response and guarded execution callbacks directly. These callbacks
+delegate to the domain runtime using the tool name and current session.
 
 ## Capability descriptors
 
@@ -215,62 +198,40 @@ so silently converting confirmation to `none` would be an authorization bypass.
 
 ### 1. Discovery
 
-Dynamic catalogs call `visibleToolNames()` or the corresponding core/code policy
-adapter against `session.auth.current`. A role downgrade removes capabilities on
-the next resolver event. Provider credentials intentionally do not control the
-catalog.
+The tool resolvers call `visibleToolNames()` or the corresponding core policy
+adapter against `session.auth.current`. A role downgrade removes capabilities
+on the next model call. Provider credentials are checked at execution.
 
 ### 2. Approval
 
-`approvalForTool()`:
+The request callback calls `approvalForTool()` to check the requesting user,
+budget and effective policy, including the specialist's minimum role. A
+confirmation request or refusal creates an audit entry. A second-party request
+also writes a 15-minute Redis record tied to the originating session, call,
+requester, provider, tool, risk and minimum approver role.
 
-1. requires current principal;
-2. reads public budget when applicable;
-3. evaluates policy;
-4. audits denial or request;
-5. for second-party mode, writes a 15-minute Redis record bound to session ID,
-   call ID, requester, tool, risk, and minimum approver role;
-6. returns Eve `not-applicable`, `user-approval`, or explicit denial.
+The response callback calls `approvalResponseForTool()` before Eve accepts a
+decision. Self approval requires the original requester with sufficient current
+permissions. Second-party approval requires a different authorized person,
+the requester's refreshed roles, and a matching approval record.
 
 ### 3. Execution
 
-`executeTool()` never trusts prior discovery or approval alone:
+`executeTool()` verifies the tool name, checks any approval again using
+`ctx.approval.responder`, and re-evaluates policy. It checks provider
+configuration and validates input before running the operation. The result
+passes through the provider's projection and redaction logic and a plain-JSON
+check. The original requester owns the action. Audit records identify the
+approver in `decidedBy`.
 
-1. `requirePrincipal()` and `resolveExecutionAuthority()` obtain current
-   authority;
-2. second-party calls reread and verify the persisted policy, original requester,
-   distinct current approver, both current roles, tool/risk/session/call binding;
-3. policy executes again and rejects `!execute` or `approve=deny`;
-4. provider configuredness is checked;
-5. the tool's Zod input parses;
-6. provider operation executes;
-7. project output is projected/redacted and asserted as plain JSON;
-8. durable audit records Approved/Denied/Executed/Failed as appropriate.
+### Discord approval controls
 
-Second-party execution is designed to rebound to the requester, not the clicking
-approver; `decidedBy` preserves who approved it. The current Discord approval
-projection limitation below prevents some authored approval paths from reaching
-that execution stage.
-
-### Known Discord approval projection limitation
-
-`applyInputRequests()` currently requires an `ApprovalPolicyStore` record for
-every Eve `tool-approval`. The only writer, `putSecondParty()`, writes records
-only for second-party domain approvals. Consequently self-confirmed root schedule
-mutations, ordinary destructive provider tools, and code mutations have no
-record and fail render projection with `tool approval policy is unavailable`.
-
-There is also a child-session identity mismatch for second-party domain calls:
-the record is keyed by the child tool context's session ID, while the custom
-channel receives the proxied input request under the root session and passes that
-root ID to `applyInputRequests()`. The proxied authored event does not expose the
-child session ID. In current Discord sessions this can make the existing record
-unfindable. Question-style input does not take this branch.
-
-This is a current correctness limitation, not an authorization fallback: the
-adapter fails closed and leaves controls unchanged. A real root-to-subagent
-approval integration test and a revised identity/record contract are needed
-before these paths can be described as working end to end.
+`applyInputRequests()` addresses self approvals to the authenticated recipient.
+Only second-party approvals need a persisted policy. For delegated calls,
+`origin.sessionId` and `origin.call.callId` identify the child's approval record.
+The parent interaction ID routes the Discord answer back to Eve. A lookup
+error or a mismatched requester or tool leaves the previous controls intact.
+An absent or expired second-party record cannot authorize a provider action.
 
 ## Domain runtime
 
@@ -339,7 +300,7 @@ and trace ID.
 
 Audit availability is deliberately non-transactional with provider effects. An
 audit failure is counted/logged but cannot cause a completed destructive API
-call to be retried. Provider `actions.requested` hooks write deterministic Requested rows for tool
+call to be retried. Provider `call.requested` hooks write deterministic Requested rows for tool
 calls. Confirmation-gated domain approval also writes a generated Requested row,
 so one call can currently have two Requested records. A project-domain input
 that fails Zod after policy may have only the hook's Requested row: the executor
@@ -351,16 +312,17 @@ project sensitive requested input, execution input, outputs and errors to
 
 The root agent has project tools outside provider domains:
 
-| Tool                           | Access/behavior                                                                                                                                    |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `web_search`                   | Public read; configured search provider; no confirmation                                                                                           |
-| `resolve_organizer`            | Public read; Global Config-backed organizer lookup; no confirmation                                                                                |
-| `create_phack_link`            | Organizer write; creates an optional or random eight-character slug through the phack.rs API without replacing an existing link; no confirmation   |
-| `list_audit_log`               | Admin read of durable audit; no confirmation                                                                                                       |
-| `schedule_task`                | Intended organizer write with self approval and execution-time role recheck; currently affected by the Discord self-approval projection limitation |
-| `cancel_task`                  | Intended organizer write with self approval, owner scoping, execution-time role recheck; currently affected by the same limitation                 |
-| `list_scheduled_tasks`         | Authenticated Discord owner only; returns at most 50 owner rows                                                                                    |
-| `sleep`, experimental workflow | Eve lifecycle utilities; the generic root `agent` tool is explicitly disabled                                                                      |
+| Tool                   | Access/behavior                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `alexandria`           | Read-only archive search for members with the Organizers role in a live Purdue Hackers chat                                                      |
+| `web_search`           | Public read; configured search provider; no confirmation                                                                                         |
+| `resolve_organizer`    | Public read; Global Config-backed organizer lookup; no confirmation                                                                              |
+| `create_phack_link`    | Organizer write; creates an optional or random eight-character slug through the phack.rs API without replacing an existing link; no confirmation |
+| `list_audit_log`       | Admin read of durable audit; no confirmation                                                                                                     |
+| `schedule_task`        | Organizer write with self approval and an execution-time role check                                                                              |
+| `cancel_task`          | Organizer write with self approval, owner scoping and an execution-time role check                                                               |
+| `list_scheduled_tasks` | Authenticated Discord owner only; returns at most 50 owner rows                                                                                  |
+| `sleep`, `workflow`    | Eve lifecycle utilities; the generic root `agent` tool is explicitly disabled                                                                    |
 
 Core configuredness is checked at visibility and execution. Domain configuredness
 is deferred to execution to keep domain catalogs and skill evidence stable.
@@ -369,18 +331,13 @@ is deferred to execution to keep domain catalogs and skill evidence stable.
 
 ### Mutation authorization
 
-The intended mutation stack is: `approveScheduleMutation()` evaluates an
-organizer/write/self-confirmation descriptor; after a person approves,
-`requireScheduleMutationOwner()` runs current policy again in the executor, then
-`requireScheduleOwner()` derives Discord owner, render destination, and raw role
-IDs. A post-approval role downgrade therefore denies creation/cancellation.
-Today the Discord input projector cannot render that self approval because no
-approval-policy record exists, as described above; the execution-time protection
-is present but normal Discord use cannot reach it.
+`approveScheduleMutation()` evaluates the organizer role and self-confirmation
+policy. The executor calls `requireScheduleMutationOwner()` before creating or
+cancelling a schedule. `requireScheduleOwner()` derives the Discord owner,
+render destination and raw role IDs.
 
-Listing intentionally calls only `requireScheduleOwner()`: it is owner-scoped but
-not a mutation. SQL always includes `WHERE owner_id = ?`; organizer status does
-not grant access to someone else's tasks.
+Listing requires only `requireScheduleOwner()`. The query includes
+`WHERE owner_id = ?`, even for organizers.
 
 ### Storage model
 
@@ -442,50 +399,6 @@ directly before any owner fetch, so they do not revalidate current membership or
 role. Every row the model creates is `agent`; `message` remains a supported
 storage contract that no current writer produces.
 
-## Code subagent
-
-The code subagent is visible only to current admins. It runs in an Eve-owned,
-one-vCPU Vercel sandbox for at most 30 minutes with:
-
-- empty forwarded environment;
-- an explicit public source/package network policy;
-- a stable per-Eve-sandbox workspace;
-- one bound `purduehackers/<repo>` public checkout;
-- current-admin approval for checkout and every mutation.
-
-Those approval inputs are presently affected by the Discord projection
-limitation above, so this describes the executor boundary rather than a working
-Discord end-to-end path.
-
-Unsafe generic Eve tools (`bash`, `read_file`, `write_file`, `glob`, `grep`,
-`web_fetch`, and `web_search`) are disabled. Two dynamic project tools replace
-them, each resolved per step from `session.auth.current` and the workspace
-phase, so a non-admin sees neither:
-
-- `tools/code_task.ts` delegates one bounded instruction to a Codex agent
-  running in this session's sandbox — the one Eve provisions from
-  `subagents/code/sandbox.ts`, handed to the Codex adapter rather than letting it
-  create a second. It checks the repository out, edits it, and runs the
-  repository's own checks; it never commits, pushes, or opens a pull request.
-  Later calls resume the parked conversation against that same checkout.
-- `tools/post_finish.ts` exposes `code_post_finish`, which publishes from that
-  same checkout. It is offered only once `code_task` has parked one, since
-  otherwise there is nothing to publish.
-
-Both require current-admin approval on every call. Publication is terminal: once
-the workspace records one, `code_task` stops being offered and
-`decideCodeCapability` denies every capability except `code_post_finish` itself.
-
-Safety constraints include canonical repository confinement, symlink escape and
-secret-path rejection, no process environment forwarding, a fail-closed shell
-lexer, forbidden privilege/destructive/network-changing Git commands, command
-timeouts, combined output limits, file/tool size limits, UTF-8-safe truncation,
-and likely-secret redaction. Every replayable executor remains inline because of
-Eve's dynamic replay requirements.
-
-Eve's sandbox backend owns provisioning, reuse, and teardown. The command layer
-does not create or reattach infrastructure itself.
-
 ## Plain-JSON boundary
 
 Eve tool/state outputs must be data, not JavaScript runtime objects.
@@ -511,18 +424,10 @@ errors cross as explicit `{ ok: false, error: { tag, message, ... } }` data.
   including the count of integration catalogs that remain inline;
 - `eve build` and `eve info` — compilation and discovery diagnostics.
 
-CI runs the two scripts as separate steps; between them they report inventory
-counts and boundary counts only. TypeScript errors are reported by `bun run
-lint`, which is type-aware — there is no separate `tsc` pass.
+The capability check also compares access requirements and registry paths
+against `capabilities/migration-baseline.json`. Additions are allowed. Review
+`bun run check:capabilities --json` before updating the baseline.
 
-The capability surface is deliberately _not_ snapshotted. A `minRole` or
-instruction change is one line in a `skills/catalog.ts` and appears in the diff
-on its own; pinning a generated copy of it only adds a second file to update and
-invites regenerating past the change the pin was meant to surface.
-
-Skill and tool lifecycle behavior has no automated coverage. The compiled
-canaries that exercised native load, repeated load and downgrade removal on
-`defaultBackend()`, and two-step replay reconstruction were removed along with
-the repository test suite, and nothing in `bun run lint` or CI replaces
-them. Changes to a `skills/catalog.ts` resolver or to an inline `defineTool`
-executor must be verified by hand.
+For a runtime check, load a skill twice, change the caller's role, and confirm
+the same session no longer offers the restricted skill or its tools. Recheck
+a pending approval after a worker restart.

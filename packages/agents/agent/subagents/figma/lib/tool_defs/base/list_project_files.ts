@@ -1,9 +1,8 @@
-import type { GetProjectFilesResponse } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { figma } from "../../client.ts";
-import { summarizeFile } from "../../constants.ts";
+import { projectFiles, summarizeFile } from "../../responses.ts";
 
 export const list_project_files = defineTool({
   description:
@@ -13,7 +12,7 @@ export const list_project_files = defineTool({
     project_id: z.string().describe("The project ID"),
   }),
   execute: async ({ project_id }) => {
-    const data = await figma.get<GetProjectFilesResponse>(`/v1/projects/${project_id}/files`);
-    return data.files.map((f) => summarizeFile(f));
+    const result = await figma.request("GET", `/v1/projects/${project_id}/files`, projectFiles);
+    return result.map((data) => data.files.map((file) => summarizeFile(file)));
   },
 });

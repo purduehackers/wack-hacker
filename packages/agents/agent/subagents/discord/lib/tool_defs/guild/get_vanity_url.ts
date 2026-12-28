@@ -1,9 +1,10 @@
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
-import { Routes, type RESTGetAPIGuildVanityUrlResult } from "discord-api-types/v10";
+import { Routes } from "discord-api-types/v10";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { discordObject, discordRest } from "../../client.ts";
-import { empty, responseString } from "../../constants.ts";
+import { discordResponse, discordRest } from "../../client.ts";
+import { empty } from "../../constants.ts";
+import { vanitySchema } from "../../guild.ts";
 
 export const get_vanity_url = defineTool({
   access: { risk: "read" },
@@ -12,18 +13,19 @@ export const get_vanity_url = defineTool({
   input: empty,
   execute: async () => {
     const rest = discordRest();
-    const vanity = discordObject<RESTGetAPIGuildVanityUrlResult>(
+    return discordResponse(
+      vanitySchema,
       await rest.get(Routes.guildVanityUrl(DISCORD_GUILD_ID)),
       "get guild vanity URL",
+    ).map((vanity) =>
+      vanity.code === null
+        ? { configured: false }
+        : {
+            configured: true,
+            code: vanity.code,
+            url: `https://discord.gg/${vanity.code}`,
+            uses: vanity.uses,
+          },
     );
-    const code = responseString.safeParse(vanity.code).data;
-    return code === undefined
-      ? { configured: false }
-      : {
-          configured: true,
-          code,
-          url: `https://discord.gg/${code}`,
-          uses: vanity.uses,
-        };
   },
 });

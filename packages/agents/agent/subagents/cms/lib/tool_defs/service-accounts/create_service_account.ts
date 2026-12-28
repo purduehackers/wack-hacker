@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { payload, wrapPayloadError } from "../../client.ts";
-import { projectServiceAccount, serviceAccountFields } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { serviceAccountFields } from "../../constants.ts";
+import { projectServiceAccount } from "../../projections.ts";
 
 export const create_service_account = defineTool({
   description:
@@ -10,14 +11,10 @@ export const create_service_account = defineTool({
   access: { risk: "destructive" },
   input: z.strictObject(serviceAccountFields),
   execute: async ({ name, roles, revoked }) => {
-    try {
-      const doc = await payload.create({
-        collection: "service-accounts",
-        data: { name, roles, revoked: revoked ?? false },
-      });
-      return JSON.stringify(projectServiceAccount(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+    const result = await payload.create({
+      collection: "service-accounts",
+      data: { name, roles, revoked: revoked ?? false },
+    });
+    return result.map((doc) => JSON.stringify(projectServiceAccount(doc)));
   },
 });

@@ -1,17 +1,11 @@
 /**
- * Splitting text to fit Discord's message limit.
+ * @fileoverview Split transcriptions and agent replies into Discord messages.
  *
- * Lives in shared because the bot uses the same readable splitting policy for
- * transcriptions and agent render intents.
- *
- * The split priority is what makes the output readable rather than merely
- * short — break at a paragraph if there is one, then a sentence, then a word,
- * and only chop mid-word as a last resort. Splitting a code block or a sentence
- * at an arbitrary character is the difference between a message that reads
- * naturally across two posts and one that looks corrupted.
+ * Prefer paragraphs, then sentences, line breaks and spaces. Cut inside a
+ * word only when the entire span lacks a natural break.
  */
 
-/** Discord's hard limit is 2000; the default leaves room for a footer. */
+/** Reserve 100 characters of Discord's 2,000-character limit for a footer. */
 const DEFAULT_MAX_CHARS = 1_900;
 
 const SENTENCE_ENDINGS = [". ", "! ", "? "] as const;
@@ -24,8 +18,8 @@ export function sliceText(value: string, length: number): string {
   return sliced;
 }
 
-/** The best break point at or before `limit`, or `undefined` for none. */
-function bestBreak(text: string, limit: number): number | undefined {
+/** Fall back to a hard cut at the limit for long URLs and other unbroken text. */
+function bestBreak(text: string, limit: number): number {
   const paragraph = text.lastIndexOf("\n\n", limit);
   if (paragraph > 0) return paragraph + 2;
 
@@ -36,9 +30,7 @@ function bestBreak(text: string, limit: number): number | undefined {
   if (newline > 0) return newline + 1;
 
   const word = text.lastIndexOf(" ", limit);
-  if (word > 0) return word + 1;
-
-  return undefined;
+  return word > 0 ? word + 1 : limit;
 }
 
 /**
@@ -54,9 +46,7 @@ export function splitText(text: string, maxChars: number = DEFAULT_MAX_CHARS): s
   let rest = text;
 
   while (rest.length > maxChars) {
-    // No natural break means a very long unbroken run — a URL, a base64 blob —
-    // and a hard cut is the only option left.
-    let cut = bestBreak(rest, maxChars) ?? maxChars;
+    let cut = bestBreak(rest, maxChars);
     const previous = rest.charCodeAt(cut - 1);
     const following = rest.charCodeAt(cut);
     // Never split a UTF-16 surrogate pair during the last-resort hard cut.
@@ -71,12 +61,8 @@ export function splitText(text: string, maxChars: number = DEFAULT_MAX_CHARS): s
 }
 
 /**
- * Splits text and appends a footer to the final chunk.
- *
- * The footer is measured as part of the budget rather than appended blindly,
- * which is the bug this exists to avoid: a last chunk sitting just under the
- * limit plus a footer pushes the message over and Discord rejects the whole
- * thing.
+ * Count the footer toward the final chunk's limit so Discord accepts
+ * the entire message.
  */
 export function splitWithFooter(
   text: string,

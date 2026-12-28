@@ -6,6 +6,10 @@ old
 .git
 .turbo
 .eve
+**/.eve
+**/.output
+**/.nitro
+**/.vercel
 .vercel
 coverage
 *.log

@@ -4,14 +4,11 @@ import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain
 import { octokit } from "../../client.ts";
 import { env, paginationInputShape } from "../../constants.ts";
 
-/**
- * The issue search endpoint returns a label as either a bare name or a label
- * object, so the two shapes are decoded rather than branched on at runtime. A
- * label we cannot read is dropped instead of failing the whole search.
- */
-const issueLabelNameSchema = z
-  .union([z.string(), z.looseObject({ name: z.string().optional() }).transform((l) => l.name)])
-  .catch(undefined);
+/** GitHub can return each label as a bare name or a label object. */
+const issueLabelNameSchema = z.union([
+  z.string(),
+  z.looseObject({ name: z.string().optional() }).transform((label) => label.name),
+]);
 
 export const search_issues = defineTool({
   description:
@@ -21,15 +18,14 @@ export const search_issues = defineTool({
     query: z
       .string()
       .describe("Search query with GitHub qualifiers (e.g. 'bug is:open', 'is:pr is:merged')"),
-    sort: z.enum(["created", "updated", "comments"]).optional(),
-    order: z.enum(["asc", "desc"]).optional(),
+    sort: z.enum(["created", "updated", "comments"]).exactOptional(),
+    order: z.enum(["asc", "desc"]).exactOptional(),
     ...paginationInputShape,
   }),
-  execute: async ({ query, sort, order, per_page, page }) => {
+  execute: async ({ query, per_page, page, ...sorting }) => {
     const { data } = await octokit().rest.search.issuesAndPullRequests({
       q: `${query} org:${env.GITHUB_ORG}`,
-      ...(sort === undefined ? {} : { sort }),
-      ...(order === undefined ? {} : { order }),
+      ...sorting,
       per_page: per_page ?? 20,
       page: page ?? 1,
     });
@@ -41,7 +37,7 @@ export const search_issues = defineTool({
         state: i.state,
         html_url: i.html_url,
         user: i.user?.login,
-        labels: i.labels.map((label) => issueLabelNameSchema.parse(label)),
+        labels: i.labels.map((label) => issueLabelNameSchema.safeParse(label).data),
         created_at: i.created_at,
         updated_at: i.updated_at,
         is_pull_request: !!i.pull_request,

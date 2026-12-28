@@ -10,5 +10,5 @@ export const enable_email_routing = defineTool({
   access: { risk: "destructive", confirm: "second-party" },
   input: z.strictObject({ zone_id: zoneId }),
   execute: async ({ zone_id }) =>
-    JSON.stringify(await cloudflare().emailRouting.enable({ zone_id, body: {} })),
+    JSON.stringify(await cloudflare().emailRouting.dns.create({ zone_id })),
 });

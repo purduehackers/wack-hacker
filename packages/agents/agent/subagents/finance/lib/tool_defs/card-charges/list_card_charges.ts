@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { hcbGet, hcbOrgSlug, hcbPaginate, hcbTxnUrl } from "../../client.ts";
-import { paginationInputShape, paginationQuery } from "../../constants.ts";
+import { hcbGet, hcbOrgSlug, hcbPaginate } from "../../client.ts";
+import { hcbFields, paginationInputShape, paginationQuery, hcbTxnUrl } from "../../records.ts";
 
 const hcbCardChargeSchema = z.object({
   id: z.string().optional(),
@@ -31,7 +31,7 @@ const hcbCardChargeSchema = z.object({
 type HcbCardCharge = z.output<typeof hcbCardChargeSchema>;
 
 function projectCharge(charge: HcbCardCharge) {
-  return {
+  return hcbFields({
     id: charge.id,
     amount_cents: charge.amount_cents,
     memo: charge.memo,
@@ -43,7 +43,7 @@ function projectCharge(charge: HcbCardCharge) {
     merchant: charge.merchant?.name,
     receipts: charge.receipts,
     href: charge.transaction_id ? hcbTxnUrl(charge.transaction_id) : undefined,
-  };
+  });
 }
 
 export const list_card_charges = defineTool({
@@ -62,7 +62,7 @@ export const list_card_charges = defineTool({
     // HCB has no server-side cardholder filter, so a user query has to page the
     // charge list and match locally.
     if (user) {
-      const all = await hcbPaginate(
+      const result = await hcbPaginate(
         path,
         {},
         {
@@ -72,15 +72,17 @@ export const list_card_charges = defineTool({
         },
         hcbCardChargeSchema,
       );
-      const needle = user.toLowerCase();
-      const matches = all.filter(
-        (charge) =>
-          (charge.user?.name ?? "").toLowerCase().includes(needle) ||
-          (charge.user?.email ?? "").toLowerCase().includes(needle),
-      );
-      return matches.map(projectCharge);
+      return result.map((all) => {
+        const needle = user.toLowerCase();
+        const matches = all.filter(
+          (charge) =>
+            (charge.user?.name ?? "").toLowerCase().includes(needle) ||
+            (charge.user?.email ?? "").toLowerCase().includes(needle),
+        );
+        return matches.map(projectCharge);
+      });
     }
-    const data = await hcbGet(path, paginationQuery(pagination), z.array(hcbCardChargeSchema));
-    return data.map(projectCharge);
+    const result = await hcbGet(path, paginationQuery(pagination), z.array(hcbCardChargeSchema));
+    return result.map((data) => data.map(projectCharge));
   },
 });

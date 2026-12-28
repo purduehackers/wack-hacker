@@ -1,7 +1,9 @@
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { octokit, octokitStatus } from "../../client.ts";
+import { octokit, requestIfPresent } from "../../client.ts";
 import { branchName, env, repoField } from "../../constants.ts";
 
 export const get_branch_protection = defineTool({
@@ -12,34 +14,30 @@ export const get_branch_protection = defineTool({
     branch: branchName,
   }),
   execute: async ({ repo, branch }) => {
-    try {
-      const { data } = await octokit().rest.repos.getBranchProtection({
-        owner: env.GITHUB_ORG,
-        repo,
-        branch,
-      });
+    const response = await requestIfPresent("read GitHub branch protection", () =>
+      octokit().rest.repos.getBranchProtection({ owner: env.GITHUB_ORG, repo, branch }),
+    );
+    if (Result.isError(response)) return response;
+    if (response.value === undefined) {
       return JSON.stringify({
-        required_status_checks: data.required_status_checks,
-        enforce_admins: data.enforce_admins?.enabled,
-        required_pull_request_reviews: data.required_pull_request_reviews
-          ? {
-              required_approving_review_count:
-                data.required_pull_request_reviews.required_approving_review_count,
-              dismiss_stale_reviews: data.required_pull_request_reviews.dismiss_stale_reviews,
-              require_code_owner_reviews:
-                data.required_pull_request_reviews.require_code_owner_reviews,
-            }
-          : // oxlint-disable-next-line unicorn/no-null -- preserve the upstream nullable response
-            null,
-        restrictions: data.restrictions,
+        protected: false,
+        message: "No protection rules set",
       });
-    } catch (e: unknown) {
-      if (octokitStatus(e) === 404)
-        return JSON.stringify({
-          protected: false,
-          message: "No protection rules set",
-        });
-      throw e;
     }
+    const { data } = response.value;
+    return JSON.stringify({
+      required_status_checks: data.required_status_checks,
+      enforce_admins: data.enforce_admins?.enabled,
+      required_pull_request_reviews: data.required_pull_request_reviews
+        ? {
+            required_approving_review_count:
+              data.required_pull_request_reviews.required_approving_review_count,
+            dismiss_stale_reviews: data.required_pull_request_reviews.dismiss_stale_reviews,
+            require_code_owner_reviews:
+              data.required_pull_request_reviews.require_code_owner_reviews,
+          }
+        : wireNull,
+      restrictions: data.restrictions,
+    });
   },
 });

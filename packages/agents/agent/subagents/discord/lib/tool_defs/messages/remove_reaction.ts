@@ -1,9 +1,11 @@
+import { Result } from "better-result";
 import { Routes } from "discord-api-types/v10";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { guildChannel } from "../../channels.ts";
 import { discordRest } from "../../client.ts";
-import { channelId, discordSnowflakeSchema, guildChannel, messageId } from "../../constants.ts";
+import { channelId, discordSnowflakeSchema, messageId } from "../../constants.ts";
 
 export const remove_reaction = defineTool({
   access: { risk: "destructive" },
@@ -17,7 +19,8 @@ export const remove_reaction = defineTool({
   }),
   execute: async (input) => {
     const rest = discordRest();
-    await guildChannel(rest, input.channel_id);
+    const channel = await guildChannel(rest, input.channel_id);
+    if (Result.isError(channel)) return channel;
     const emoji = encodeURIComponent(input.emoji);
     const route =
       input.user_id === "@me"

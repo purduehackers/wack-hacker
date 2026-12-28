@@ -1,13 +1,13 @@
 import type { DeliveryPayload } from "@repo/shared/wire";
-import type { UserContent } from "ai";
+import type { MessagePart } from "eve/channels";
 
 function contextBlock(name: string, json: string): string {
   const escaped = json.replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
   return `<${name}>\n${escaped}\n</${name}>`;
 }
 
-/** Keep quoted evidence in this turn; Eve's `context` would make it a separate user message. */
-export function discordMessageContent(payload: DeliveryPayload): UserContent {
+/** Keep quotes in this turn because Eve treats context entries as separate user messages. */
+export function discordMessageContent(payload: DeliveryPayload): string | MessagePart<string>[] {
   let text = contextBlock(
     "current_request",
     JSON.stringify({
@@ -31,9 +31,9 @@ export function discordMessageContent(payload: DeliveryPayload): UserContent {
   if (payload.attachments === undefined || payload.attachments.length === 0) return text;
   return [
     { type: "text", text },
-    ...payload.attachments.map((attachment) => ({
-      type: "file" as const,
-      data: new URL(attachment.url),
+    ...payload.attachments.map((attachment): MessagePart<string> => ({
+      type: "file",
+      data: attachment.url,
       filename: attachment.filename,
       mediaType: attachment.contentType ?? "application/octet-stream",
     })),

@@ -1,9 +1,8 @@
 /**
  * Structured logging, tracing, and metrics for the long-running bot.
  *
- * Expected failures are counted and logged; only defects become Sentry issues.
- * Metric dimensions deliberately exclude Discord/session identifiers so cardinality
- * stays bounded, while the wide JSON event retains those identifiers for diagnosis.
+ * Count and log expected failures. Only defects create Sentry issues.
+ * Keep Discord and session IDs in logs so metric dimensions stay bounded.
  */
 
 import { context, isSpanContextValid, trace } from "@opentelemetry/api";
@@ -17,34 +16,36 @@ function wideEventLine(event: WideEvent, traceId?: string): string {
     event: "operation.completed",
     op: event.op,
     status: event.status,
-    ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
-    ...(event.errorTag === undefined ? {} : { errorTag: event.errorTag }),
-    ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
-    ...(traceId === undefined ? {} : { traceId }),
+    durationMs: event.durationMs,
+    errorTag: event.errorTag,
+    errorMessage: event.errorMessage,
+    traceId,
   });
 }
 
 /** One counter per terminal operation and one latency sample when available. */
 function recordOperationMetrics(event: WideEvent): void {
-  const attributes: Record<string, string> = { op: event.op, status: event.status };
-  if (event.errorTag !== undefined) attributes["errorTag"] = event.errorTag;
+  const dimensions = { op: event.op, status: event.status };
+  const attributes =
+    event.errorTag === undefined ? dimensions : { ...dimensions, errorTag: event.errorTag };
   Sentry.metrics.count("bot.operation", 1, { attributes });
   if (event.durationMs !== undefined) {
     Sentry.metrics.distribution("bot.operation.duration", event.durationMs, {
       unit: "millisecond",
-      attributes: { op: event.op, status: event.status },
+      attributes: dimensions,
     });
   }
 }
 
 /** W3C context used on durable bot→agent deliveries. */
 export function activeTraceparent(): string | undefined {
-  const span = trace.getSpan(context.active());
-  if (span === undefined) return undefined;
-  const spanContext = span.spanContext();
-  if (!isSpanContextValid(spanContext)) return undefined;
-  const flags = spanContext.traceFlags.toString(16).padStart(2, "0");
-  return `00-${spanContext.traceId}-${spanContext.spanId}-${flags}`;
+  const span = trace.getSpanContext(context.active());
+  let traceparent: string | undefined;
+  if (span && isSpanContextValid(span)) {
+    const flags = span.traceFlags.toString(16).padStart(2, "0");
+    traceparent = `00-${span.traceId}-${span.spanId}-${flags}`;
+  }
+  return traceparent;
 }
 
 /** Restores a persisted W3C parent before starting the recovery consumer span. */
@@ -65,15 +66,13 @@ export function continueTrace<T>(traceparent: string | undefined, work: () => T)
 
 /** Ensures gateway and cron work has an active span before it crosses a durable seam. */
 export function traceOperation<T>(op: string, work: () => T, attributes?: Attributes): T {
-  return Sentry.startSpan(
-    { name: op, op, ...(attributes === undefined ? {} : { attributes }) },
-    work,
-  );
+  const options = attributes === undefined ? { name: op, op } : { name: op, op, attributes };
+  return Sentry.startSpan(options, work);
 }
 
 function activeTraceId(): string | undefined {
   const span = Sentry.getActiveSpan();
-  return span === undefined ? undefined : Sentry.spanToJSON(span).trace_id;
+  return span?.spanContext().traceId;
 }
 
 export const consoleReporter: Reporter = {

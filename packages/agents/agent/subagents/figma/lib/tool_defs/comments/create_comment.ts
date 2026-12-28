@@ -1,4 +1,4 @@
-import type { Comment, PostCommentRequestBody } from "@figma/rest-api-spec";
+import type { PostCommentRequestBody } from "@figma/rest-api-spec";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
@@ -17,14 +17,19 @@ export const create_comment = defineTool({
     y: z.number().optional().describe("Y coordinate to pin the comment"),
     node_id: z.string().optional().describe("Node ID to attach the comment to"),
   }),
-  execute: async ({ file_key, message, comment_id, x, y, node_id }) => {
+  execute: ({ file_key, message, comment_id, x, y, node_id }) => {
     const body: PostCommentRequestBody = { message };
     if (comment_id) body.comment_id = comment_id;
     if (x !== undefined && y !== undefined) {
-      body.client_meta = { x, y, ...(node_id ? { node_id } : {}) };
+      body.client_meta = node_id ? { node_id, node_offset: { x, y } } : { x, y };
     } else if (node_id) {
       body.client_meta = { node_id, node_offset: { x: 0, y: 0 } };
     }
-    return await figma.post<Comment>(`/v1/files/${file_key}/comments`, body);
+    return figma.request(
+      "POST",
+      `/v1/files/${file_key}/comments`,
+      z.looseObject({ id: z.string(), message: z.string() }),
+      body,
+    );
   },
 });

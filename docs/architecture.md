@@ -1,12 +1,7 @@
 # Architecture
 
-> Status: current after approved Groups A–E and the final security/simplification
-> review. Hosted Eve `defaultBackend()` sandbox reattachment remains a deployment
-> cutover canary, not a code blocker.
->
-> The detailed code-reading guide is [System internals](system/README.md). It
-> records current framework-default capabilities and approval-path limitations
-> that the stable overview below does not elide.
+> [System internals](system/README.md) covers runtime capabilities and approval
+> handling. Check sandbox reattachment in a hosted environment before cutover.
 
 Wack Hacker has two application runtimes: a Bun/discord.js bot that owns Discord
 I/O and an Eve application that owns sessions and reasoning. Redis carries the
@@ -170,35 +165,24 @@ restating those external records.
 
 ## Eve-native subagent skills
 
-Each subagent owns its skills under its own `skills/` directory. A single
-`defineDynamic` resolver returns the authorized map of `defineSkill` values for
-that subagent. Eve advertises those skills and supplies its framework-owned
-`load_skill` tool.
+Before each ordinary model call, Eve runs the specialist's `skills/catalog.ts`
+resolver. The resolver checks the current caller against both the specialist's
+minimum role and each skill's minimum role. Eve advertises the resulting
+`defineSkill` entries and loads their instructions through `eve__skill`.
 
-The cleanup removed the parallel `skill-sources/` tree, generated skill
-registry, custom `load_skill` definitions, activation-marker output, and
-message-history parsing used to infer loaded skills. Loading a skill adds
-instructions through Eve; it does not register tools. Tool availability is
-resolved independently on `step.started` from current role and tool policy, then
-enforced again at approval and execution. Missing provider configuration remains
-a typed execution-time failure. No tool resolver reads `load_skill` results or
-model-message history.
+Tool access is independent of skill loading. The `tools/catalog.ts` resolver
+filters tools using the current role and policy. Approval and execution repeat
+the checks. Missing provider configuration produces a typed execution error.
 
-Local `defaultBackend()` materialization, repeated native loads on one preserved
-session, and removal after the resolver returns `{}` are Eve framework behavior
-that no repository check currently proves — the compiled lifecycle canary that
-did was removed with the test suite, so a resolver change must be verified by
-hand. The compiled manifest still contains the skill and tool resolver for
-every integration subagent. Hosted sandbox reattachment remains a required
-deployment canary, but no current workflow or runbook executes it automatically.
-Production cutover cannot claim this evidence until an explicit hosted check is
-reviewed and run; the fallback is not a second loader.
+For a hosted deployment, check repeated skill loads on one session, withdrawal
+after a role downgrade, and sandbox reattachment. The source checks cover the
+catalog declarations only.
 
 ```mermaid
 flowchart LR
   Auth[Current session auth] --> Skills["skills/catalog.ts<br/>defineDynamic"]
   Skills --> SkillMap["Record&lt;name, defineSkill&gt;"]
-  SkillMap --> EveLoader["Eve-owned load_skill"]
+  SkillMap --> EveLoader["eve__skill"]
   EveLoader --> Context[Turn context]
 
   Auth --> Tools["tools/catalog.ts<br/>defineDynamic"]
@@ -241,7 +225,7 @@ response.
 
 ## Shared domain policy runtime
 
-All 11 integration domains author provider operations as `DomainToolSpec`
+All integration domains author provider operations as `DomainToolSpec`
 registries and bind narrow provider-specific configuration, error, projection,
 and redaction adapters to one shared runtime. That runtime owns discovery,
 approval, second-party authority, execution-time current-role and provider
@@ -254,23 +238,18 @@ closed because a scheduled call has nobody present to approve it. Schedule
 creation and cancellation are intended to revalidate the current organizer role
 again at execution after self approval.
 
-The project policy runtime governs project-authored catalogs, not Eve's whole
-default harness. Root and ordinary non-code agents currently retain default
-sandbox shell/file tools and web tools with default allow-all sandbox egress.
-Those defaults bypass the project role/budget/confirmation/action-audit spine and
-use Eve's own policies. Also, the custom Discord input projector requires a policy record for every tool
-approval even though only second-party domain approval writes one, and proxied
-child approvals look up the root rather than child session ID. Self and child
-second-party controls therefore currently fail closed before execution. See the
-[detailed policy limitations](system/eve-policy-and-integrations.md#known-discord-approval-projection-limitation).
+The project policy runtime governs project-authored catalogs. The root and
+specialists also retain Eve's sandbox shell, file and web tools, which follow
+Eve's own policies. For a [delegated approval](system/eve-policy-and-integrations.md#discord-approval-controls),
+Discord uses the parent interaction ID to route the answer and the child's
+session and tool call IDs to look up second-party policy.
 
-Eve tool catalogs still call `defineTool` directly inside their `defineDynamic`
-resolver and provide an inline `execute` closure. This source shape is required
-for Eve replay reconstruction; a factory must not hide `defineTool`. The inline
-closure delegates to the shared runtime. GitHub, Sentry, and Vercel retain
+The project's serialization check requires integration catalogs to call
+`defineTool` directly inside `defineDynamic`. Inline approval and execution
+callbacks delegate to the shared runtime. GitHub, Sentry, and Vercel retain
 provider-secret redaction for requested actions, execution audit input, errors,
-and output. Feature parity remains exact across 12 native domains, 670 tools,
-106 skills, and 13 subagents.
+and output. Run `bun run check:capabilities` in `packages/agents` for the
+current inventory.
 
 ## Shared deployment and schedule decoders
 

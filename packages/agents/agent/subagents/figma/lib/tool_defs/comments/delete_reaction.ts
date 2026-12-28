@@ -13,9 +13,10 @@ export const delete_reaction = defineTool({
     emoji: z.string().describe("Emoji shortcode to remove"),
   }),
   execute: async ({ file_key, comment_id, emoji }) => {
-    await figma.delete(
+    const result = await figma.confirm(
+      "DELETE",
       `/v1/files/${file_key}/comments/${comment_id}/reactions?emoji=${encodeURIComponent(emoji)}`,
     );
-    return { deleted: true };
+    return result.map(() => ({ deleted: true }));
   },
 });

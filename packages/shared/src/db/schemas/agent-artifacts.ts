@@ -1,6 +1,6 @@
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-/** Blob bodies stay outside the database; this row owns access and delivery. */
+/** This row controls access and delivery. Blob storage holds the bytes. */
 export const agentArtifacts = sqliteTable(
   "agent_artifacts",
   {

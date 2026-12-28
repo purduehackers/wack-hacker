@@ -18,14 +18,15 @@ export const manage_labels = defineTool({
       .describe("Hex color without # (e.g. 'ff0000')"),
     description: z.string().exactOptional(),
   }),
-  execute: async ({ repo, action, name, new_name, ...fields }) => {
+  execute: async ({ repo, action, name, ...fields }) => {
     switch (action) {
       case "create": {
+        const { new_name: _rename, ...properties } = fields;
         const { data } = await octokit().rest.issues.createLabel({
           owner: env.GITHUB_ORG,
           repo,
           name,
-          ...fields,
+          ...properties,
         });
         return JSON.stringify({ name: data.name, color: data.color });
       }
@@ -34,7 +35,6 @@ export const manage_labels = defineTool({
           owner: env.GITHUB_ORG,
           repo,
           name,
-          ...(new_name === undefined ? {} : { new_name }),
           ...fields,
         });
         return JSON.stringify({ name: data.name, color: data.color });

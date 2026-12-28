@@ -1,7 +1,8 @@
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { octokit, octokitStatus } from "../../client.ts";
+import { octokit, requestIfPresent } from "../../client.ts";
 import { env, selectedRepositoryIds, variableName, visibilityField } from "../../constants.ts";
 
 export const create_or_update_org_variable = defineTool({
@@ -14,19 +15,13 @@ export const create_or_update_org_variable = defineTool({
     selected_repository_ids: selectedRepositoryIds,
   }),
   execute: async (input) => {
-    try {
-      await octokit().rest.actions.updateOrgVariable({
-        org: env.GITHUB_ORG,
-        ...input,
-      });
-    } catch (e: unknown) {
-      if (octokitStatus(e) === 404) {
-        await octokit().rest.actions.createOrgVariable({
-          org: env.GITHUB_ORG,
-          ...input,
-        });
-      } else throw e;
-    }
+    const variable = { org: env.GITHUB_ORG, ...input };
+    const actions = octokit().rest.actions;
+    const updated = await requestIfPresent("update GitHub organization variable", () =>
+      actions.updateOrgVariable(variable),
+    );
+    if (Result.isError(updated)) return updated;
+    if (updated.value === undefined) await actions.createOrgVariable(variable);
     return JSON.stringify({ created_or_updated: true, name: input.name });
   },
 });

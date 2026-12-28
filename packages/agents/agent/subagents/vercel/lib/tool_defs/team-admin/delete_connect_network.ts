@@ -9,7 +9,7 @@ export const delete_connect_network = defineTool({
   access: { risk: "destructive" },
   input: z.strictObject({ network_id: z.string() }),
   execute: async ({ network_id }) => {
-    await vercel().connect.deleteNetwork({ ...TEAM, networkId: network_id });
+    await vercel().networking.deleteNetwork({ ...TEAM, networkId: network_id });
     return JSON.stringify({ ok: true, id: network_id });
   },
 });

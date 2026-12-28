@@ -1,12 +1,3 @@
-/**
- * Reads of the render aggregate. Never writes.
- *
- * Four keys per delivery, each answering a different question: the *intent* is
- * what the agent wants shown, the *target* is where it may be shown, the
- * *projection* is what is currently on screen, and the *outcome* is whether the
- * final state is durable. A paint needs all four.
- */
-
 import type { InvalidInput } from "../../errors.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import { Result } from "../../result/index.ts";
@@ -21,9 +12,10 @@ import {
   renderProjectionKey,
   renderTargetKey,
 } from "../keys.ts";
-import type { RenderOutcome, StoredRenderProjection } from "../records/render.ts";
-import { renderProjectionSchema } from "../records/render.ts";
+import type { StoredRenderProjection } from "../records/render.ts";
+import { RenderOutcome, renderProjectionSchema } from "../records/render.ts";
 
+/** Read the desired reply, destination, visible messages and outcome without claiming a delivery. */
 export class RenderReader {
   private readonly redis: Pick<RedisClient, "get" | "smembers">;
 
@@ -40,27 +32,21 @@ export class RenderReader {
     });
   }
 
-  /** What the agent wants shown, or nothing if it has said nothing yet. */
+  /** The agent may publish its first intent after the bot claims the delivery. */
   async intent(dispatchId: string): Promise<Result<RenderIntent | undefined, InvalidInput>> {
     const raw: unknown = await this.redis.get(renderIntentKey(dispatchId));
     if (raw === null || raw === undefined) return Result.ok(undefined);
     return decodeRenderIntent(redisValue(raw));
   }
 
-  /** Where it may be shown. Immutable for the life of the delivery. */
+  /** The bot fixes the destination when it queues the delivery. */
   async target(dispatchId: string): Promise<Result<RenderTarget | undefined, InvalidInput>> {
     const raw: unknown = await this.redis.get(renderTargetKey(dispatchId));
     if (raw === null || raw === undefined) return Result.ok(undefined);
     return decodeRenderTarget(redisValue(raw));
   }
 
-  /**
-   * What is currently on screen.
-   *
-   * An absent projection is a delivery nothing has painted yet, which is a
-   * normal starting state — so it reads as an empty one, seeded with the anchor
-   * the bot may have already posted.
-   */
+  /** Start the first render at revision zero. Reuse the bot's initial reply if one exists. */
   async projection(
     dispatchId: string,
     anchorMessageId?: string,
@@ -68,23 +54,15 @@ export class RenderReader {
     const raw: unknown = await this.redis.get(renderProjectionKey(dispatchId));
     const decoded = decodeStored(renderProjectionSchema, "render projection", raw);
     if (Result.isError(decoded)) return decoded;
-    return Result.ok(
-      decoded.value ?? {
-        ...(anchorMessageId === undefined ? {} : { anchorMessageId }),
-        overflow: [],
-        appliedRevision: 0,
-      },
-    );
+    if (decoded.value !== undefined) return Result.ok(decoded.value);
+    const initial: StoredRenderProjection = { overflow: [], appliedRevision: 0 };
+    if (anchorMessageId !== undefined) initial.anchorMessageId = anchorMessageId;
+    return Result.ok(initial);
   }
 
-  /**
-   * Whether the final state is durable.
-   *
-   * The delivery machine will not release a conversation without this, which is
-   * the one guard spanning both machines.
-   */
+  /** Only a known terminal outcome can release the conversation. */
   async outcome(dispatchId: string): Promise<RenderOutcome | undefined> {
     const raw: unknown = await this.redis.get(renderOutcomeKey(dispatchId));
-    return raw === "applied" || raw === "discarded" ? raw : undefined;
+    return Object.values(RenderOutcome).find((outcome) => outcome === raw);
   }
 }

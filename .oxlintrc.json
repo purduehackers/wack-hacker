@@ -5,10 +5,7 @@
     "correctness": "error"
   },
   "rules": {
-    // Hard project requirements. No `any`, no unchecked assertions, no `null`
-    // in our own code, and every invariant explicit. An exception must be an
-    // inline `oxlint-disable-next-line <rule> -- <why>`, so it is documented
-    // at the site rather than waived wholesale in this file.
+    // Keep all project and Oxray rules active without inline suppressions.
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
     "typescript/no-unnecessary-type-assertion": "error",
@@ -67,24 +64,59 @@
     "oxclippy/struct-field-names": "warn",
     "oxclippy/unreadable-literal": "warn",
     "oxclippy/bool-to-int-with-if": "warn",
+    "rayhanadev/comment-explains-why": "error",
+    "rayhanadev/comment-ste100": "error",
+    "rayhanadev/comment-ste100-heuristics": "error",
+    "rayhanadev/commented-out-code-requires-reason": "error",
+    "rayhanadev/complex-file-header": "error",
+    "rayhanadev/constants-file-organization": "error",
+    "rayhanadev/cross-field-issue-without-path": "error",
+    "rayhanadev/domain-knowledge-in-agents": "error",
+    "rayhanadev/enum-file-organization": "error",
+    "rayhanadev/errors-file-organization": "error",
+    "rayhanadev/filename-match-export": "error",
+    "rayhanadev/json-parse-argument-of-safeparse": "error",
+    "rayhanadev/lint-suppression-requires-reason": "error",
+    "rayhanadev/no-ad-hoc-result": "error",
+    "rayhanadev/no-async-result-try": "error",
+    "rayhanadev/no-chained-type-assertions": "error",
+    "rayhanadev/no-conditional-empty-object-spread": "error",
+    "rayhanadev/no-error-sentinel": "error",
+    "rayhanadev/no-exported-function-expressions": "error",
+    "rayhanadev/no-json-parse-stringify-codec": "error",
+    "rayhanadev/no-known-value-widening": "error",
+    "rayhanadev/no-promise-catch": "error",
+    "rayhanadev/no-promise-reject": "error",
+    "rayhanadev/no-result-unwrap": "error",
+    "rayhanadev/no-throw": "error",
+    "rayhanadev/no-try-catch": "error",
     "rayhanadev/no-type-erasure": "error",
     "rayhanadev/no-typeof": "error",
-    "rayhanadev/cross-field-issue-without-path": "error",
-    "rayhanadev/json-parse-argument-of-safeparse": "error",
+    "rayhanadev/no-unknown-type-aliases": "error",
+    "rayhanadev/no-unsafe-dictionary-type": "error",
+    "rayhanadev/no-widen-then-assert": "error",
+    "rayhanadev/no-zod-type-erasure": "error",
     "rayhanadev/number-int-method": "error",
     "rayhanadev/object-strict-method": "error",
     "rayhanadev/optional-default-redundant": "error",
+    "rayhanadev/prefer-result-await": "error",
     "rayhanadev/record-string-unknown": "error",
+    "rayhanadev/require-jsdoc-comments": "error",
+    "rayhanadev/require-result-gen-return": "error",
+    "rayhanadev/require-tagged-error": "error",
+    "rayhanadev/schemas-file-organization": "error",
     "rayhanadev/shape-spread-drops-refinements": "error",
     "rayhanadev/throwing-zod-refine": "error",
     "rayhanadev/tool-input-integer-as-number": "error",
     "rayhanadev/tool-input-not-strict": "error",
     "rayhanadev/trim-after-string-constraint": "error",
+    "rayhanadev/types-file-organization": "error",
     "rayhanadev/union-of-literals-to-literal-array": "error",
     "rayhanadev/zinfer-instead-of-zoutput": "error",
     "rayhanadev/zod3-string-format-method": "error",
     "rayhanadev/zodtype-annotation-instead-of-satisfies": "error",
-    "rayhanadev/zodtype-t-generic-helper": "error"
+    "rayhanadev/zodtype-t-generic-helper": "error",
+    "rayhanadev/wrap-throwing-api": "error"
   },
   "env": {
     "builtin": true
@@ -98,6 +130,7 @@
   ],
   "options": {
     "typeAware": true,
-    "typeCheck": true
+    "typeCheck": true,
+    "reportUnusedDisableDirectives": "error"
   }
 }

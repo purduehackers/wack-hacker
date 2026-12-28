@@ -1,4 +1,5 @@
 import { UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 
 import { env } from "../../../env.ts";
 import { createDomainRuntime } from "../../../lib/policy/domain-runtime.ts";
@@ -11,10 +12,12 @@ export const FINANCE_RUNTIME = createDomainRuntime({
   tools: FINANCE_TOOLS,
   configurationError: () =>
     env.HCB_ORG_SLUG === undefined
-      ? new UpstreamError({
-          service: "Hack Club Bank",
-          status: 401,
-          detail: "HCB_ORG_SLUG is not configured",
-        })
-      : undefined,
+      ? Result.err(
+          new UpstreamError({
+            service: "Hack Club Bank",
+            status: 401,
+            detail: "HCB_ORG_SLUG is not configured",
+          }),
+        )
+      : Result.ok(),
 });

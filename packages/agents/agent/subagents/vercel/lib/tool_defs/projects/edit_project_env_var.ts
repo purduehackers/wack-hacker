@@ -2,7 +2,8 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { vercel } from "../../client.ts";
-import { ENV_TARGETS, ENV_TYPES, redactEnvValues, TEAM } from "../../constants.ts";
+import { ENV_TARGETS, ENV_TYPES, TEAM } from "../../constants.ts";
+import { serializeEnvMetadata } from "../../redaction.ts";
 
 export const edit_project_env_var = defineTool({
   description: "Edit a single environment variable.",
@@ -24,6 +25,6 @@ export const edit_project_env_var = defineTool({
       id: env_var_id,
       requestBody: patch,
     });
-    return JSON.stringify(redactEnvValues(result));
+    return serializeEnvMetadata(result);
   },
 });

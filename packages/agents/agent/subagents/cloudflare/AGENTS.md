@@ -1,40 +1,30 @@
-# `cloudflare` — notes for adding a tool here
-
-Written for whoever extends this domain, not for the agent that runs it. Runtime
-guidance belongs in `instructions.md` and `lib/skill_defs/*.md`; this is what the
-upstream API does and where it will surprise you.
+# Cloudflare tools
 
 ## Upstream
 
-`cloudflare` 7.0.0 (`lib/client.ts`), authenticated with `CLOUDFLARE_API_TOKEN`
-and scoped per call by `CLOUDFLARE_ACCOUNT_ID`. DNS and Email Routing are
-zone-scoped; Email Sending is account-scoped except its `subdomains` resource,
-which is zone-scoped — the account path 404s.
+Use the Cloudflare SDK in `lib/client.ts`. The domain runtime checks
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` before tool execution.
+Outreach also checks both credentials before using the shared email client.
 
-Vercel-style naming drift: the product is Global Config but ids still carry the
-`ecfg_` prefix, and the SDK exposes `edgeConfig` with `*EdgeConfig*` methods.
-Those are upstream identifiers and stay.
+DNS records, Email Routing rules and sending subdomains use zone IDs.
+Destination addresses and transactional email sends use the account ID.
 
-## Shape of the API
+## Provider contracts
 
-The SDK maps create/get/update/delete for Email Routing rules but **not** list,
-so `list_routing_rules` goes through the generic `client.get()` and parses the
-response with zod at the boundary rather than asserting a shape.
-
-`dns.records.create` is a 21-member union discriminated on `type`, several
-members needing structured `data` instead of a string. This domain narrows to
-the six types that carry a plain `content`. Cloudflare's `edit` endpoint still
-requires `name`, `ttl` and `type`, which is why there is no separate patch tool.
-
-`emailSending.send` returns `permanent_bounces` inside a 2xx body — a caller
-that only checks for a thrown error records a dead address as delivered.
+- Use `emailRouting.rules.list({ zone_id })` to iterate through all rule pages.
+  Forwarding requires exactly one verified destination, including catch-all rules.
+- Use `emailRouting.dns.create` to enable routing and `emailRouting.dns.delete` to
+  disable it. Both change MX records and require second-party confirmation.
+- DNS tools accept the six record types with a plain string value.
+  MX requires priority. Use a TTL of 1 for automatic selection.
+- `emailSending.send` can report permanent bounces in a successful HTTP response.
+  Check `permanent_bounces` before recording delivery.
 
 ## Adding a tool
 
-New tools go in `lib/tool_defs/<bundle>/<tool>.ts`, one per file, where
-`<bundle>` is the name of the skill that lists it (or `base`). Register it in
-`lib/registry.ts` under `CLOUDFLARE_TOOLS` and add its name to the skill's `tools`
-array — `check:capabilities` fails if a tool is unreachable from every skill and
-the base set, or if a skill names a tool that does not exist. Then run
-`bun run --filter @repo/agents readmes`; the README's tables are generated and
-CI fails when they are stale.
+Put the tool in `lib/tool_defs/<bundle>/<tool>.ts`. Add it to `CLOUDFLARE_TOOLS`
+and the corresponding skill's `tools` array in `lib/registry.ts`. Keep guidance
+for the agent in `instructions.md` or `lib/skill_defs/<bundle>.md`.
+
+Run `bun run --filter @repo/agents readmes` to update the generated tool tables.
+CI checks that every tool belongs to the base set or a skill.

@@ -1,8 +1,10 @@
+import { messageOf, Transient, UpstreamError } from "@repo/shared/errors";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
-import { payload, wrapPayloadError } from "../../client.ts";
-import { projectMedia } from "../../constants.ts";
+import { payload } from "../../client.ts";
+import { projectMedia } from "../../projections.ts";
 
 const UPLOAD_FETCH_TIMEOUT_MS = 15_000;
 
@@ -33,51 +35,55 @@ export const upload_media = defineTool({
     discord_message_id,
     discord_user_id,
   }) => {
-    try {
-      let response: Response;
-      try {
-        response = await fetch(url, {
+    const result = await Result.tryPromise({
+      try: async () => {
+        const response = await fetch(url, {
           signal: AbortSignal.timeout(UPLOAD_FETCH_TIMEOUT_MS),
         });
-      } catch (fetchErr) {
-        if (fetchErr instanceof DOMException && fetchErr.name === "TimeoutError") {
-          throw new Error(
-            `Timed out fetching ${url} after ${UPLOAD_FETCH_TIMEOUT_MS / 1000}s — host slow or unreachable.`,
+        if (!response.ok)
+          return Result.err(
+            new UpstreamError({
+              service: "CMS image source",
+              status: response.status,
+              detail: response.statusText,
+            }),
           );
-        }
-        throw fetchErr;
-      }
-      if (!response.ok) {
-        throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
-      }
-      const blob = await response.blob();
-      const resolvedFilename = filename ?? deriveFilenameFromUrl(url);
-      const file = new File([blob], resolvedFilename, { type: blob.type });
-      const data = {
-        alt,
-        ...(source !== undefined && { source }),
-        ...(batch_id !== undefined && { batchId: batch_id }),
-        ...(discord_message_id !== undefined && { discordMessageId: discord_message_id }),
-        ...(discord_user_id !== undefined && { discordUserId: discord_user_id }),
-      };
-      const doc = await payload.create({
-        collection: "media",
-        data,
-        file,
-      });
-      return JSON.stringify(projectMedia(doc));
-    } catch (err) {
-      throw wrapPayloadError(err);
-    }
+        const blob = await response.blob();
+        return Result.ok(
+          new File([blob], filename ?? deriveFilenameFromUrl(url), { type: blob.type }),
+        );
+      },
+      catch: (cause) =>
+        new Transient({
+          operation: "Fetch CMS image",
+          detail:
+            cause instanceof DOMException && cause.name === "TimeoutError"
+              ? `Timed out after ${UPLOAD_FETCH_TIMEOUT_MS / 1000}s. Check the image host.`
+              : messageOf(cause),
+        }),
+    });
+    const file = Result.flatten(result);
+    if (Result.isError(file)) return Result.err(file.error);
+    const data = {
+      alt,
+      ...(source !== undefined && { source }),
+      ...(batch_id !== undefined && { batchId: batch_id }),
+      ...(discord_message_id !== undefined && { discordMessageId: discord_message_id }),
+      ...(discord_user_id !== undefined && { discordUserId: discord_user_id }),
+    };
+    const created = await payload.create({
+      collection: "media",
+      data,
+      file: file.value,
+    });
+    return created.map((doc) => JSON.stringify(projectMedia(doc)));
   },
 });
 
 function deriveFilenameFromUrl(url: string): string {
-  try {
-    const pathname = new URL(url).pathname;
-    const last = pathname.split("/").at(-1) ?? "";
+  const name = Result.try(() => {
+    const last = new URL(url).pathname.split("/").at(-1) ?? "";
     return last.length > 0 ? decodeURIComponent(last) : "upload";
-  } catch {
-    return "upload";
-  }
+  });
+  return name.unwrapOr("upload");
 }

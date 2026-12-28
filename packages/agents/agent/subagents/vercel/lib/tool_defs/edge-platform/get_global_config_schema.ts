@@ -9,7 +9,7 @@ export const get_global_config_schema = defineTool({
   access: { risk: "read" },
   input: z.strictObject({ global_config_id: z.string() }),
   execute: async ({ global_config_id }) => {
-    const result = await vercel().edgeConfig.getEdgeConfigSchema({
+    const result = await vercel().globalConfig.getEdgeConfigSchema({
       ...TEAM,
       edgeConfigId: global_config_id,
     });

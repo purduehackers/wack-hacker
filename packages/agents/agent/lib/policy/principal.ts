@@ -13,9 +13,8 @@ function stringArray(value: AuthAttribute | undefined): readonly string[] | unde
 }
 
 /**
- * The sole conversion from Eve's nullable `auth.current` into project policy data.
- * Role is re-derived for every resolver/call. Raw Discord roles win when present;
- * a validated asserted role is only the fallback for non-Discord/scheduled adapters.
+ * Resolve permissions on each delivery. Discord roles take precedence over
+ * asserted roles, which other authenticated sources can supply.
  */
 export function requirePrincipal(
   current: SessionAuthContext | null | undefined,
@@ -30,11 +29,11 @@ export function requirePrincipal(
   const memberRoles = stringArray(attributes.memberRoles);
   const assertedRole = attributes.role;
   const role =
-    memberRoles === undefined
-      ? isUserRole(assertedRole)
+    memberRoles !== undefined || present.value.authenticator === "discord"
+      ? roleFromMemberRoles(memberRoles)
+      : isUserRole(assertedRole)
         ? assertedRole
-        : UserRole.Public
-      : roleFromMemberRoles(memberRoles);
+        : UserRole.Public;
 
   // A scheduled delivery gets exactly the freshly asserted/re-derived role. It
   // never falls back to initiator auth or a stored session role.

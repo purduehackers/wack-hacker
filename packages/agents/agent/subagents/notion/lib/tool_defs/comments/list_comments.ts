@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
 import { notion } from "../../client.ts";
+import { pagination } from "../../notion-input.ts";
 import { cursorPaginationInputShape } from "../../shared-constants.ts";
 
 export const list_comments = defineTool({
@@ -14,8 +15,7 @@ export const list_comments = defineTool({
   execute: async ({ block_id, start_cursor, page_size }) => {
     const { results, has_more, next_cursor } = await notion.comments.list({
       block_id,
-      ...(start_cursor === undefined ? {} : { start_cursor }),
-      page_size: page_size ?? 25,
+      ...pagination(page_size ?? 25, start_cursor),
     });
     return {
       comments: results.map((c) => ({

@@ -1,30 +1,21 @@
+/**
+ * @fileoverview Keep credentials out of integration results and audit previews.
+ * Limit the walk before conversion so deep input cannot exhaust the call stack.
+ */
+import { wireNull } from "@repo/shared/json";
+import { Result } from "better-result";
 import { z } from "zod";
 
 import type { JsonValue } from "./serialization.ts";
 
 const MAX_DEPTH = 8;
+const scalar = z.union([z.string(), z.boolean(), z.number(), z.null()]);
 
-/**
- * Everything `Object.entries` must not be walked into: the primitives plus functions.
- * `z.number()` rejects `NaN` and both infinities even though they are numbers, so
- * `z.nan()` and the two infinity comparisons restore the full number domain.
- */
-const OPAQUE = z.union([
-  z.string(),
-  z.number(),
-  z.nan(),
-  z.boolean(),
-  z.bigint(),
-  z.symbol(),
-  z.function(),
-]);
-
-function isOpaque(value: unknown): boolean {
-  return (
-    OPAQUE.safeParse(value).success ||
-    value === Number.POSITIVE_INFINITY ||
-    value === Number.NEGATIVE_INFINITY
-  );
+/** Match JSON number conversion and omit values such as functions and symbols. */
+function scalarValue(value: unknown) {
+  if (Object.is(value, -0)) return 0;
+  if (Number.isNaN(value) || value === Infinity || value === -Infinity) return wireNull;
+  return scalar.safeParse(value).data;
 }
 
 /** Redaction budget. Caps and key pattern differ per boundary and are deliberate. */
@@ -35,23 +26,33 @@ export interface RedactionLimits {
 }
 
 /** Build the depth-, breadth- and key-capped redactor used at a single boundary. */
-export function createRedactor(limits: RedactionLimits): (value: unknown) => unknown {
-  const redact = (value: unknown, key: string, depth: number): unknown => {
-    if (limits.sensitiveKey.test(key)) return "[redacted]";
+export function createRedactor(limits: RedactionLimits) {
+  const { sensitiveKey } = limits;
+  const redact = (value: unknown, key: string, depth: number): JsonValue | undefined => {
+    if (sensitiveKey.global || sensitiveKey.sticky) sensitiveKey.lastIndex = 0;
+    if (sensitiveKey.test(key)) return "[redacted]";
     if (depth >= MAX_DEPTH) return "[truncated]";
     if (Array.isArray(value)) {
-      return value.slice(0, limits.maxArrayItems).map((item) => redact(item, "", depth + 1));
+      const length = Math.min(value.length, limits.maxArrayItems);
+      return Array.from({ length }, (_, index) => {
+        const item = Object.getOwnPropertyDescriptor(value, index)?.value;
+        return redact(item, "", depth + 1) ?? wireNull;
+      });
     }
-    if (value === null || value === undefined) return value;
-    if (isOpaque(value)) return value;
-    return Object.fromEntries(
-      Object.entries(value)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .slice(0, limits.maxEntries)
-        .map(([entryKey, entryValue]) => [entryKey, redact(entryValue, entryKey, depth + 1)]),
-    );
+    if (!z.util.isObject(value)) return scalarValue(value);
+    const names = Object.keys(value)
+      .sort((left, right) => left.localeCompare(right))
+      .slice(0, limits.maxEntries);
+    const entries: [string, JsonValue][] = [];
+    for (const entryKey of names) {
+      // Inspect data properties only. An integration can supply getters or a toJSON method.
+      const item = Object.getOwnPropertyDescriptor(value, entryKey)?.value;
+      const entry = redact(item, entryKey, depth + 1);
+      if (entry !== undefined) entries.push([entryKey, entry]);
+    }
+    return Object.fromEntries(entries);
   };
-  return (value) => redact(value, "", 0);
+  return (value: unknown) => redact(value, "", 0);
 }
 
 const redactJson = createRedactor({
@@ -61,18 +62,16 @@ const redactJson = createRedactor({
   maxEntries: 200,
 });
 
-/** Convert an integration result to a redacted, clone-free JSON value at the Eve boundary. */
+/** Never expose the original integration result if conversion fails. */
 export function plainJson(value: unknown): JsonValue {
-  const serialized = JSON.stringify(redactJson(value));
-  if (serialized === undefined) return "[unserializable]";
-  return JSON.parse(serialized);
+  const redacted = Result.try(() => redactJson(value));
+  if (Result.isError(redacted) || redacted.value === undefined) return "[unserializable]";
+  return redacted.value;
 }
 
-/** Audit previews are JSON stored as text; a malformed row fails closed. */
+/** A malformed audit row may still contain secrets. Never display its raw text. */
 export function redactAuditPreview(preview: string): string {
-  try {
-    return JSON.stringify(plainJson(JSON.parse(preview)));
-  } catch {
-    return "[redacted malformed audit preview]";
-  }
+  const decoded = Result.try((): unknown => JSON.parse(preview));
+  if (Result.isError(decoded)) return "[redacted malformed audit preview]";
+  return JSON.stringify(plainJson(decoded.value));
 }

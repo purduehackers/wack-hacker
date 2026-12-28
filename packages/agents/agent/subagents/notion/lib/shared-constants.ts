@@ -6,10 +6,7 @@ export const cursorPaginationInputShape = {
   start_cursor: z.string().optional(),
 };
 
-/**
- * A Notion data-source sort target. The API wants exactly one of `property` or
- * `timestamp`; `isQuerySorts` enforces that exclusivity once the input parses.
- */
+/** The isQuerySorts guard requires exactly one property or timestamp per sort. */
 export const notionSortSchema = z.strictObject({
   property: z.string().optional(),
   timestamp: z.enum(["created_time", "last_edited_time"]).optional(),
