@@ -67,6 +67,7 @@ export const env = createEnv({
     /** The winter forum bridge requires a shared signing key. */
     COMMIT_OVERFLOW_SECRET: z.string().min(32).optional(),
     COMMIT_OVERFLOW_PREVIEW: previewConfig.optional(),
+    WELCOME_ENABLED: z.stringbool().default(false),
 
     /** Mirroring #ship posts to ships.purduehackers.com. */
     SHIP_API_KEY: secret,

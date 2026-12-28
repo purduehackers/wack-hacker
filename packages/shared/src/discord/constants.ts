@@ -25,6 +25,7 @@ export const DISCORD_IDS = {
     /** New public YouTube, blog, and Instagram posts. */
     SOCIALS: "1416915165609463888",
     CHECKPOINTS: "1052236377338683514",
+    INTRODUCTIONS: "1182158612454449282",
     /** The bot posts one embed per agent decision in the audit channel. */
     AGENT_AUDIT: "1537154519182344302",
     HACK_NIGHT: "1020777328172859412",

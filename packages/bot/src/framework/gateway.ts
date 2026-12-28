@@ -16,7 +16,7 @@ interface GatewayDeps {
 }
 
 /** Include partials so users and events outside the local cache can trigger handlers. */
-export function createClient(): Client {
+export function createClient(welcomeEnabled = false): Client {
   return new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -25,6 +25,7 @@ export function createClient(): Client {
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.GuildMessageReactions,
       GatewayIntentBits.GuildScheduledEvents,
+      ...(welcomeEnabled ? [GatewayIntentBits.GuildMembers, GatewayIntentBits.DirectMessages] : []),
     ],
     // An RSVP can reference an event or user the client never cached.
     partials: [
@@ -33,6 +34,7 @@ export function createClient(): Client {
       Partials.Channel,
       Partials.GuildScheduledEvent,
       Partials.User,
+      ...(welcomeEnabled ? [Partials.GuildMember] : []),
     ],
     presence: {
       activities: [{ name: "something eggz", type: ActivityType.Watching }],

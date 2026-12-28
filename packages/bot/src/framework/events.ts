@@ -230,6 +230,8 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
   };
 
   client.on(Events.MessageCreate, (message) => {
+    // Welcome DMs must never reach guild mirrors, moderation or the thread agent.
+    if (!message.guildId) return;
     guard("event.router.message", async () => {
       // Ignore bot messages before any handler can trigger a reply loop.
       if (message.author.bot) return;
@@ -248,6 +250,7 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
 
   let lastUpdateTime = 0;
   client.on(Events.MessageUpdate, (previous, updated) => {
+    if (!updated.guildId) return;
     const receivedAt = Math.max(Date.now(), lastUpdateTime + 1);
     lastUpdateTime = receivedAt;
     guard("event.router.messageUpdate", async () => {
@@ -275,6 +278,7 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
 
   const unaddressed: EventContext = { client, botUserId, isBotMention: false };
   client.on(Events.MessageDelete, (message) => {
+    if (!message.guildId) return;
     guard("event.router.messageDelete", () =>
       runAll(registry.messageDelete, message, unaddressed, deps),
     );

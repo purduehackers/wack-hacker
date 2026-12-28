@@ -2,6 +2,7 @@
 
 AI agent for [Purdue Hackers](https://purduehackers.com), living in Discord. Mention it in a thread and it can read and act across the services the club runs on — GitHub, Linear, Notion, Vercel, Sentry, Figma, the CMS, the bank — without anyone leaving the channel.
 
+- **Welcome a new member.** The [welcome DM](docs/operations/welcome.md) helps members sign up for event emails, meet people in #introductions and find projects or Hack Night details. Organizers can review the funnel in Turso.
 - **Ask about a project.** Wack has 726 provider tools grouped into 118 skills. A member can check Commit Overflow progress and save updates. Organizers and admins have additional access.
 - **Look up a past decision.** Organizers can ask [Alexandria](packages/agents/agent/lib/alexandria/alexandria.md) about the club's history and get links to the original Discord messages. Everyone in the destination channel can read the answer.
 - **Keep a conversation going.** The bot stores queued messages, approvals and delivery receipts in Redis. Read the [Eve upgrade procedure](docs/operations/deployment.md#moving-to-eve-130) before changing runtimes.

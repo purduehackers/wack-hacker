@@ -104,6 +104,7 @@ export const env = createEnv({
     ...badgeEnvironment,
     COMMIT_OVERFLOW_SECRET: z.string().min(32).optional(),
     COMMIT_OVERFLOW_PREVIEW: secret.optional(),
+    WELCOME_ENABLED: z.enum(["true", "false"]).optional(),
     SHIP_API_KEY: secret.optional(),
     PHACK_API_KEY: secret.optional(),
     GROQ_API_KEY: secret.optional(),

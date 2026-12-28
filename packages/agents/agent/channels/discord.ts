@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 
 import { bearerMatches } from "@repo/shared/bearer";
 import { createConversationStore, EXECUTION_PROBE_ROUTE } from "@repo/shared/conversations";
+import { getDb } from "@repo/shared/db";
 import {
   InvalidInput,
   messageOf,
@@ -44,7 +45,7 @@ import {
 import type { Session } from "eve/sessions";
 import { z } from "zod";
 
-import { env } from "../env.ts";
+import { env, tursoConfig } from "../env.ts";
 import { artifactDownload } from "../lib/artifacts/download.ts";
 import { deliveryArtifacts } from "../lib/artifacts/store.ts";
 import { resolveBotBaseUrl } from "../lib/bot/endpoint.ts";
@@ -76,6 +77,7 @@ import {
   traceHeaders,
   turnTokenKey,
 } from "../lib/telemetry.ts";
+import { welcomeResponse } from "../lib/welcome/chat.ts";
 
 const redis = getRedis({
   url: env.REDIS_URL,
@@ -388,6 +390,10 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
   }),
 
   routes: [
+    POST(WIRE_ROUTES.welcome, async (request) => {
+      if (!botAuthenticated(request)) return createUnauthorizedResponse();
+      return welcomeResponse(request, getDb(tursoConfig()));
+    }),
     POST(EXECUTION_PROBE_ROUTE, async (request, { resolveSession }) => {
       if (!botAuthenticated(request)) return createUnauthorizedResponse();
       return executionBridge.probe(request, resolveSession);

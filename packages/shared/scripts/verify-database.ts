@@ -53,6 +53,8 @@ const requiredColumns = {
     "last_error",
   ],
   shopping_carts: ["id", "created_at", "updated_at"],
+  welcome_milestones: ["session", "milestone", "at", "choices"],
+  welcome_turns: ["id", "session", "at", "via", "input", "output", "choices"],
 } as const;
 
 function invalidDatabase(issue: string) {

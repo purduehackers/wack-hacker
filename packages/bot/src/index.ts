@@ -39,6 +39,7 @@ import { installSignalHandlers, onShutdown, shutdown } from "./framework/lifecyc
 import { consoleReporter } from "./framework/observability.ts";
 import { startScheduler } from "./framework/schedules.ts";
 import { startServer } from "./framework/server.ts";
+import { createCmsClient } from "./integrations/cms.ts";
 import { catchUpReminders } from "./integrations/commit-overflow-reminders.ts";
 import {
   bridgeFor,
@@ -47,6 +48,9 @@ import {
 } from "./integrations/commit-overflow.ts";
 import { buildSchedules } from "./schedules/index.ts";
 import { createConversationFlow } from "./utils/conversation/index.ts";
+import { welcomeAgent } from "./welcome/agent.ts";
+import { requestEmail } from "./welcome/email.ts";
+import { attachWelcome } from "./welcome/index.ts";
 
 function attachInteractionDispatcher(
   client: ReturnType<typeof createClient>,
@@ -177,6 +181,23 @@ function configuredSchedules(redis: RedisClient) {
   });
 }
 
+function configuredGateway(redis: RedisClient) {
+  const client = createClient(env.WELCOME_ENABLED);
+  const schedules = [...configuredSchedules(redis)];
+  if (env.WELCOME_ENABLED)
+    schedules.push(
+      attachWelcome(client, {
+        redis,
+        requestEmail,
+        agent: welcomeAgent(env.AGENT_URL, env.AGENT_INGRESS_SECRET, consoleReporter),
+        reporter: consoleReporter,
+        cms: createCmsClient({ apiKey: env.PAYLOAD_CMS_API_KEY }),
+      }),
+    );
+
+  return { client, schedules };
+}
+
 async function main(): Promise<void> {
   installSignalHandlers();
   // Registered first so reverse-order shutdown flushes Sentry last.
@@ -184,13 +205,12 @@ async function main(): Promise<void> {
     await Sentry.close(5_000);
   });
 
-  const client = createClient();
-
   // These HTTP clients make no connection before the callback server binds.
   const redis = getRedis({
     url: env.REDIS_URL,
   });
 
+  const { client, schedules } = configuredGateway(redis);
   const commands = configuredCommands(redis);
 
   let operationalReady = false;
@@ -256,7 +276,7 @@ async function main(): Promise<void> {
 
   startCommitOverflow(ready, redis, commitBridge);
   const scheduler = startScheduler({
-    schedules: configuredSchedules(redis),
+    schedules,
     client: ready,
     reporter: consoleReporter,
     redis,
