@@ -136,3 +136,46 @@ describe("post image downloads", () => {
     }
   });
 });
+
+test("extracts distinct frames from a forwarded video and skips unsafe or duplicate downloads", async () => {
+  const clip =
+    await Bun.$`ffmpeg -v error -f lavfi -i testsrc2=size=320x240:rate=5 -t 5 -c:v mpeg4 -movflags frag_keyframe+empty_moov -f mp4 pipe:1`
+      .quiet()
+      .arrayBuffer();
+  const file = {
+    ...attachment("https://cdn.discordapp.com/video.mp4", "video.mp4"),
+    contentType: "video/mp4",
+  };
+  const message = post([
+    { ...file, url: "https://example.org/video.mp4" },
+    { ...file, url: "https://cdn.discordapp.com/huge.mp4", size: 100_000_000 },
+  ]);
+  message.messageSnapshots.set("forward", media([file, file]));
+  const request = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => new Response(clip), { preconnect: fetch.preconnect }),
+  );
+  try {
+    const images = await loadPostImages(message);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(images).toHaveLength(3);
+    expect(new Set(images.map((sample) => Bun.hash(sample.data))).size).toBe(3);
+    for (const sample of images) expect((await sharp(sample.data).metadata()).format).toBe("jpeg");
+  } finally {
+    request.mockRestore();
+  }
+});
+
+test("malformed video leaves the caption available for scoring", async () => {
+  const file = {
+    ...attachment("https://cdn.discordapp.com/video.mov", "video.mov"),
+    contentType: "video/quicktime",
+  };
+  const request = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => new Response("invalid clip"), { preconnect: fetch.preconnect }),
+  );
+  try {
+    expect(await loadPostImages(post([file]))).toEqual([]);
+  } finally {
+    request.mockRestore();
+  }
+});

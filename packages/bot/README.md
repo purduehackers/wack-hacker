@@ -13,6 +13,12 @@ The process runs two things that share a Discord client and telemetry but not au
 | **Conversation** | Addressed messages become agent turns; the agent's replies get painted back      | `agent/`, `utils/conversation/`      |
 | **Community**    | Slash commands, gateway automations, and local cron that never involve the agent | `commands/`, `events/`, `schedules/` |
 
+## Project reactions
+
+For each new post in #ship and #checkpoints, Wack Hacker adds three distinct reactions. Project matches come first. Celebratory emojis fill remaining slots if the caption or media yields fewer than three matches or the scoring service fails.
+
+Install FFmpeg on your PATH for local video processing and tests. The bot image includes it. Direct and forwarded Discord videos contribute frames at 0, 2 and 4 seconds when available. The bot processes up to two clips of 32 MiB each within the shared eight-second download and decoding budget. Still images and frames share a ten-image limit.
+
 ## Layout
 
 ```

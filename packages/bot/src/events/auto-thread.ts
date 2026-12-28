@@ -17,6 +17,7 @@ import { shipPostIssue } from "../utils/ship-post.ts";
 import type { ShipPostIssue } from "../utils/ship-post.ts";
 import { loadPostImages } from "./post-emoji-images.ts";
 import { selectPostEmojis } from "./post-emojis.ts";
+import { reactToPost } from "./post-reactions.ts";
 
 const URL_PATTERN = /https?:\/\/\S+/i;
 
@@ -104,7 +105,6 @@ export const autoThread = defineEvent({
   /** A gateway resume can replay a message. Delete it or start its thread only once. */
   dedupKey: (message) => message.id,
   handle: async (message, context) => {
-    if (context.isBotMention) return Result.ok(undefined);
     if (!WATCHED_CHANNELS.includes(message.channelId)) return Result.ok(undefined);
 
     const postText = postContent(message);
@@ -112,7 +112,7 @@ export const autoThread = defineEvent({
     if (!showsWork(message)) issue = "missing-evidence";
     else if (message.channelId === DISCORD_IDS.channels.SHIP) issue = shipPostIssue(postText);
 
-    if (issue !== undefined) {
+    if (issue !== undefined && !context.isBotMention) {
       return Result.tryPromise({
         try: async () => {
           const author = message.author;
@@ -134,47 +134,38 @@ export const autoThread = defineEvent({
       });
     }
 
-    return Result.tryPromise({
-      try: async () => {
-        const nickname = message.member?.displayName ?? message.author.username;
-        const thread = await message.startThread({
-          name: `${nickname} - ${message.content.slice(0, THREAD_TITLE_CHARS)}`,
-          autoArchiveDuration: AUTO_ARCHIVE_MINUTES,
-        });
-
-        const selection = await Result.tryPromise(async () =>
-          selectPostEmojis({
-            text: postText,
-            kind: message.channelId === DISCORD_IDS.channels.SHIP ? "ship" : "checkpoint",
-            images: await loadPostImages(message),
+    const kind = message.channelId === DISCORD_IDS.channels.SHIP ? "ship" : "checkpoint";
+    const reactions = reactToPost(message, kind, async () =>
+      selectPostEmojis({ text: postText, kind, images: await loadPostImages(message) }),
+    );
+    // The mention handler owns the conversation thread.
+    if (context.isBotMention) return (await reactions).map(() => undefined);
+    const nickname = message.member?.displayName ?? message.author.username;
+    const [thread, added] = await Promise.all([
+      Result.tryPromise({
+        try: () =>
+          message.startThread({
+            name: `${nickname} - ${message.content.slice(0, THREAD_TITLE_CHARS)}`,
+            autoArchiveDuration: AUTO_ARCHIVE_MINUTES,
           }),
-        );
-        if (Result.isError(selection))
-          console.warn(
-            `could not select reactions for ${message.id}`,
-            messageOf(selection.error.cause),
-          );
-        const reactions = selection.unwrapOr([]);
-        // A failed reaction must not block later reactions or the WACKY reply.
-        for (const emoji of reactions) {
-          const sent = await Result.tryPromise(() => message.react(emoji));
-          if (Result.isError(sent))
-            console.warn(`could not react to ${message.id} with ${emoji}`, sent.error.cause);
-        }
-
-        if (message.member?.roles.cache.has(DISCORD_IDS.roles.WACKY)) {
-          const responseOptions =
-            message.channelId === DISCORD_IDS.channels.SHIP ? SHIP_RESPONSES : CHECKPOINT_RESPONSES;
-          const chosenReply = responseOptions[Math.floor(Math.random() * responseOptions.length)];
-          if (chosenReply !== undefined) await thread.send([chosenReply, ...reactions].join(" "));
-        }
-        return undefined;
-      },
-      catch: (cause) =>
-        new Transient({
-          operation: "auto-thread message",
-          detail: messageOf(cause),
-        }),
-    });
+        catch: (cause) =>
+          new Transient({ operation: "auto-thread message", detail: messageOf(cause) }),
+      }),
+      reactions,
+    ]);
+    if (Result.isError(thread)) return Result.err(thread.error);
+    if (message.member?.roles.cache.has(DISCORD_IDS.roles.WACKY)) {
+      const options = kind === "ship" ? SHIP_RESPONSES : CHECKPOINT_RESPONSES;
+      const reply = options[Math.floor(Math.random() * options.length)];
+      if (reply !== undefined) {
+        const sent = await Result.tryPromise({
+          try: () => thread.value.send([reply, ...added.unwrapOr([])].join(" ")),
+          catch: (cause) =>
+            new Transient({ operation: "celebrate post", detail: messageOf(cause) }),
+        });
+        if (Result.isError(sent)) return Result.err(sent.error);
+      }
+    }
+    return added.map(() => undefined);
   },
 });

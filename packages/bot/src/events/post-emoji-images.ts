@@ -5,6 +5,8 @@ import { Result } from "better-result";
 import type { Attachment, Embed } from "discord.js";
 import sharp from "sharp";
 
+import { videoFrames } from "./post-video.ts";
+
 export interface PostEmojiImage {
   readonly data: Uint8Array;
   readonly mediaType: "image/jpeg";
@@ -23,7 +25,21 @@ interface PostImageMessage extends MediaContent {
 
 const MAX_IMAGES = 10;
 const MAX_INPUT_BYTES = 12 * 1_024 * 1_024;
+const MAX_VIDEO_BYTES = 32 * 1_024 * 1_024;
 const TRUSTED_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+
+function isDiscordMedia(url: URL | null): url is URL {
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    !TRUSTED_HOSTS.has(url.hostname) ||
+    url.port !== "" ||
+    url.username !== "" ||
+    url.password !== ""
+  )
+    return false;
+  return true;
+}
 
 /** Direct/forwarded attachments first, then Discord-proxied embed images. */
 export function postImageUrls(message: PostImageMessage): readonly URL[] {
@@ -31,15 +47,7 @@ export function postImageUrls(message: PostImageMessage): readonly URL[] {
   const urls = new Map<string, URL>();
   const add = (value: string) => {
     const url = URL.parse(value);
-    if (
-      !url ||
-      url.protocol !== "https:" ||
-      !TRUSTED_HOSTS.has(url.hostname) ||
-      url.port !== "" ||
-      url.username !== "" ||
-      url.password !== ""
-    )
-      return;
+    if (!isDiscordMedia(url)) return;
     const key = `${url.origin}${url.pathname}`;
     if (!urls.has(key)) urls.set(key, url);
   };
@@ -98,9 +106,9 @@ export async function preparePostImage(
   });
 }
 
-async function downloadImage(url: URL, signal: AbortSignal) {
+async function download(url: URL, signal: AbortSignal, limit: number) {
   const result = await Result.tryPromise({
-    try: async (): Promise<Result<PostEmojiImage, InvalidInput | UpstreamError>> => {
+    try: async (): Promise<Result<Uint8Array, InvalidInput | UpstreamError>> => {
       // Never send Discord credentials or follow a redirect to another host.
       const response = await fetch(url, { signal, redirect: "error" });
       if (!response.ok || !response.body)
@@ -108,7 +116,7 @@ async function downloadImage(url: URL, signal: AbortSignal) {
           new UpstreamError({
             service: "Discord CDN",
             status: response.status,
-            detail: "unable to download post image",
+            detail: "unable to download post media",
           }),
         );
       const reader = response.body.getReader();
@@ -119,17 +127,43 @@ async function downloadImage(url: URL, signal: AbortSignal) {
           const part = await reader.read();
           if (part.done) break;
           size += part.value.byteLength;
-          if (size > MAX_INPUT_BYTES) return Result.err(oversizedImage());
+          if (size > limit) return Result.err(oversizedImage());
           chunks.push(part.value);
         }
       } finally {
         await reader.cancel();
       }
-      return preparePostImage(Buffer.concat(chunks));
+      return Result.ok(Buffer.concat(chunks));
     },
-    catch: (cause) => new Transient({ operation: "download post image", detail: messageOf(cause) }),
+    catch: (cause) => new Transient({ operation: "download post media", detail: messageOf(cause) }),
   });
   return Result.flatten(result);
+}
+
+function videoUrls(message: PostImageMessage): URL[] {
+  const seen = new Map<string, URL>();
+  for (const source of [message, ...message.messageSnapshots.values()]) {
+    for (const file of source.attachments.values()) {
+      if (
+        file.size > MAX_VIDEO_BYTES ||
+        !(
+          file.contentType?.startsWith("video/") ||
+          /\.(?:mp4|mov|webm|m4v|mkv|avi)$/iu.test(file.name)
+        )
+      )
+        continue;
+      const url = URL.parse(file.url);
+      if (!isDiscordMedia(url) || seen.has(url.pathname)) continue;
+      seen.set(url.pathname, url);
+    }
+  }
+  return [...seen.values()].slice(0, 2);
+}
+
+async function downloadImage(url: URL, signal: AbortSignal) {
+  const bytes = await download(url, signal, MAX_INPUT_BYTES);
+  if (Result.isError(bytes)) return Result.err(bytes.error);
+  return preparePostImage(bytes.value);
 }
 
 /** Download each image once and reuse its bytes for every scoring batch. */
@@ -146,6 +180,23 @@ export async function loadPostImages(
     images.push(...batch);
     for (const error of errors)
       console.warn("could not prepare post image for emoji selection", messageOf(error));
+  }
+  for (const target of videoUrls(message)) {
+    if (images.length >= MAX_IMAGES || signal.aborted) break;
+    const bytes = await download(target, signal, MAX_VIDEO_BYTES);
+    if (Result.isError(bytes)) {
+      console.warn("could not download post video", messageOf(bytes.error));
+      continue;
+    }
+    const samples = await videoFrames(bytes.value, signal);
+    if (Result.isError(samples)) {
+      console.warn("could not prepare post video for emoji selection", messageOf(samples.error));
+      continue;
+    }
+    for (const frame of samples.value.slice(0, MAX_IMAGES - images.length)) {
+      const prepared = await preparePostImage(frame);
+      if (Result.isOk(prepared)) images.push(prepared.value);
+    }
   }
   return images;
 }
