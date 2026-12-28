@@ -11,9 +11,8 @@
  *    snapshot rather than the message body — miss that and legitimate forwards
  *    get deleted.
  * 2. **Threading.** A compliant post gets a thread, so replies do not bury the
- *    next person's work. The bot adds up to three reactions from distinct
- *    categories using relevance scores. The WACKY role still unlocks a celebration
- *    reply if the model is unavailable.
+ *    next person’s work. The bot fills any gaps in its three project reactions
+ *    with celebrations. The WACKY role also unlocks a celebration reply.
  *
  * The DM is best-effort: a user with DMs closed still gets their message
  * removed, because the channel rule matters more than the courtesy copy. That is
@@ -32,6 +31,7 @@ import { shipPostIssue } from "../utils/ship-post.ts";
 import type { ShipPostIssue } from "../utils/ship-post.ts";
 import { loadPostImages } from "./post-emoji-images.ts";
 import { selectPostEmojis } from "./post-emojis.ts";
+import { reactToPost } from "./post-reactions.ts";
 
 const URL_PATTERN = /https?:\/\/\S+/i;
 
@@ -125,7 +125,6 @@ export const autoThread = defineEvent({
   // Deleting or threading twice would be visible, and a RESUME can replay.
   dedupKey: (message) => message.id,
   handle: async (message, context) => {
-    if (context.isBotMention) return Result.ok(undefined);
     if (!WATCHED_CHANNELS.includes(message.channelId)) return Result.ok(undefined);
 
     const postText = postContent(message);
@@ -133,7 +132,7 @@ export const autoThread = defineEvent({
     if (!showsWork(message)) issue = "missing-evidence";
     else if (message.channelId === DISCORD_IDS.channels.SHIP) issue = shipPostIssue(postText);
 
-    if (issue !== undefined) {
+    if (issue !== undefined && !context.isBotMention) {
       return Result.tryPromise({
         try: async () => {
           const author = message.author;
@@ -157,37 +156,34 @@ export const autoThread = defineEvent({
 
     return Result.tryPromise({
       try: async () => {
+        const kind = message.channelId === DISCORD_IDS.channels.SHIP ? "ship" : "checkpoint";
+        const reactions = reactToPost(message, kind, async () =>
+          selectPostEmojis({ text: postText, kind, images: await loadPostImages(message) }),
+        );
+        // Mention handling owns the conversation and may already have created a thread.
+        if (context.isBotMention) {
+          await reactions;
+          return undefined;
+        }
         const nickname = message.member?.displayName ?? message.author.username;
-        const thread = await message.startThread({
-          name: `${nickname} - ${message.content.slice(0, THREAD_TITLE_CHARS)}`,
-          autoArchiveDuration: AUTO_ARCHIVE_MINUTES,
-        });
-
-        let reactions: readonly string[] = [];
-        try {
-          reactions = await selectPostEmojis({
-            text: postText,
-            kind: message.channelId === DISCORD_IDS.channels.SHIP ? "ship" : "checkpoint",
-            images: await loadPostImages(message),
-          });
-        } catch (cause) {
-          console.warn(`could not select reactions for ${message.id}`, messageOf(cause));
-        }
-        // A failed reaction must not block later reactions or the WACKY reply.
-        for (const emoji of reactions) {
-          try {
-            await message.react(emoji);
-          } catch (cause) {
-            console.warn(`could not react to ${message.id} with ${emoji}`, cause);
-          }
-        }
-
+        const [thread, added] = await Promise.allSettled([
+          message.startThread({
+            name: `${nickname} - ${message.content.slice(0, THREAD_TITLE_CHARS)}`,
+            autoArchiveDuration: AUTO_ARCHIVE_MINUTES,
+          }),
+          reactions,
+        ]);
+        if (thread.status === "rejected") throw thread.reason;
         if (message.member?.roles.cache.has(DISCORD_IDS.roles.WACKY)) {
           const responseOptions =
             message.channelId === DISCORD_IDS.channels.SHIP ? SHIP_RESPONSES : CHECKPOINT_RESPONSES;
           const chosenReply = responseOptions[Math.floor(Math.random() * responseOptions.length)];
-          if (chosenReply !== undefined) await thread.send([chosenReply, ...reactions].join(" "));
+          if (chosenReply !== undefined)
+            await thread.value.send(
+              [chosenReply, ...(added.status === "fulfilled" ? added.value : [])].join(" "),
+            );
         }
+        if (added.status === "rejected") throw added.reason;
         return undefined;
       },
       catch: (cause) =>

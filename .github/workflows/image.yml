@@ -9,7 +9,7 @@ name: Release bot
 
 on:
   push:
-    branches: [main]
+    branches: [release/eve-0.31]
     paths:
       - "bun.lock"
       - "package.json"
@@ -42,8 +42,15 @@ env:
   SYFT_LINUX_X64_SHA256: bb8f1ba8201d1ce0d99ab4f5243142629c1afba4da97a7c4ca2df97327f97190
 
 jobs:
+  production:
+    if: github.ref == 'refs/heads/release/eve-0.31'
+    uses: ./.github/workflows/production.yml
+    secrets:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
   release:
-    if: github.ref == 'refs/heads/main'
+    needs: production
+    if: needs.production.outputs.matches == 'true'
     runs-on: ubuntu-latest
     environment: production
     env:

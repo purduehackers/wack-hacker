@@ -34,6 +34,7 @@ jobs:
           esac
       # oxlint is type-aware (tsgolint), so it reports TS errors too — there is no separate tsc pass.
       - run: bun run lint
+      - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
       - run: bun test
       # Cross-file invariants a code review cannot see: a skill referencing a tool the registry
       # does not define, a tool no role can reach, a half-wired subagent. Each package script does
