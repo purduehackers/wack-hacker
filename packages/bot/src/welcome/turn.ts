@@ -1,0 +1,219 @@
+/** @fileoverview A button and a typed answer both advance the same conversation. */
+
+import type { Transient } from "@repo/shared/errors";
+import type { Choices, Milestone, WelcomeRecord } from "@repo/shared/welcome";
+import { Result } from "better-result";
+import { escapeMarkdown } from "discord.js";
+
+import {
+  choose,
+  nextStep,
+  normalizeFields,
+  welcomeCard,
+  type Step,
+  type Suggestion,
+} from "./cards.ts";
+import { submitEmail } from "./email.ts";
+import {
+  endSession,
+  readSession,
+  saveSession,
+  type WelcomeDeps,
+  type WelcomeSession,
+  type Social,
+} from "./sessions.ts";
+
+type Input =
+  | { via: "chat"; text: string }
+  | { via: "form"; email: string; message: string }
+  | { via: "button" | "select"; key: string; values: string[]; message: string };
+
+export interface WelcomeTurn {
+  user: string;
+  channel: string;
+  id: string;
+  input: Input;
+  recommend: (profile: Choices, step: Step) => Promise<Suggestion>;
+  deliver: (card: ReturnType<typeof welcomeCard>, previous: string) => Promise<string>;
+  finish?: (previous: string) => Promise<void>;
+}
+
+interface Answer {
+  choices: Choices;
+  reply: string;
+  text: string;
+  milestone?: Milestone;
+}
+
+function declines(input: Input) {
+  return input.via === "button"
+    ? input.key === "skip"
+    : input.via === "chat" &&
+        /^(?:no(?:,? thanks?)?|nah|skip(?: for now)?|not (?:now|right now)|no emails?(?: please)?)[.! ]*$/iu.test(
+          input.text.trim(),
+        );
+}
+
+async function interpret(deps: WelcomeDeps, state: WelcomeSession, input: Input): Promise<Answer> {
+  if (input.via === "form")
+    return { choices: state.choices, ...(await submitEmail(deps, state, input.email)) };
+  if (nextStep(state.choices, state) === "email" && declines(input))
+    return {
+      choices: state.choices,
+      reply: "",
+      text: input.via === "chat" ? input.text : "skip",
+      milestone: "email_skipped",
+    };
+  if (input.via !== "chat") {
+    const choices = choose(state.choices, input.key, input.values);
+    return { choices, reply: "", text: input.values.join(", ") || input.key };
+  }
+  const answer = await deps.agent.answer({
+    kind: "chat",
+    session: state.session,
+    choices: state.choices,
+    text: input.text,
+  });
+  const profile = {
+    goal: answer.choices.goal === "unknown" ? state.choices.goal : answer.choices.goal,
+    interests: answer.choices.interests.length
+      ? normalizeFields(answer.choices.interests)
+      : state.choices.interests,
+    stage: answer.choices.stage === "unknown" ? state.choices.stage : answer.choices.stage,
+  };
+  const reply = escapeMarkdown(
+    answer.reply
+      .replace(/https?:\/\/\S+|<[@#][^>]*>/giu, "")
+      .trim()
+      .toLowerCase(),
+  );
+  return { choices: profile, reply, text: input.text };
+}
+
+function emailDecision(answer: Answer, state: WelcomeSession) {
+  if (answer.milestone === "email_requested") return "requested";
+  if (answer.milestone === "email_skipped") return "skipped";
+  return state.email;
+}
+
+function delivered(step: Step, suggestion?: Suggestion): Milestone[] {
+  if (step === "email" && suggestion?.text) return ["personalized", "recommended", "email_offered"];
+  if (step === "intro") return ["intro_invited"];
+  if (step === "introduced" && suggestion?.peer) return ["peer_suggested"];
+  return [];
+}
+
+/** Only acknowledge the latest card in this user's DM, once per Discord event. */
+export async function welcomeTurn(deps: WelcomeDeps, turn: WelcomeTurn) {
+  const state = await readSession(deps.redis, turn.user);
+  if (!state || state.channel !== turn.channel) return;
+  const { input } = turn;
+  const before = nextStep(state.choices, state);
+  if (input.via !== "chat" && input.message !== state.message) return;
+  if (input.via === "form" && before !== "email") return;
+  if ((await deps.redis.set(`welcome:event:${turn.id}`, "1", { nx: true, ex: 604_800 })) !== "OK")
+    return;
+  if (input.via === "chat" && /^(?:stop|unsubscribe)[.!]?$/iu.test(input.text.trim())) {
+    await endSession(deps, turn.user);
+    await turn.finish?.(state.message);
+    return;
+  }
+  const answer = await interpret(deps, state, input);
+  if (
+    (input.via === "button" || input.via === "select") &&
+    !answer.milestone &&
+    answer.choices === state.choices
+  )
+    return;
+  const updated = { ...state, choices: answer.choices, email: emailDecision(answer, state) };
+  const step = nextStep(updated.choices, updated);
+  const refresh =
+    step !== before ||
+    (input.via === "chat" && (step === "email" || step === "introduced" || step === "connected"));
+  const suggestion = refresh ? await turn.recommend(updated.choices, step) : undefined;
+  const card = welcomeCard(updated.choices, { ...updated, suggestion, reply: answer.reply });
+  const current = await readSession(deps.redis, turn.user);
+  if (current?.session !== state.session || current.message !== state.message) return;
+  const message = await turn.deliver(card, state.message);
+  await saveSession(deps.redis, turn.user, {
+    ...updated,
+    message,
+    suggestedIntro: suggestion?.peer?.id ?? updated.suggestedIntro,
+  });
+  const record: WelcomeRecord = {
+    kind: "record",
+    session: state.session,
+    milestones: ["answered", ...delivered(step, suggestion)],
+    turn: {
+      id: crypto.randomUUID(),
+      via: input.via,
+      input: answer.text,
+      output: card.content,
+      choices: answer.choices,
+    },
+  };
+  if (answer.milestone) record.milestones.push(answer.milestone);
+  await deps.agent.record(record);
+}
+
+export interface SocialUpdate {
+  user: string;
+  session: string;
+  social: Social;
+}
+
+const order = { introduced: 1, reply: 2, connected: 3 };
+
+/** Send one follow-up for a matched introduction. Keep later transitions in the same DM. */
+export async function advanceConversation(
+  deps: WelcomeDeps,
+  event: SocialUpdate,
+  recommend: WelcomeTurn["recommend"],
+  deliver: (
+    state: WelcomeSession,
+    card: ReturnType<typeof welcomeCard>,
+    mode: "followUp" | "edit",
+  ) => Promise<Result<string, Transient>>,
+) {
+  const state = await readSession(deps.redis, event.user);
+  if (
+    !state ||
+    state.session !== event.session ||
+    (state.social && order[state.social.kind] >= order[event.social.kind])
+  )
+    return;
+  const updated = { ...state, social: event.social };
+  await saveSession(deps.redis, event.user, updated);
+  const step = nextStep(state.choices, updated);
+  if (step !== event.social.kind) return;
+  const suggestion = await recommend(state.choices, step);
+  const card = welcomeCard(state.choices, { ...updated, suggestion });
+  const current = await readSession(deps.redis, event.user);
+  if (
+    current?.session !== state.session ||
+    current.message !== state.message ||
+    current.social?.kind !== step
+  )
+    return;
+  const outcome = await deliver(state, card, suggestion.peer ? "followUp" : "edit");
+  if (Result.isError(outcome)) return;
+  const message = outcome.value;
+  if (suggestion.peer)
+    await saveSession(deps.redis, event.user, {
+      ...updated,
+      message,
+      suggestedIntro: suggestion.peer.id,
+    });
+  await deps.agent.record({
+    kind: "record",
+    session: state.session,
+    milestones: delivered(step, suggestion),
+    turn: {
+      id: crypto.randomUUID(),
+      via: "activity",
+      input: step,
+      output: card.content,
+      choices: state.choices,
+    },
+  });
+}

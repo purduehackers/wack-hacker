@@ -15,6 +15,7 @@
     "./env/scripts": "./src/env/scripts.ts",
     "./env/badges": "./src/env/badges.ts",
     "./text": "./src/text.ts",
+    "./welcome": "./src/welcome.ts",
     "./wire": "./src/wire.ts",
     "./result": "./src/result/index.ts",
     "./result/observe": "./src/result/observe.ts",

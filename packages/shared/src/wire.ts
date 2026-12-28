@@ -503,6 +503,7 @@ export function decodeStreamToken(
  * Only Eve's built-in channel uses the /eve/v1 prefix.
  */
 export const WIRE_ROUTES = {
+  welcome: "/discord/welcome",
   artifact: "/discord/artifact",
   message: "/discord/message",
   interaction: "/discord/interaction",

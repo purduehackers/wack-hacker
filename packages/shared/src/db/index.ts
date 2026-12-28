@@ -11,6 +11,7 @@ import * as relations from "./schemas/relations.ts";
 import * as scheduledTasks from "./schemas/scheduled-tasks.ts";
 import * as shoppingCartItems from "./schemas/shopping-cart-items.ts";
 import * as shoppingCarts from "./schemas/shopping-carts.ts";
+import * as welcome from "./schemas/welcome.ts";
 
 export * from "./enums.ts";
 export { actionAudit } from "./schemas/action-audit.ts";
@@ -19,6 +20,7 @@ export { agentWorkspaceOperations, agentWorkspaces } from "./schemas/agent-works
 export { scheduledTasks } from "./schemas/scheduled-tasks.ts";
 export { shoppingCartItems } from "./schemas/shopping-cart-items.ts";
 export { shoppingCarts } from "./schemas/shopping-carts.ts";
+export { welcomeMilestones, welcomeTurns } from "./schemas/welcome.ts";
 
 const schema = {
   ...agentArtifacts,
@@ -28,6 +30,7 @@ const schema = {
   ...scheduledTasks,
   ...actionAudit,
   ...relations,
+  ...welcome,
 };
 
 export type Db = ReturnType<typeof drizzle<typeof schema>>;
@@ -35,7 +38,7 @@ export type Db = ReturnType<typeof drizzle<typeof schema>>;
 export type TursoConfig = Pick<Parameters<typeof createClient>[0], "authToken" | "url">;
 
 /** Wraps a caller-supplied client, for example a local `file:` database. */
-function buildDb(client: Client): Db {
+export function buildDb(client: Client): Db {
   return drizzle(client, { schema });
 }
 

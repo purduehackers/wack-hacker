@@ -109,7 +109,11 @@ export function startAgent(
     async check() {
       await ready(target, server);
       for (const route of Object.values(WIRE_ROUTES)) {
-        if (route === WIRE_ROUTES.cancel && identity.runtime === "eve-0.31.3") continue;
+        if (
+          (route === WIRE_ROUTES.cancel || route === WIRE_ROUTES.welcome) &&
+          identity.runtime === "eve-0.31.3"
+        )
+          continue;
         const response = await Result.tryPromise(() =>
           fetch(origin + route, {
             method: "POST",
