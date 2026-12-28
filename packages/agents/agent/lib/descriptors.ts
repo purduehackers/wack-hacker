@@ -43,13 +43,6 @@ export const CORE_TOOL_DESCRIPTORS = {
     risk: RiskLevel.Read,
     confirmation: Confirmation.None,
   },
-  resolve_organizer: {
-    kind: CapabilityKind.Tool,
-    name: "resolve_organizer",
-    minRole: UserRole.Public,
-    risk: RiskLevel.Read,
-    confirmation: Confirmation.None,
-  },
   create_phack_link: {
     kind: CapabilityKind.Tool,
     name: "create_phack_link",

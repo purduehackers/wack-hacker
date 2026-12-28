@@ -316,7 +316,6 @@ The root agent has project tools outside provider domains:
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `alexandria`           | Read-only archive search for members with the Organizers role in a live Purdue Hackers chat                                                      |
 | `web_search`           | Public read; configured search provider; no confirmation                                                                                         |
-| `resolve_organizer`    | Public read; Global Config-backed organizer lookup; no confirmation                                                                              |
 | `create_phack_link`    | Organizer write; creates an optional or random eight-character slug through the phack.rs API without replacing an existing link; no confirmation |
 | `list_audit_log`       | Admin read of durable audit; no confirmation                                                                                                     |
 | `schedule_task`        | Organizer write with self approval and an execution-time role check                                                                              |

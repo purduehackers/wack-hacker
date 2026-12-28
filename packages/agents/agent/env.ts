@@ -57,7 +57,6 @@ export const env = createEnv({
     SENTRY_RELEASE: identifier.optional(),
 
     /** Each tool checks its integration credentials before use. */
-    GLOBAL_CONFIG: httpUrl.optional(),
     CLOUDFLARE_API_TOKEN: secret.optional(),
     CLOUDFLARE_ACCOUNT_ID: identifier.optional(),
     LINEAR_API_KEY: secret.optional(),
