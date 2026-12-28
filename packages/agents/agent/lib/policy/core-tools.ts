@@ -14,7 +14,6 @@ import type { ToolContext } from "eve/tools";
 
 import { env } from "../../env.ts";
 import { CORE_TOOL_DESCRIPTORS, type CoreToolName } from "../descriptors.ts";
-import { isGlobalConfigConnectionConfigured } from "../global-config.ts";
 import { decideCapability } from "./engine.ts";
 import { requirePrincipal } from "./principal.ts";
 import { readBudgetContext } from "./stores.ts";
@@ -52,10 +51,6 @@ function integrationConfigured(
       );
     case "web_search":
       return env.EXA_API_KEY !== undefined && current?.attributes.alexandriaRequested !== "1";
-    case "resolve_organizer":
-      return (
-        env.GLOBAL_CONFIG !== undefined && isGlobalConfigConnectionConfigured(env.GLOBAL_CONFIG)
-      );
     case "create_phack_link":
       return env.PHACK_TOKEN !== undefined;
     case "list_audit_log":
