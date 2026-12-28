@@ -375,6 +375,32 @@ Sibling community handlers are concurrent. The dashboard skips ships that fail
 the explanation rule, but deletion is not an ordered gate for other invalid
 posts.
 
+### Anti-spam
+
+When a member repeats a post in four distinct channels within two minutes,
+Wack Hacker alerts organizers in #community. Other content from the member
+in that window suppresses detection. The bot ignores stale events and duplicate
+message IDs. It updates one alert without pinging the member.
+
+Automatic deletion applies only to identical, nonempty, unedited text in the
+Purdue Hackers server. Replies, forwards, polls, stickers, embeds, attachments
+and ambiguous matches go to organizers for review. Before deleting, the bot
+reads each remaining copy from Discord and verifies its message ID, channel,
+author and exact text. An edit or a failed read stops the batch. A missing
+message does not count toward the four channels. Earlier removals by the bot
+still count while they are in the window.
+
+The bot handles one batch per author at a time. It attempts one DM after its
+first successful removal, even if other deletions failed. The alert counts
+failed moderation requests and links to remaining posts in up to 15 channels.
+The next copy triggers another check of failed deletions. There is no scheduled
+retry. Discord does not offer a conditional delete, so an edit can still arrive
+between the final read and the delete request.
+
+Each gateway tracks its own window. During a deployment, Redis deduplication
+can divide a run between gateways. Other handlers run concurrently, so
+deletion cannot prevent or retract an earlier dashboard post.
+
 ### Ship mirror
 
 `emit-ship-message` folds direct/forwarded text, projects image/video media, and
