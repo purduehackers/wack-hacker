@@ -55,6 +55,7 @@ export function redactProviderText(value: string): string {
   let redacted = value.replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, "Bearer [REDACTED]");
   for (const secret of [
     env.GITHUB_APP_PRIVATE_KEY,
+    env.ALEXANDRIA_WACK_TOKEN,
     env.SENTRY_AUTH_TOKEN,
     env.SENTRY_API_TOKEN,
     env.VERCEL_API_TOKEN,

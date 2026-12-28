@@ -391,6 +391,7 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
           // are ignored for existing sessions. Transport targeting therefore
           // rides in this trusted assertion and is adopted at `turn.started`.
           auth: authFor(payload.principal, {
+            content: payload.content,
             channelId: payload.channel.id,
             ...(payload.thread === undefined ? {} : { threadId: payload.thread.id }),
             messageId: payload.messageId,
@@ -568,6 +569,7 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
 
     async "message.appended"(data, channel, ctx) {
       const state = channel.state;
+      if (state.alexandria) return;
       appendStreamingMessage(state, data);
       await publishDesiredRender(state, {
         sessionId: ctx.session.id,
@@ -672,6 +674,15 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
     async "actions.requested"(data, channel, ctx) {
       const state = channel.state;
       state.toolCalls += data.actions.length;
+      if (
+        !state.alexandria &&
+        data.actions.some((a) => a.kind === "tool-call" && a.toolName === "alexandria")
+      ) {
+        state.alexandria = "requested";
+        state.text = "";
+        state.completedText = "";
+        state.streamingText = "";
+      }
 
       // Each action kind names itself differently and reads differently to a
       // person watching — a tool call is the agent working, a subagent call is
@@ -704,6 +715,17 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
     },
 
     async "action.result"(data, channel, ctx) {
+      const result = data.result;
+      if (
+        result.kind === "tool-result" &&
+        result.toolName === "alexandria" &&
+        data.status === "completed" &&
+        !result.isError &&
+        z.object({ source: z.literal("Alexandria"), result: z.string() }).safeParse(result.output)
+          .success
+      ) {
+        channel.state.alexandria = "read";
+      }
       // Work finished; drop the status line rather than leaving a stale one.
       channel.state.activity = "";
       await publishDesiredRender(channel.state, {
@@ -728,6 +750,9 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
 
       state.activity = "";
       state.finalRenderPhase = "completed";
+      if (state.alexandria === "requested") {
+        state.text = "I couldn't complete the Alexandria lookup. No archive result was returned.";
+      }
       const tokens = await readTurnTokens(ctx.session.id, data.turnId);
       state.finalRenderFooter = renderFooter({
         referenceId: ctx.session.id.slice(-8),
@@ -735,6 +760,7 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
           ? {}
           : { durationMs: Date.now() - state.turnStartedAt }),
         ...(tokens === undefined ? {} : { tokens }),
+        alexandria: state.alexandria === "read",
         toolCalls: state.toolCalls,
       });
     },

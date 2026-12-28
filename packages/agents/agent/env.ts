@@ -65,7 +65,10 @@ export const env = createEnv({
     HCB_ORG_SLUG: identifier.optional(),
     SERPAPI_API_KEY: secret.optional(),
     EXA_API_KEY: secret.optional(),
-    PHACK_ASK_API_KEY: secret.optional(),
+    ALEXANDRIA_WACK_TOKEN: z
+      .string()
+      .regex(/^[!-~]{32,1024}$/u)
+      .optional(),
     PAYLOAD_CMS_API_KEY: secret.optional(),
     HUNTER_API_KEY: secret.optional(),
     BUFFER_API_KEY: secret.optional(),

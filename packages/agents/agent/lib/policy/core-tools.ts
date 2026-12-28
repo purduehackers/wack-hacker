@@ -1,4 +1,4 @@
-import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
 import {
   Forbidden,
   RateLimited,
@@ -36,10 +36,18 @@ function integrationConfigured(name: CoreToolName, current: SessionAuthContext |
         env.ARTIFACT_READ_WRITE_TOKEN !== undefined &&
         env.ARTIFACT_PUBLIC_READ_WRITE_TOKEN !== undefined
       );
-    case "documentation":
-      return env.PHACK_ASK_API_KEY !== undefined;
+    case "alexandria":
+      return (
+        env.ALEXANDRIA_WACK_TOKEN !== undefined &&
+        current?.authenticator === "discord" &&
+        current.attributes.guildId === DISCORD_GUILD_ID &&
+        current.attributes.source === "chat" &&
+        current.attributes.approvalRequesterId === undefined &&
+        Array.isArray(current.attributes.memberRoles) &&
+        current.attributes.memberRoles.includes(DISCORD_IDS.roles.ORGANIZER)
+      );
     case "web_search":
-      return env.EXA_API_KEY !== undefined;
+      return env.EXA_API_KEY !== undefined && current?.attributes.alexandriaRequested !== "1";
     case "resolve_organizer":
       return (
         env.GLOBAL_CONFIG !== undefined && isGlobalConfigConnectionConfigured(env.GLOBAL_CONFIG)

@@ -8,6 +8,7 @@ import { DISCORD_RUNTIME } from "./lib/runtime.ts";
 export default defineDynamic({
   events: {
     "turn.started": (_event, ctx) => {
+      if (ctx.session.auth.current?.attributes.alexandriaRequested === "1") return undefined;
       if (!subagentDiscoverable(ctx.session.auth.current, DISCORD_RUNTIME.subagentDescriptor)) {
         return undefined;
       }

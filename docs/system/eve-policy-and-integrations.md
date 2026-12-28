@@ -43,7 +43,7 @@ also supplies tools according to session resources:
 - app-runtime `web_fetch`, provider-managed `web_search`, durable `todo`, and
   `ask_question` where the channel supports input;
 - root-only generic `agent` delegation in Eve, which this project explicitly
-  disables in favor of the 13 declared/dynamic subagents;
+  disables in favor of the 14 declared/dynamic subagents;
 - `load_skill` and connection discovery only when those resources exist.
 
 Every Eve agent gets a default sandbox unless it authors an override. The backend
@@ -51,10 +51,8 @@ selection is hosted Vercel Sandbox, then local Docker, microsandbox, or just-bas
 according to availability. Sandbox application environment/credentials are not
 forwarded, but the default egress policy is `allow-all`. Root and ordinary
 provider subagents do not currently disable or restrict all default
-shell/file/web tools. Therefore their effective surface is broader than the 670
-project provider tools. The code subagent is the exception: it explicitly
-disables the generic defaults and replaces them with bounded capabilities and an
-allowlisted sandbox policy.
+shell/file/web tools. Therefore their effective surface is broader than the 726
+project provider tools.
 
 Treat framework defaults as real capabilities during threat modeling and policy
 review; provider catalog parity does not count them. They also do not pass
@@ -110,37 +108,26 @@ flowchart LR
 
 ## Native subagents and catalogs
 
-There are 13 subagents:
+The root rebuilds the subagent map from the current Discord identity on every turn. Run `bun run check:capabilities` to check all 14 provider domains, 726 tools and 118 skills.
 
-- 12 provider domains: Cloudflare, CMS, Discord, Figma, Finance, GitHub,
-  Linear, Notion, Outreach, Sentry, Shopping, and Vercel;
-- an admin-only code subagent.
+[Alexandria](../../packages/agents/agent/lib/alexandria/alexandria.md) is a read-only root tool with nine on-demand skills. It requires the requesting member’s Organizers role in a live Purdue Hackers chat. Replies are visible to everyone who can read the destination. Set `ALEXANDRIA_WACK_TOKEN` on both services and configure the Alexandria reader.
 
-The root rebuilds the full subagent map from current auth on every
-`turn.started`. Provider domains are organizer-visible as delegated agents and code
-is admin-only. `documentation` is a root tool, public only when its API is
-configured — it had a subagent wrapping it, which delegated a model call to
-reach one tool the root already had. A
-provider domain can contain raw tool descriptors with lower minimum roles, but
-those do not bypass the outer subagent discovery gate in ordinary root use.
-
-`bun run check:capabilities` reports the surface it validates: 12 native
-domains, 670 tools, 106 skills, and 13 subagents.
-
-| Domain     | Tools | Skills |
-| ---------- | ----: | -----: |
-| Cloudflare |    29 |      5 |
-| CMS        |    54 |      6 |
-| Discord    |    68 |     14 |
-| Figma      |    33 |      7 |
-| Finance    |    16 |      6 |
-| GitHub     |   119 |     16 |
-| Linear     |    64 |     16 |
-| Notion     |    24 |      4 |
-| Outreach   |    23 |      5 |
-| Sentry     |    68 |     15 |
-| Shopping   |     6 |      1 |
-| Vercel     |   166 |     11 |
+| Domain          | Tools | Skills |
+| --------------- | ----: | -----: |
+| Buffer          |    50 |     10 |
+| Commit Overflow |     6 |      2 |
+| Cloudflare      |    29 |      5 |
+| CMS             |    54 |      6 |
+| Discord         |    68 |     14 |
+| Figma           |    33 |      7 |
+| Finance         |    16 |      6 |
+| GitHub          |   119 |     16 |
+| Linear          |    64 |     16 |
+| Notion          |    24 |      4 |
+| Outreach        |    23 |      5 |
+| Sentry          |    68 |     15 |
+| Shopping        |     6 |      1 |
+| Vercel          |   166 |     11 |
 
 Each integration has the same intentional filesystem shape:
 
@@ -366,7 +353,6 @@ The root agent has project tools outside provider domains:
 
 | Tool                           | Access/behavior                                                                                                                                    |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `documentation`                | Public read; Purdue Hackers documentation API; no confirmation                                                                                     |
 | `web_search`                   | Public read; configured search provider; no confirmation                                                                                           |
 | `resolve_organizer`            | Public read; Global Config-backed organizer lookup; no confirmation                                                                                |
 | `create_phack_link`            | Organizer write; creates an optional or random eight-character slug through the phack.rs API without replacing an existing link; no confirmation   |

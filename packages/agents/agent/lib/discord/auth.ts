@@ -10,6 +10,7 @@ export interface DiscordAuthTarget {
   threadId?: string;
   /** Present only for a new user turn, not for a HITL continuation. */
   messageId?: string;
+  content?: string;
   dispatchId?: string;
   /** The actual channel or thread where rendering occurs. */
   renderChannelId?: string;
@@ -27,6 +28,11 @@ export function authFor(principal: Principal, target: DiscordAuthTarget): Sessio
     principalId: principal.userId,
     attributes: {
       role: roleFromMemberRoles(principal.memberRoles),
+      ...(/(?:^\s*|\b(?:use|using|ask|query|search|check|consult|via|with|from|in)\s+(?:the\s+)?)alexandria\b/iu.test(
+        target.content ?? "",
+      )
+        ? { alexandriaRequested: "1" }
+        : {}),
       memberRoles: principal.memberRoles,
       username: principal.username,
       nickname: principal.nickname,

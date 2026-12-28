@@ -156,7 +156,7 @@ export default defineDynamic({
       if (!isCoreToolVisible("web_search", ctx.session.auth.current)) return undefined;
       return defineTool({
         description:
-          "Search the web using Exa. Use for current events, external documentation, real-time info, or anything not in the Purdue Hackers knowledge base. Prefer 'neural' type for conceptual queries, 'keyword' for exact lookups.",
+          "Search the web using Exa. Use for public events, external documentation, and real-time information. Never submit private Discord history or internal questions to web search. Prefer 'neural' type for conceptual queries, 'keyword' for exact lookups.",
         inputSchema: webSearchInputSchema,
         execute: async (input, toolCtx) => {
           return guardToolExecution(async () => {

@@ -65,9 +65,26 @@ export default defineHook({
       }
 
       const visibleTokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-      await persistTurnTokens(ctx.session.id, event.data.turnId, event.meta.id, visibleTokens);
+      await persistTurnTokens(
+        ctx.session.id,
+        event.data.turnId,
+        event.data.providerMetadata?.gateway.generationId ?? event.meta.id,
+        visibleTokens,
+      );
     },
-    async "subagent.event"(event, ctx) {
+    async "action.result"(event, ctx) {
+      const result = event.data.result;
+      if (result.kind !== "subagent-result" || result.origin !== "child") return;
+      // Eve reports the child turn's usage on resume, including its own delegations.
+      const usage = result.outcome.usageDelta;
+      await persistTurnTokens(
+        ctx.session.id,
+        event.data.turnId,
+        `child:${result.callId}`,
+        usage.inputTokens + usage.outputTokens,
+      );
+    },
+    "subagent.event"(event) {
       const child = event.data.event;
       if (child.type === "turn.failed") {
         countAgentEvent("agent.delegation", {
@@ -87,8 +104,6 @@ export default defineHook({
           delegate: event.data.subagentName,
         });
       }
-      const visibleTokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-      await persistTurnTokens(ctx.session.id, ctx.session.turn.id, event.meta.id, visibleTokens);
     },
     "subagent.called"(event) {
       const attributes = {
