@@ -165,9 +165,15 @@ jobs:
   # set, so this is idempotent and safe to repeat. It runs only after a merge to main, and only
   # once `validate` has passed — never on a pull request, where a fork could otherwise reach a
   # real Discord application.
-  register-commands:
+  production:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: validate
+    uses: ./.github/workflows/production.yml
+    secrets:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
+  register-commands:
+    needs: [validate, production]
+    if: needs.production.outputs.matches == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -42,8 +42,15 @@ env:
   SYFT_LINUX_X64_SHA256: 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
 
 jobs:
-  release:
+  production:
     if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/production.yml
+    secrets:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
+  release:
+    needs: production
+    if: needs.production.outputs.matches == 'true'
     runs-on: ubuntu-latest
     environment: production
     env:
@@ -81,7 +88,7 @@ jobs:
           VERCEL_SCOPE: ${{ vars.VERCEL_SCOPE }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: >-
-          bunx vercel@${VERCEL_CLI_VERSION} vcr login docker
+          bunx "vercel@${VERCEL_CLI_VERSION}" vcr login docker
           --project "$VCR_PROJECT" --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
 
       - name: Build and push immutable candidate
@@ -205,7 +212,7 @@ jobs:
       # production environment just to establish the same link.
       - name: Link the agent project
         run: >-
-          bunx vercel@${VERCEL_CLI_VERSION} link --yes
+          bunx "vercel@${VERCEL_CLI_VERSION}" link --yes
           --project "$AGENT_PROJECT" --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
 
       - name: Pin the released digest and rebuild production
@@ -214,7 +221,7 @@ jobs:
           IMAGE: ${{ steps.release.outputs.image }}
         run: |
           set -euo pipefail
-          bunx vercel@${VERCEL_CLI_VERSION} env add BOT_IMAGE --environment production \
+          bunx "vercel@${VERCEL_CLI_VERSION}" env add BOT_IMAGE --environment production \
             --value "$IMAGE" --yes --force --no-sensitive \
             --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
 
@@ -230,7 +237,7 @@ jobs:
               console.log(uid);
             ')"
           echo "rebuilding $current with the released digest"
-          bunx vercel@${VERCEL_CLI_VERSION} redeploy "$current" \
+          bunx "vercel@${VERCEL_CLI_VERSION}" redeploy "$current" \
             --environment production --scope "$VERCEL_SCOPE" --token "$VERCEL_TOKEN"
           echo "deployment=$current" >> "$GITHUB_OUTPUT"
 

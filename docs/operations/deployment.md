@@ -124,7 +124,17 @@ native PNG handling and clean shutdown.
 
 ## Release
 
-Merging to `main` runs **Release bot** (`image.yml`) end to end:
+The gateway image and Discord command set follow the production branch of
+`AGENT_VERCEL_PROJECT`. Both workflows verify the GitHub repository and branch
+through Vercel before writing. If the branch differs, validation still runs
+and the current gateway and commands stay in place. A failed lookup stops
+the release.
+
+During the Eve upgrade, keep `wack-hacker-v2` on `release/eve-0.31`. Follow the
+[session affinity runbook](session-affinity.md) before pointing the release
+workflows at the new project. Keep the old project on its own runtime.
+
+When production follows `main`, merging to it runs **Release bot** (`image.yml`):
 
 1. Builds `linux/amd64` from `packages/bot/Dockerfile` and pushes an immutable
    digest to VCR, then waits until VCR serves that exact digest.
