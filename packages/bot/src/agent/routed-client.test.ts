@@ -180,7 +180,7 @@ function fixture() {
   const current = deployment(store, {
     id: "candidate",
     projectId: "project-candidate",
-    runtime: "eve-1.29.0",
+    runtime: "eve-1.30.0",
     sandbox: "vercel-sandbox-v1",
   });
   const parsed = parseExecutionTargets(
@@ -320,7 +320,7 @@ redisTest("a fresh conversation without a registry still uses the direct agent",
     {
       id: "direct",
       projectId: "direct-project",
-      runtime: "eve-1.29.0",
+      runtime: "eve-1.30.0",
       sandbox: "vercel-sandbox-v1",
     },
     false,

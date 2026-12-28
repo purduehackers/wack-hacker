@@ -194,7 +194,7 @@ const result = await Result.tryPromise(async () => {
     id: "dpl_offline",
     projectId: "prj_offline",
     sandbox: "durable-bash-v2",
-    runtime: "eve-1.29.0",
+    runtime: "eve-1.30.0",
   });
   const config = {
     current: instance.target.identity.id,

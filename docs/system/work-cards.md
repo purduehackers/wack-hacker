@@ -38,7 +38,7 @@ Existing Discord messages and uploads remain readable under Discord's rules.
   upload fails, the bot delivers the full text in private follow-up messages.
   Older read buttons can show a newer applied revision on the same card.
 - [**Stop**](task-cancellation.md) requires a matching live turn on a verified
-  Eve 1.29 deployment. Only the requester can stop the current revision.
+  Eve 1.30 deployment. Only the requester can stop the current revision.
   “Stop requested” means the request was saved. “Stopping” means the agent
   accepted it. “Cancelled” requires confirmation and leaves earlier actions
   in effect.

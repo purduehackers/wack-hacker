@@ -56,7 +56,7 @@ export function executionIdentity(input: {
   return executionIdentitySchema.safeParse({
     id: input.hosted ? input.deploymentId : (input.deploymentId ?? input.localId),
     projectId: input.projectId,
-    runtime: "eve-1.29.0",
+    runtime: "eve-1.30.0",
     sandbox: input.sandbox,
   }).data;
 }

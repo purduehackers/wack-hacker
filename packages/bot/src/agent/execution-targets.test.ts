@@ -26,7 +26,7 @@ const current = {
   identity: {
     id: "dpl_current",
     projectId: "prj_new",
-    runtime: "eve-1.29.0",
+    runtime: "eve-1.30.0",
     sandbox: "durable-bash-v2",
   },
   origin: "https://wack-current-987654abc-purdue-hackers.vercel.app",
@@ -197,7 +197,7 @@ test("an existing task never falls back to a moved, replaced or revoked owner", 
     { ...legacy, enabled: false },
     { ...legacy, origin: current.origin },
     { ...legacy, identity: { ...legacy.identity, projectId: "other" } },
-    { ...legacy, identity: { ...legacy.identity, runtime: "eve-1.29.0" } },
+    { ...legacy, identity: { ...legacy.identity, runtime: "eve-1.30.0" } },
     { ...legacy, identity: { ...legacy.identity, sandbox: "durable-bash-v2" } },
     { ...legacy, capabilities: [] },
   ];

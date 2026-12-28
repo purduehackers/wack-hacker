@@ -8,7 +8,7 @@ occurrences scheduled.
 ## Availability
 
 Stop is available automatically on [routed deployments](../operations/session-affinity.md)
-running the verified `eve-1.29.0` engine. The agent checks the installed package
+running the verified `eve-1.30.0` engine. The agent checks the installed package
 version before offering controls. The bot requires an existing conversation binding
 and dispatch pin with the same generation, session, deployment, project, runtime,
 sandbox, and origin digest.

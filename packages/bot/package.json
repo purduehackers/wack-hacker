@@ -27,7 +27,7 @@
     "discord-api-types": "^0.38.65",
     "discord.js": "^14.29.0",
     "emojibase-data": "18.0.0",
-    "eve": "1.29.0",
+    "eve": "1.30.0",
     "rehype-stringify": "^10.0.1",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",

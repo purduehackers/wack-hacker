@@ -341,7 +341,7 @@ const steerRequestPayloadSchema = z.strictObject({
 });
 
 /** The active and idle cancellation tests cover this engine release. */
-export const EXACT_TURN_RUNTIME = "eve-1.29.0";
+export const EXACT_TURN_RUNTIME = "eve-1.30.0";
 
 /** Bind the request to the original task and the exact Discord card the member clicked. */
 export const cancelRequestPayloadSchema = z.strictObject({

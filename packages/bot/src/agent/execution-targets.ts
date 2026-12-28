@@ -69,7 +69,7 @@ const registry = z
         });
       origins.add(target.origin);
       if (!target.enabled) continue;
-      if (runtime !== "eve-1.29.0" && runtime !== "eve-0.31.3")
+      if (runtime !== "eve-1.30.0" && runtime !== "eve-0.31.3")
         ctx.addIssue({
           code: "custom",
           path: ["targets", index, "identity", "runtime"],
@@ -77,7 +77,7 @@ const registry = z
         });
       if (
         sandbox !== "vercel-sandbox-v1" &&
-        !(runtime === "eve-1.29.0" && sandbox === "durable-bash-v2")
+        !(runtime === "eve-1.30.0" && sandbox === "durable-bash-v2")
       )
         ctx.addIssue({
           code: "custom",

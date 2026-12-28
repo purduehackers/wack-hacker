@@ -4,7 +4,7 @@ AI agent for [Purdue Hackers](https://purduehackers.com), living in Discord. Men
 
 - **Ask about a project.** Wack has 726 provider tools grouped into 118 skills. A member can check Commit Overflow progress and save updates. Organizers and admins have additional access.
 - **Look up a past decision.** Organizers can ask [Alexandria](packages/agents/agent/lib/alexandria/alexandria.md) about the club's history and get links to the original Discord messages. Everyone in the destination channel can read the answer.
-- **Keep a conversation going.** The bot stores queued messages, approvals and delivery receipts in Redis. Read the [Eve upgrade procedure](docs/operations/deployment.md#moving-to-eve-129) before changing runtimes.
+- **Keep a conversation going.** The bot stores queued messages, approvals and delivery receipts in Redis. Read the [Eve upgrade procedure](docs/operations/deployment.md#moving-to-eve-130) before changing runtimes.
 - **Follow a task.** [Work cards](docs/system/work-cards.md) show progress, private details and long results. [Stop](docs/system/task-cancellation.md) is available for verified turns on pinned deployments.
 - **Submit a badge.** The [badge command](docs/plans/badge-discord.md) opens a draft in the workshop and tracks its status in the original thread when the workshop is configured.
 - **Schedule a task.** Ask for a reminder, recurring post or one-off task at a specific time.

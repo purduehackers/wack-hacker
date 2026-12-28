@@ -50,7 +50,7 @@ function feed(...lines: readonly Line[]) {
 function fixture(
   baseUrl: string,
   refresh = async () => true,
-  runtime = "eve-1.29.0",
+  runtime = "eve-1.30.0",
   mint?: AgentClient["streamToken"],
 ) {
   const reports: WideEvent[] = [];
@@ -334,7 +334,7 @@ test("an unrecognized deployment never attempts the current runtime", async () =
   expect(f.leases).toEqual([]);
 });
 
-test.each(["eve-0.31.3", "eve-1.29.0"])(
+test.each(["eve-0.31.3", "eve-1.30.0"])(
   "%s never opens an anonymous stream on credential failure",
   async (runtime) => {
     let requests = 0;

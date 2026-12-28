@@ -28,7 +28,7 @@ export async function prepareCancellation(
     identity: {
       id: "test",
       projectId: "test",
-      runtime: "eve-1.29.0",
+      runtime: "eve-1.30.0",
       sandbox: "vercel-sandbox-v1",
     },
     generation: crypto.randomUUID(),

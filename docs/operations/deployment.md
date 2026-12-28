@@ -51,7 +51,7 @@ project-scoped: build/login with `VCR_PROJECT` set to the project whose
 credentials start the sandbox and use that project's repository path, or Sandbox
 creation fails with image-not-found.
 
-## Moving to Eve 1.29
+## Moving to Eve 1.30
 
 Ship the database changes first. The Vercel build can start while the
 database workflow is still waiting for approval. Keep the application on its

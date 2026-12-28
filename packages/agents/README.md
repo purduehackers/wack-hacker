@@ -145,4 +145,4 @@ lint error, not a review comment.
 
 ## Builds
 
-Eve 1.29 discovers skills alongside their Markdown sources. Nitro loads Markdown and the Commit Overflow SVG as text through `nitro.config.ts`. The build uses Node 24. Follow the [deployment procedure](../../docs/operations/deployment.md#moving-to-eve-129) before replacing an older agent.
+Eve 1.30 discovers skills alongside their Markdown sources. Nitro loads Markdown and the Commit Overflow SVG as text through `nitro.config.ts`. The build uses Node 24. Follow the [deployment procedure](../../docs/operations/deployment.md#moving-to-eve-130) before replacing an older agent.

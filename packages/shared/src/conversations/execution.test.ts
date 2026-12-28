@@ -30,7 +30,7 @@ function candidate(id: string): ExecutionBinding {
   return {
     version: 1,
     generation: crypto.randomUUID(),
-    identity: { id, projectId: "project", runtime: "eve-1.29.0", sandbox: "vercel-sandbox-v1" },
+    identity: { id, projectId: "project", runtime: "eve-1.30.0", sandbox: "vercel-sandbox-v1" },
     originHash: "a".repeat(64),
   };
 }

@@ -196,7 +196,7 @@ const outcome = await Result.tryPromise(async () => {
     id: "dpl_current",
     projectId: "prj_current",
     sandbox: "durable-bash-v2",
-    runtime: "eve-1.29.0",
+    runtime: "eve-1.30.0",
   });
   try {
     await exercise(url.data, current, legacy);

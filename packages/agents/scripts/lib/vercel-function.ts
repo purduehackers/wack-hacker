@@ -37,7 +37,7 @@ const checked = await Result.tryPromise(async () => {
     identity: {
       id: "dpl_local",
       projectId: "prj_local",
-      runtime: "eve-1.29.0",
+      runtime: "eve-1.30.0",
       sandbox: "durable-bash-v2",
     },
   });

@@ -241,7 +241,7 @@ test("old and promoted projections round-trip without changing lifecycle data", 
   expect(stored(renderProjectionSchema).safeParse(JSON.stringify(value)).data).toEqual(value);
 });
 
-test("Eve 1.29 cancellation keeps partial text and the final warning in the response file", () => {
+test("Eve 1.30 cancellation keeps partial text and the final warning in the response file", () => {
   const text = "a".repeat(12_000);
   const value = renderWorkCard({
     intent: {

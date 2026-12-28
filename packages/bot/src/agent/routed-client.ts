@@ -330,7 +330,7 @@ export function createRoutedAgentClient(
         const selected = await route(address);
         if (Result.isError(selected)) return Result.err(selected.error);
         const { client, binding } = selected.value;
-        return Result.ok({ client, runtime: binding?.identity.runtime ?? "eve-1.29.0" });
+        return Result.ok({ client, runtime: binding?.identity.runtime ?? "eve-1.30.0" });
       }),
   };
 }

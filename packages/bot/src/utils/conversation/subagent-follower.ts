@@ -158,7 +158,7 @@ async function openRoot(
       name,
       depth: 0,
     });
-  if (runtime !== "eve-1.29.0")
+  if (runtime !== "eve-1.30.0")
     return Result.err(
       new UpstreamError({
         service: "Eve stream",

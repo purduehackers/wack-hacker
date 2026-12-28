@@ -11,7 +11,7 @@ the bridge keeps each session, approval and child stream on its own runtime.
    of `c07edcd123b1057cf4a0d84056183be94446eb74`. Run `git apply --check`
    first. Keep its dependencies and Workflow state. Old sessions start
    children on the latest deployment in that project.
-2. Build Eve 1.29.0 in a separate project. Both projects need the same
+2. Build Eve 1.30.0 in a separate project. Both projects need the same
    conversation Redis, application database, artifact access and directional
    ingress secrets. Use distinct secrets for the two directions. Verify that
    both agents can reach the same active gateway.
@@ -63,7 +63,7 @@ binding keeps its original owner across rotation.
       "identity": {
         "id": "dpl_new",
         "projectId": "prj_current",
-        "runtime": "eve-1.29.0",
+        "runtime": "eve-1.30.0",
         "sandbox": "durable-bash-v2"
       },
       "origin": "https://wack-next-987654abc-purdue-hackers.vercel.app",
@@ -75,7 +75,7 @@ binding keeps its original owner across rotation.
 ```
 
 Apply [the workspace migration](durable-bash.md) before starting the new agent.
-[Stop](../system/task-cancellation.md) is automatic on verified Eve 1.29.0 turns.
+[Stop](../system/task-cancellation.md) is automatic on verified Eve 1.30.0 turns.
 For a single project with no old sessions, both selectors can point at the same
 immutable target. A direct URL alone cannot establish which deployment owns a turn.
 

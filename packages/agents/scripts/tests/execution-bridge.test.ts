@@ -22,7 +22,7 @@ const sessionId = "session-a";
 const identity: ExecutionIdentity = {
   id: "dpl_new",
   projectId: "prj_new",
-  runtime: "eve-1.29.0",
+  runtime: "eve-1.30.0",
   sandbox: "vercel-sandbox-v1",
 };
 const binding: ExecutionBinding = {
