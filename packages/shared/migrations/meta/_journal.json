@@ -15,6 +15,13 @@
       "when": 1794795242775,
       "tag": "0001_superb_mister_fear",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798435355323,
+      "tag": "0002_workspace_receipts",
+      "breakpoints": true
     }
   ]
 }
