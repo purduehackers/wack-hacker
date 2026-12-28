@@ -71,6 +71,9 @@ function botEnvironment(source: AgentEnv): BotProcessEnvironment {
     DISCORD_BOT_TOKEN: required(source.DISCORD_BOT_TOKEN, "DISCORD_BOT_TOKEN"),
     DISCORD_BOT_CLIENT_ID: required(source.DISCORD_BOT_CLIENT_ID, "DISCORD_BOT_CLIENT_ID"),
     AGENT_URL: required(source.AGENT_URL, "AGENT_URL"),
+    ...(source.AGENT_EXECUTION_TARGETS === undefined
+      ? {}
+      : { AGENT_EXECUTION_TARGETS: source.AGENT_EXECUTION_TARGETS }),
     AGENT_INGRESS_SECRET: required(source.AGENT_INGRESS_SECRET, "AGENT_INGRESS_SECRET"),
     BOT_INGRESS_SECRET: required(source.BOT_INGRESS_SECRET, "BOT_INGRESS_SECRET"),
     REDIS_URL: source.REDIS_URL,

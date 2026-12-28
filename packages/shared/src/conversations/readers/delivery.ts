@@ -24,6 +24,7 @@ import {
 import { leaseExpired } from "../lease.ts";
 import type { DeliveryRecord } from "../records/delivery.ts";
 import { deliveryRecordSchema } from "../records/delivery.ts";
+import { readOwnership } from "./execution.ts";
 
 const storedRecord = stored(deliveryRecordSchema);
 
@@ -45,9 +46,9 @@ export interface Holder {
 }
 
 export class DeliveryReader {
-  private readonly redis: Pick<RedisClient, "get" | "llen" | "smembers">;
+  private readonly redis: Pick<RedisClient, "get" | "llen" | "smembers" | "eval">;
 
-  constructor(redis: Pick<RedisClient, "get" | "llen" | "smembers">) {
+  constructor(redis: Pick<RedisClient, "get" | "llen" | "smembers" | "eval">) {
     this.redis = redis;
   }
 
@@ -56,6 +57,16 @@ export class DeliveryReader {
     const raw: unknown = await this.redis.get(activeKey(continuationKey));
     if (raw === null || raw === undefined) return undefined;
     return storedRecord.safeParse(raw).data;
+  }
+
+  /** Ownership decisions must distinguish an absent record from unreadable work. */
+  async readStrict(continuationKey: string) {
+    return readOwnership(
+      this.redis,
+      deliveryRecordSchema,
+      "conversation delivery",
+      activeKey(continuationKey),
+    );
   }
 
   /**

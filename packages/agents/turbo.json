@@ -5,6 +5,8 @@
     "build": {
       "outputs": [".output/**", ".vercel/output/**"],
       "env": [
+        "AGENT_EXECUTION_ID",
+        "AGENT_EXECUTION_TARGETS",
         "AGENT_INGRESS_SECRET",
         "AGENT_URL",
         "ARTIFACT_PUBLIC_READ_WRITE_TOKEN",
@@ -58,7 +60,9 @@
         "SKIP_ENV_VALIDATION",
         "TURSO_AUTH_TOKEN",
         "TURSO_DATABASE_URL",
+        "VERCEL",
         "VERCEL_API_TOKEN",
+        "VERCEL_DEPLOYMENT_ID",
         "VERCEL_PROJECT_ID",
         "VERCEL_TEAM_ID",
         "VERCEL_TOKEN"

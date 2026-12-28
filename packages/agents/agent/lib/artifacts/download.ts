@@ -10,9 +10,12 @@ const requestSchema = z.strictObject({ id: artifactIdSchema, dispatchId: z.uuid(
 export async function artifactDownload(
   request: Request,
   store: ConversationStore,
+  authorize: (request: Request, dispatchId: string) => Promise<Response | undefined>,
 ): Promise<Response> {
   const parsed = requestSchema.safeParse(await request.json().catch(() => undefined));
   if (!parsed.success) return Response.json({ error: "Invalid artifact request" }, { status: 400 });
+  const denied = await authorize(request, parsed.data.dispatchId);
+  if (denied) return denied;
   const target = await store.renders.target(parsed.data.dispatchId);
   if (Result.isError(target) || target.value === undefined)
     return Response.json({ error: "Unknown delivery" }, { status: 404 });

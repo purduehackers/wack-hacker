@@ -23,7 +23,7 @@
 import { createHash } from "node:crypto";
 
 import { bearerMatches } from "@repo/shared/bearer";
-import { createConversationStore } from "@repo/shared/conversations";
+import { createConversationStore, EXECUTION_PROBE_ROUTE } from "@repo/shared/conversations";
 import { RecoveryRequired, serializeError, Transient } from "@repo/shared/errors";
 import { getRedis } from "@repo/shared/redis";
 import { Result } from "@repo/shared/result";
@@ -36,7 +36,7 @@ import {
   decodeSteerRequestPayload,
   WIRE_ROUTES,
 } from "@repo/shared/wire";
-import type { ParkedPayload, RenderIntent, WireResponse } from "@repo/shared/wire";
+import type { DeliveryPayload, ParkedPayload, RenderIntent, WireResponse } from "@repo/shared/wire";
 import * as Sentry from "@sentry/node";
 import { getVercelOidcToken } from "@vercel/oidc";
 import { defineChannel, POST, type Session } from "eve/channels";
@@ -50,6 +50,11 @@ import { deliveryArtifacts } from "../lib/artifacts/store.ts";
 import { resolveBotBaseUrl } from "../lib/bot/endpoint.ts";
 import { authFor } from "../lib/discord/auth.ts";
 import { deliveryEmbeds } from "../lib/discord/embeds.ts";
+import {
+  createExecutionBridge,
+  executionDenied,
+  legacyIdentity,
+} from "../lib/discord/execution-bridge.ts";
 import { applyInputRequests } from "../lib/discord/input-requests.ts";
 import { discordMessageContent } from "../lib/discord/message-input.ts";
 import { createRenderPublisher, renderFooter } from "../lib/discord/render-intent.ts";
@@ -70,6 +75,7 @@ const redis = getRedis({
   url: env.REDIS_URL,
 });
 const conversations = createConversationStore({ redis });
+const executionBridge = createExecutionBridge(conversations, legacyIdentity(env));
 
 /**
  * Cancels a turn that a newly arrived message supersedes.
@@ -107,6 +113,21 @@ const renderPublisher = createRenderPublisher({
   embeds: (dispatchId) => deliveryEmbeds(redis, dispatchId),
 });
 const approvalPolicyStore = new ApprovalPolicyStore(redis);
+
+/** Current caller and transport target are reasserted for every delivery. */
+function messageAuth(payload: DeliveryPayload) {
+  return authFor(payload.principal, {
+    content: payload.content,
+    channelId: payload.channel.id,
+    ...(payload.thread === undefined ? {} : { threadId: payload.thread.id }),
+    messageId: payload.messageId,
+    dispatchId: payload.dispatchId,
+    renderChannelId: payload.thread?.id ?? payload.channel.id,
+    source: payload.kind === "scheduled" ? "scheduled" : "chat",
+    ...(payload.scheduleId === undefined ? {} : { scheduleId: payload.scheduleId }),
+    ...(payload.occurrenceId === undefined ? {} : { occurrenceId: payload.occurrenceId }),
+  });
+}
 
 const RESET_DRAIN_TIMEOUT_MS = 8_000;
 
@@ -331,24 +352,35 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
   }),
 
   routes: [
+    POST(EXECUTION_PROBE_ROUTE, async (request, { resolveSession }) => {
+      if (!botAuthenticated(request)) return createUnauthorizedResponse();
+      return executionBridge.probe(request, resolveSession);
+    }),
     POST(WIRE_ROUTES.artifact, async (request) => {
       if (!botAuthenticated(request)) return createUnauthorizedResponse();
-      return artifactDownload(request, conversations);
+      return artifactDownload(request, conversations, executionBridge.artifact);
     }),
     /** A user turn: a mention that opens a conversation, or a follow-up. */
-    POST(WIRE_ROUTES.message, async (request, { from, resolveSession }) => {
+    POST(WIRE_ROUTES.message, async (request, { from, resolveSession, attachSession }) => {
       if (!botAuthenticated(request)) {
         return createUnauthorizedResponse({ status: 401, message: "bad bearer" });
       }
 
-      const decoded = decodeDeliveryPayload(await request.json());
+      const body = await Result.tryPromise(() => request.json());
+      if (Result.isError(body)) return executionDenied("invalid JSON", 400);
+      const decoded = decodeDeliveryPayload(body.value);
       if (Result.isError(decoded)) return failed(decoded.error);
       const payload = decoded.value;
 
+      const binding = await executionBridge.guard(
+        request,
+        payload.continuationKey,
+        payload.dispatchId,
+      );
+      if (binding instanceof Response) return binding;
       const active = await resolveSession(payload.continuationKey);
-
-      await steerActiveTurn(active, payload.continuationKey);
-      const renderChannelId = payload.thread?.id ?? payload.channel.id;
+      if (active?.id !== binding.sessionId)
+        return executionDenied("execution session ownership changed");
 
       // Last side effect before Eve: after this fence becomes live, a crash must
       // wedge safely rather than risk starting this dispatch twice.
@@ -358,6 +390,8 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
         payload.messageId,
       );
       if (admission.status === "accepted") {
+        if (binding.sessionId !== admission.sessionId)
+          return executionDenied("delivery session disagrees with binding");
         return ok(admission.sessionId, payload.continuationKey);
       }
       if (admission.status === "recovery-required") {
@@ -386,29 +420,28 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
       }
 
       try {
-        const session = await from(payload.continuationKey).send(discordMessageContent(payload), {
-          // Eve refreshes current auth on every delivery even though state seeds
-          // are ignored for existing sessions. Transport targeting therefore
-          // rides in this trusted assertion and is adopted at `turn.started`.
-          auth: authFor(payload.principal, {
-            content: payload.content,
-            channelId: payload.channel.id,
-            ...(payload.thread === undefined ? {} : { threadId: payload.thread.id }),
-            messageId: payload.messageId,
-            dispatchId: payload.dispatchId,
-            renderChannelId,
-            source: payload.kind === "scheduled" ? "scheduled" : "chat",
-            ...(payload.scheduleId === undefined ? {} : { scheduleId: payload.scheduleId }),
-            ...(payload.occurrenceId === undefined ? {} : { occurrenceId: payload.occurrenceId }),
-          }),
-          state: stateForMessage(payload),
-        });
-
-        const confirmed = await conversations.delivery.confirmSession(
+        await steerActiveTurn(active, payload.continuationKey);
+        const auth = messageAuth(payload);
+        const content = discordMessageContent(payload);
+        let sessionId: string;
+        if (binding.sessionId === undefined) {
+          const created = await from(payload.continuationKey).send(content, {
+            auth,
+            state: stateForMessage(payload),
+          });
+          sessionId = created.id;
+        } else {
+          const accepted = await attachSession(binding.sessionId).send(content, { auth });
+          if (accepted.status !== "accepted" || accepted.sessionId !== binding.sessionId)
+            return executionDenied("bound session is inactive");
+          sessionId = accepted.sessionId;
+        }
+        const confirmed = await conversations.execution.confirmSession(
           payload.continuationKey,
           payload.dispatchId,
+          binding.generation,
+          sessionId,
           payload.messageId,
-          session.id,
         );
         if (!confirmed) {
           return failed(
@@ -420,21 +453,30 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
             409,
           );
         }
-        return ok(session.id, payload.continuationKey);
+        return ok(sessionId, payload.continuationKey);
       } finally {
         await conversations.delivery.releaseIngress(payload.continuationKey, admission.attempt);
       }
     }),
 
     /** A component click answering a pending approval or question. */
-    POST(WIRE_ROUTES.interaction, async (request, { from }) => {
+    POST(WIRE_ROUTES.interaction, async (request, { attachSession }) => {
       if (!botAuthenticated(request)) {
         return createUnauthorizedResponse({ status: 401, message: "bad bearer" });
       }
 
-      const decoded = decodeInteractionPayload(await request.json());
+      const body = await Result.tryPromise(() => request.json());
+      if (Result.isError(body)) return executionDenied("invalid JSON", 400);
+      const decoded = decodeInteractionPayload(body.value);
       if (Result.isError(decoded)) return failed(decoded.error);
       const payload = decoded.value;
+      const binding = await executionBridge.guard(
+        request,
+        payload.continuationKey,
+        payload.dispatchId,
+      );
+      if (binding instanceof Response) return binding;
+      if (binding.sessionId === undefined) return executionDenied("input has no bound session");
       const { claim, identity } = await conversations.interaction.claim(payload);
       if (claim === "accepted") {
         await conversations.delivery.releaseIngress(payload.continuationKey, payload.interactionId);
@@ -452,7 +494,7 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
       }
 
       try {
-        const session = await from(payload.continuationKey).respond(
+        const session = await attachSession(binding.sessionId).respond(
           [
             {
               requestId: payload.requestId,
@@ -472,13 +514,16 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
           },
         );
 
+        if (session.status !== "accepted" || session.sessionId !== binding.sessionId)
+          return executionDenied("bound session is inactive");
+        const { sessionId } = session;
         await conversations.interaction.accept(
           payload.interactionId,
           identity,
-          session.id,
+          sessionId,
           payload.continuationKey,
         );
-        return ok(session.id, payload.continuationKey);
+        return ok(sessionId, payload.continuationKey);
       } finally {
         await conversations.delivery.releaseIngress(payload.continuationKey, payload.interactionId);
       }
@@ -497,6 +542,13 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
       if (!botAuthenticated(request)) {
         return createUnauthorizedResponse({ status: 401, message: "bad bearer" });
       }
+      const body = await Result.tryPromise(() => request.json());
+      if (Result.isError(body)) return executionDenied("invalid JSON", 400);
+      const decoded = decodeSteerRequestPayload(body.value);
+      if (Result.isError(decoded)) return failed(decoded.error);
+      const binding = await executionBridge.guard(request, decoded.value.continuationKey);
+      if (binding instanceof Response) return binding;
+      if (binding.sessionId === undefined) return executionDenied("stream has no bound session");
       const token = await getVercelOidcToken().catch((cause: unknown) => {
         warnFailure("mint a stream token", cause);
         return undefined;
@@ -511,14 +563,18 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
     }),
 
     /** Explicit `/new`-style retirement. */
-    POST(WIRE_ROUTES.reset, async (request, { from }) => {
+    POST(WIRE_ROUTES.reset, async (request, { attachSession }) => {
       if (!botAuthenticated(request)) {
         return createUnauthorizedResponse({ status: 401, message: "bad bearer" });
       }
 
-      const decoded = decodeResetRequestPayload(await request.json());
+      const body = await Result.tryPromise(() => request.json());
+      if (Result.isError(body)) return executionDenied("invalid JSON", 400);
+      const decoded = decodeResetRequestPayload(body.value);
       if (Result.isError(decoded)) return failed(decoded.error);
 
+      const binding = await executionBridge.guard(request, decoded.value.continuationKey);
+      if (binding instanceof Response) return binding;
       const cutover = await waitForResetCutover(
         decoded.value.continuationKey,
         decoded.value.resetId,
@@ -536,9 +592,12 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
         );
       }
 
-      const outcome = await from(decoded.value.continuationKey).reset({
-        reason: decoded.value.reason,
-      });
+      const current = await executionBridge.guard(request, decoded.value.continuationKey);
+      if (current instanceof Response) return current;
+      const outcome =
+        current.sessionId === undefined
+          ? { status: "no_active_session" }
+          : await attachSession(current.sessionId).reset({ reason: decoded.value.reason });
       return Response.json({ ok: true, status: outcome.status });
     }),
 
@@ -549,14 +608,21 @@ export default defineChannel<DiscordChannelState, DiscordChannelContext>({
      * only cancels, and the cancellation is what releases `agent:active` — the
      * fence that otherwise refuses every later delivery on this conversation.
      */
-    POST(WIRE_ROUTES.steer, async (request, { resolveSession }) => {
+    POST(WIRE_ROUTES.steer, async (request, { attachSession }) => {
       if (!botAuthenticated(request)) {
         return createUnauthorizedResponse({ status: 401, message: "bad bearer" });
       }
-      const decoded = decodeSteerRequestPayload(await request.json());
+      const body = await Result.tryPromise(() => request.json());
+      if (Result.isError(body)) return executionDenied("invalid JSON", 400);
+      const decoded = decodeSteerRequestPayload(body.value);
       if (Result.isError(decoded)) return failed(decoded.error);
       const { continuationKey } = decoded.value;
-      await steerActiveTurn(await resolveSession(continuationKey), continuationKey);
+      const binding = await executionBridge.guard(request, continuationKey);
+      if (binding instanceof Response) return binding;
+      await steerActiveTurn(
+        binding.sessionId === undefined ? undefined : attachSession(binding.sessionId),
+        continuationKey,
+      );
       return Response.json({ ok: true, status: "accepted" });
     }),
   ],
