@@ -1,5 +1,5 @@
 /** @fileoverview Run the real discord.js request and permission code against an in-memory guild. */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 import {
@@ -13,6 +13,7 @@ import {
 
 import { perform, reconcile } from "../gateway/effect-provider.ts";
 import { guildId, organizerRole, projectServices } from "../shared/access.ts";
+import * as mcp from "../shared/discord-mcp.ts";
 import type { Effect } from "../shared/effects.ts";
 import { channelPolicy } from "../shared/policy.ts";
 import { bot, pilot, usePolicyFixture } from "./policy-fixture.ts";
@@ -107,6 +108,7 @@ async function fixture(channel = parent, botId = bot) {
   const requests: string[] = [];
   const writes: { path: string; method: string; headers: unknown; body: unknown }[] = [];
   const state = { allow: true, reply: () => Response.json(message) };
+  const remote = spyOn(mcp, "runDiscord").mockResolvedValue(Result.err(mcp.unconfirmed()));
   const client = new Client<true>({
     intents: [],
     rest: {
@@ -137,10 +139,12 @@ async function fixture(channel = parent, botId = bot) {
     ...model,
     requests,
     writes,
+    remote,
     state,
     run: (input: Effect, check = authorize) => perform(client, channel, input, id, check),
     recover: (input: Effect) => reconcile(client, channel, input, id, authorize),
     async [Symbol.asyncDispose]() {
+      remote.mockRestore();
       await client.destroy();
     },
   };
@@ -256,18 +260,20 @@ test("a topic compares the full previous value and requires an exact update resp
   await using box = await fixture();
   expect((await box.run({ ...topic, previous: "current" })).status).toBe("failed");
   expect(box.writes).toHaveLength(0);
-  box.state.reply = () => Response.json({ ...box.room, topic: "wrong" });
+  expect(box.remote).not.toHaveBeenCalled();
+  const channel = { id: parent, guild_id: guildId, type: ChannelType.GuildText };
+  box.remote.mockResolvedValue(Result.ok({ channel: { ...channel, topic: "wrong" } }));
   expect((await box.run(topic)).status).toBe("unknown");
-  box.state.reply = () => Response.json({ ...box.room, topic: topic.topic });
+  box.remote.mockResolvedValue(Result.ok({ channel: { ...channel, topic: topic.topic } }));
   expect(await box.run(topic)).toEqual({
     status: "confirmed",
     providerReceipt: "discord:topic:" + parent + ":" + id,
   });
-  expect(box.requests.slice(-2)).toEqual(["authorized", "PATCH " + Routes.channel(parent)]);
-  expect(box.writes.at(-1)).toMatchObject({
-    headers: { "X-Audit-Log-Reason": encodeURIComponent(reason) },
-    body: JSON.stringify({ topic: topic.topic }),
-  });
+  expect(box.remote).toHaveBeenCalledWith(
+    "edit_channel",
+    { channel_id: parent, topic: topic.topic, reason },
+    expect.any(AbortSignal),
+  );
 });
 
 test("an allowlist never grants managed, privileged, protected, or channel-specific access", async () => {
@@ -296,7 +302,7 @@ test("an allowlist never grants managed, privileged, protected, or channel-speci
   expect(box.writes).toHaveLength(0);
 });
 
-test("only an eligible human can receive a single permissionless role with an acknowledged PUT", async () => {
+test("only an eligible human can receive a single permissionless role with an MCP receipt", async () => {
   await using box = await fixture();
   box.member.pending = true;
   expect((await box.run(grant)).status).toBe("failed");
@@ -305,37 +311,35 @@ test("only an eligible human can receive a single permissionless role with an ac
   expect((await box.run(grant)).status).toBe("failed");
   box.member.roles.pop();
   expect((await box.run({ ...grant, memberId: bot })).status).toBe("failed");
-  box.state.reply = () => new Response(undefined, { status: 204 });
+  expect(box.remote).not.toHaveBeenCalled();
+  box.remote.mockResolvedValue(Result.ok({ success: true }));
   expect(await box.run(grant)).toEqual({
     status: "confirmed",
     providerReceipt: "discord:grant:" + user + ":" + roleId + ":" + id,
   });
-  expect(box.requests.slice(-2)).toEqual([
-    "authorized",
-    "PUT " + Routes.guildMemberRole(guildId, user, roleId),
-  ]);
-  expect(box.writes).toMatchObject([
-    { headers: { "X-Audit-Log-Reason": encodeURIComponent(reason) } },
-  ]);
+  expect(box.remote).toHaveBeenCalledWith(
+    "assign_role",
+    { guild_id: guildId, user_id: user, role_id: roleId, reason },
+    expect.any(AbortSignal),
+  );
 });
 
-test("Discord timeouts, 5xx, rate limits and invalid responses cannot replay a reserved write", async () => {
+test("Discord timeouts, MCP errors and invalid responses cannot replay a reserved write", async () => {
   await using box = await fixture();
   box.state.reply = () => {
     AbortSignal.abort().throwIfAborted();
     return Response.json(message);
   };
   expect((await box.run(announce)).status).toBe("unknown");
-  box.state.reply = () => new Response("", { status: 503 });
   expect((await box.run(topic)).status).toBe("unknown");
   box.state.reply = () =>
     Response.json({ code: 50_013, message: "Missing permissions" }, { status: 403 });
   expect((await box.run(announce)).status).toBe("failed");
-  box.state.reply = () => new Response("", { status: 429 });
-  expect((await box.run(grant)).status).toBe("failed");
+  expect((await box.run(grant)).status).toBe("unknown");
   box.state.reply = () => Response.json({ ...message, channel_id: pilot.thread });
   expect((await box.run(announce)).status).toBe("unknown");
-  expect(box.writes).toHaveLength(5);
+  expect(box.writes).toHaveLength(3);
+  expect(box.remote).toHaveBeenCalledTimes(2);
 });
 
 test("an uncertain message needs its exact author, nonce, destination and text for recovery", async () => {

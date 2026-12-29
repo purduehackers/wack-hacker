@@ -1,15 +1,11 @@
-/** @fileoverview Read the guild calendar directly and expose only the verified public event. */
-import { Result } from "better-result";
+/** @fileoverview Expose only the next public Hack Night from Discord MCP. */
 import { z } from "zod";
 
 import { guildId } from "../../shared/access.ts";
-import { eventFeed, type ReadFeed } from "../../shared/event-feed.ts";
 import { discordId } from "../../shared/policy.ts";
 
-const endpoint =
-  "https://discord.com/api/v10/guilds/" + guildId + "/scheduled-events?with_user_count=false";
 export const calendarUnavailable = { error: "Couldn't verify the Discord event schedule." };
-export const calendarEvent = z.object({
+const calendarEvent = z.object({
   id: discordId,
   guild_id: z.literal(guildId),
   channel_id: discordId.nullable(),
@@ -18,14 +14,7 @@ export const calendarEvent = z.object({
   name: z.string().min(1).max(100),
   scheduled_start_time: z.iso.datetime({ offset: true }),
 });
-export const guildCalendar = z
-  .array(
-    calendarEvent.extend({
-      privacy_level: z.literal(2),
-      entity_id: discordId.nullable(),
-    }),
-  )
-  .max(500);
+const calendar = z.object({ events: z.array(calendarEvent).max(500) });
 const listing = z
   .strictObject({
     id: discordId,
@@ -39,19 +28,35 @@ const listing = z
   });
 export const discordEventReceipt = z.strictObject({ events: z.array(listing).max(1) });
 
-/** The Discord token stays on this origin even if the provider redirects the request. */
-export async function readCalendar(token: string, signal: AbortSignal, read: ReadFeed = fetch) {
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
-  const response = await Result.tryPromise(async () => {
-    const result = await read(endpoint, {
-      method: "GET",
-      headers: { authorization: "Bot " + token },
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      signal: timeout,
-    });
-    return eventFeed(result, 256_000);
+/** Keep only a version number from an untrusted title. Never echo descriptions or subscriber lists. */
+export function publicCalendar(input: unknown, now: Date) {
+  const records = calendar.safeParse(input).data?.events;
+  if (!records) return calendarUnavailable;
+  const next = records
+    .filter(
+      (entry) =>
+        entry.entity_type === 3 &&
+        !entry.channel_id &&
+        entry.status === 1 &&
+        /^hack\s*night\b/iu.test(entry.name) &&
+        Date.parse(entry.scheduled_start_time) > now.getTime(),
+    )
+    .sort(
+      (left, right) =>
+        Date.parse(left.scheduled_start_time) - Date.parse(right.scheduled_start_time),
+    )[0];
+  if (!next) return { events: [] };
+  const version = /^hack\s*night\s+(\d{1,4}(?:\.\d{1,4}){0,2})\b/iu.exec(next.name)?.[1];
+  const receipt = discordEventReceipt.safeParse({
+    events: [
+      {
+        id: next.id,
+        guild_id: guildId,
+        name: version ? "Hack Night " + version : "Hack Night",
+        scheduled_start_time: next.scheduled_start_time,
+        source: "https://discord.com/events/" + guildId + "/" + next.id,
+      },
+    ],
   });
-  return Result.isOk(response) && !timeout.aborted ? response.value : {};
+  return receipt.success ? receipt.data : calendarUnavailable;
 }

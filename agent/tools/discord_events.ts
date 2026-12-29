@@ -1,108 +1,41 @@
-/** @fileoverview The bot can see private events. Only a guild-wide Hack Night may reach Eve. */
+/** @fileoverview Public members get a bounded projection of the Discord MCP event list. */
 import { defineDynamic, defineTool, type DynamicContext } from "eve/tools";
 import { z } from "zod";
 
-import {
-  guildId,
-  recheckCapability,
-  sessionCapability,
-  type DiscordReader,
-} from "../../shared/access.ts";
-import { discordId } from "../../shared/policy.ts";
+import { guildId, recheckCapability, sessionCapability } from "../../shared/access.ts";
+import { discordId } from "../../shared/discord-ids.ts";
+import { runDiscord } from "../../shared/discord-mcp.ts";
 import { wireNull } from "../../shared/wire.ts";
-import {
-  calendarUnavailable as unavailable,
-  discordEventReceipt,
-  guildCalendar,
-  readCalendar,
-} from "../lib/calendar.ts";
+import { calendarUnavailable, publicCalendar } from "../lib/calendar.ts";
 
-const request = z.strictObject({});
-type Session = DynamicContext["session"];
-type Reader = {
-  membership: DiscordReader;
-  schedule: (url: string, options: RequestInit) => Promise<Response>;
-};
-
-function available(session: Session) {
+function available(session: DynamicContext["session"]) {
   return (
     !session.parent &&
     !session.schedule &&
     !!process.env.DISCORD_BOT_TOKEN?.trim() &&
     discordId.safeParse(process.env.DISCORD_BOT_CLIENT_ID).success &&
-    sessionCapability(session.auth, "public.read")
+    sessionCapability(session.auth, "public.read") &&
+    !sessionCapability(session.auth, "organization.read")
   );
-}
-
-/** Keep only a version number from an untrusted title. Never echo descriptions or subscriber lists. */
-function projection(input: unknown, now: Date) {
-  const records = guildCalendar.safeParse(input).data;
-  if (!records) return unavailable;
-  const next = records
-    .filter(
-      (entry) =>
-        entry.entity_type === 3 &&
-        !entry.channel_id &&
-        !entry.entity_id &&
-        entry.status === 1 &&
-        /^hack\s*night\b/iu.test(entry.name) &&
-        Date.parse(entry.scheduled_start_time) > now.getTime(),
-    )
-    .sort(
-      (left, right) =>
-        Date.parse(left.scheduled_start_time) - Date.parse(right.scheduled_start_time),
-    )[0];
-  if (!next) return { events: [] };
-  const version = /^hack\s*night\s+(\d{1,4}(?:\.\d{1,4}){0,2})\b/iu.exec(next.name)?.[1];
-  const receipt = discordEventReceipt.safeParse({
-    events: [
-      {
-        id: next.id,
-        guild_id: guildId,
-        name: version ? "Hack Night " + version : "Hack Night",
-        scheduled_start_time: next.scheduled_start_time,
-        source: "https://discord.com/events/" + guildId + "/" + next.id,
-      },
-    ],
-  });
-  return receipt.success ? receipt.data : unavailable;
-}
-
-/** Bind the bot credential to the identity checked at dispatch, independent of the website. */
-export async function discordHackNight(
-  session: Session,
-  signal: AbortSignal,
-  now: Date,
-  reader?: Reader,
-) {
-  const token = process.env.DISCORD_BOT_TOKEN?.trim();
-  const identity = process.env.DISCORD_BOT_CLIENT_ID;
-  const valid = () =>
-    !signal.aborted &&
-    identity === process.env.DISCORD_BOT_CLIENT_ID &&
-    token === process.env.DISCORD_BOT_TOKEN?.trim() &&
-    available(session);
-  if (
-    !token ||
-    !valid() ||
-    !(await recheckCapability(session.auth.current, "public.read", reader?.membership)) ||
-    !valid()
-  )
-    return unavailable;
-  const response = await readCalendar(token, signal, reader?.schedule);
-  return valid() ? projection(response, now) : unavailable;
 }
 
 const tool = defineTool({
   availableInSubagents: false,
   annotations: { readOnlyHint: true },
   description:
-    "Find the next guild-wide Hack Night scheduled on Purdue Hackers Discord. Cite the source and use Indianapolis local time. An empty list means no matching upcoming listing. Check the events website separately.",
-  inputSchema: request,
-  execute(input, { session, abortSignal }) {
-    if (!request.safeParse(input).success) return unavailable;
-    return discordHackNight(session, abortSignal, new Date());
+    "Find the next guild-wide Hack Night on Purdue Hackers Discord. Cite the source in Indianapolis time and check the events website separately.",
+  inputSchema: z.strictObject({}),
+  async execute(_input, { session, abortSignal }) {
+    if (!available(session) || !(await recheckCapability(session.auth.current, "public.read")))
+      return calendarUnavailable;
+    const output = await runDiscord(
+      "list_events",
+      { guild_id: guildId, with_user_count: false },
+      abortSignal,
+    );
+    return output.isOk() && !abortSignal.aborted && available(session)
+      ? publicCalendar(output.value, new Date())
+      : calendarUnavailable;
   },
 });
-
 export default defineDynamic(({ session }) => (available(session) ? tool : wireNull));

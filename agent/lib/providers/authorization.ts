@@ -10,6 +10,7 @@ import { actionStore, type ActionRequest } from "../actions.ts";
 import { request } from "../approvals.ts";
 import type { PendingProposal } from "../interaction-policy.ts";
 import { operations, configured, permission, type Operation } from "./catalog.ts";
+import { discordOperations, discordPolicy } from "./discord.ts";
 import { redactProviderSecrets } from "./lib/policy/provider-redaction.ts";
 
 const roles = z.object({ user: z.object({ id: z.string() }), roles: z.array(z.string()) });
@@ -61,8 +62,11 @@ export async function providerProposal(
   expiresAt: number,
 ): Promise<PendingProposal | "unavailable" | "closed"> {
   const call = entry.call;
-  const op = call && operations.get(call.name);
-  if (!call || !op || !scope.organizer || permission(op) !== "organization.write") return "closed";
+  if (!call || !scope.organizer) return "closed";
+  const remote = discordPolicy.has(call.name);
+  const op = remote ? (await discordOperations()).get(call.name) : operations.get(call.name);
+  if (!op) return remote ? "unavailable" : "closed";
+  if (permission(op) !== "organization.write") return "closed";
   const parsed = op.spec.input.safeParse(call.input);
   if (!parsed.success) return "closed";
   const store = actionStore();

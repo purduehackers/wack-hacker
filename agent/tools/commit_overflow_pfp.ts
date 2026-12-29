@@ -6,8 +6,8 @@ import { isOptedOut } from "../../shared/core/privacy.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { artifactSession, prepareArtifact } from "../lib/artifacts.ts";
 import { generatePfp, pfpInputSchema } from "../lib/providers/lib/commit-overflow/avatar.ts";
+import { discordRest } from "../lib/providers/lib/discord/client.ts";
 import { getRedis } from "../lib/providers/shared/redis/client.ts";
-import { discordRest } from "../lib/providers/subagents/discord/lib/client.ts";
 
 const avatar = defineTool({
   availableInSubagents: false,

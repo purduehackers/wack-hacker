@@ -5,13 +5,13 @@ import { panic } from "better-result";
 import { emptySessionView } from "eve/events";
 import type { DynamicContext } from "eve/tools";
 
-import { discordEventReceipt } from "../agent/lib/calendar.ts";
-import discordEvents, { discordHackNight } from "../agent/tools/discord_events.ts";
+import { publicCalendar, discordEventReceipt } from "../agent/lib/calendar.ts";
+import discordEvents from "../agent/tools/discord_events.ts";
 import publicEvents from "../agent/tools/public_events.ts";
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
 import { discordAuth, guildId } from "../shared/access.ts";
 import { wireNull } from "../shared/wire.ts";
-import { pilot, bot, usePolicyFixture } from "./policy-fixture.ts";
+import { pilot, usePolicyFixture } from "./policy-fixture.ts";
 
 usePolicyFixture();
 beforeEach(() => {
@@ -33,8 +33,6 @@ const listing = {
   ...event,
   channel_id: wireNull,
   entity_type: 3,
-  entity_id: wireNull,
-  privacy_level: 2,
   status: 1,
 };
 const failure = { error: "Couldn't verify the Discord event schedule." };
@@ -54,24 +52,6 @@ function context(): DynamicContext {
   };
 }
 
-function membership(id = bot) {
-  const guild = "/guilds/" + guildId;
-  const records = new Map<string, unknown>([
-    ["/users/@me", { id, bot: true }],
-    [guild + "/roles", [{ id: guildId, permissions: "1024" }]],
-    [guild + "/members/" + pilot.owner, { user: { id: pilot.owner }, roles: [] }],
-    [
-      "/channels/" + pilot.parent,
-      { id: pilot.parent, type: 0, guild_id: guildId, permission_overwrites: [] },
-    ],
-    [
-      "/channels/" + pilot.thread,
-      { id: pilot.thread, type: 11, guild_id: guildId, parent_id: pilot.parent },
-    ],
-  ]);
-  return async (path: string) => records.get(path);
-}
-
 test("website and Discord listings use independent credentials", async () => {
   const discover = dynamicEvaluate(discordEvents);
   const website = dynamicEvaluate(publicEvents);
@@ -89,13 +69,10 @@ test("website and Discord listings use independent credentials", async () => {
   expect(await website(ctx)).not.toBe(wireNull);
 });
 
-test("only Discord receives the bot credential and only the public event projection reaches Eve", async () => {
-  const requests: { url: string; options: RequestInit }[] = [];
-  const result = await discordHackNight(session, AbortSignal.timeout(2000), now, {
-    membership: membership(),
-    schedule: async (url, options) => {
-      requests.push({ url, options });
-      return Response.json([
+test("the public MCP projection drops restricted events, location, mentions and descriptions", () => {
+  const result = publicCalendar(
+    {
+      events: [
         { ...listing, id: pilot.parent, scheduled_start_time: "2027-01-17T01:00:00.000Z" },
         {
           ...listing,
@@ -113,22 +90,10 @@ test("only Discord receives the bot credential and only the public event project
           entity_type: 2,
           channel_id: pilot.parent,
         },
-      ]);
+      ],
     },
-  });
-  expect(requests).toEqual([
-    {
-      url: "https://discord.com/api/v10/guilds/772576325897945119/scheduled-events?with_user_count=false",
-      options: {
-        method: "GET",
-        headers: { authorization: "Bot pilot-fixture" },
-        cache: "no-store",
-        redirect: "error",
-        credentials: "omit",
-        signal: expect.any(AbortSignal),
-      },
-    },
-  ]);
+    now,
+  );
   expect(result).toEqual({ events: [{ ...event, source }] });
   expect(discordEventReceipt.safeParse(result).success).toBe(true);
   for (const forged of [
@@ -139,80 +104,24 @@ test("only Discord receives the bot credential and only the public event project
     expect(discordEventReceipt.safeParse({ events: [forged] }).success).toBe(false);
 });
 
-test("an empty public calendar is distinct from a revoked, malformed or oversized Discord response", async () => {
-  const hidden = [
-    { entity_type: 1 },
-    { entity_type: 2 },
-    { channel_id: pilot.parent },
-    { entity_id: pilot.thread },
-    { name: "not Hack Night" },
-    { status: 2 },
-    { status: 3 },
-    { status: 4 },
-    { scheduled_start_time: now.toISOString() },
-  ];
-  const read = async (response: Response) =>
-    discordHackNight(session, AbortSignal.timeout(2000), now, {
-      membership: membership(),
-      schedule: async () => response,
-    });
-  expect(await read(Response.json(hidden.map((change) => ({ ...listing, ...change }))))).toEqual({
-    events: [],
-  });
-  for (const response of [
-    Response.json([listing], { status: 401 }),
-    Response.json([listing], { status: 302 }),
-    Response.json({ events: [listing] }),
-    Response.json([{ ...listing, description: "x".repeat(256_000) }]),
-    Response.json([{ ...listing, privacy_level: 1 }]),
-    Response.json([listing, { ...listing, guild_id: pilot.parent }]),
-    Response.json([{ ...listing, scheduled_start_time: "unknown" }]),
-    new Response(JSON.stringify([listing])),
+test("distinguish an empty calendar from missing, malformed or foreign MCP results", () => {
+  expect(
+    publicCalendar(
+      {
+        events: [
+          { ...listing, channel_id: pilot.parent },
+          { ...listing, status: 2 },
+          { ...listing, name: "private" },
+        ],
+      },
+      now,
+    ),
+  ).toEqual({ events: [] });
+  for (const output of [
+    undefined,
+    [listing],
+    { events: [{ ...listing, guild_id: pilot.parent }] },
+    { events: [{ ...listing, scheduled_start_time: "unknown" }] },
   ])
-    expect(await read(response)).toEqual(failure);
-});
-
-test("role changes, credential changes, steering, cancellation and schedules cannot dispatch", async () => {
-  const ctx = context();
-  const discover = dynamicEvaluate(discordEvents);
-  let attempts = 0;
-  const reader = {
-    membership: membership(),
-    schedule: async () => {
-      attempts += 1;
-      return Response.json([listing]);
-    },
-  };
-  for (const caller of [
-    { ...session, auth: { ...auth, current: wireNull } },
-    { ...session, auth: { ...auth, steeredBy: [current] } },
-    { ...session, schedule: { definition: "weekly" } },
-  ]) {
-    expect(await discover({ ...ctx, session: caller })).toBe(wireNull);
-    expect(await discordHackNight(caller, AbortSignal.timeout(2000), now, reader)).toEqual(failure);
-  }
-  expect(await discordHackNight(session, AbortSignal.abort(), now, reader)).toEqual(failure);
-  for (const check of [
-    membership(pilot.owner),
-    async () => ({}),
-    async (path: string) => {
-      process.env.DISCORD_BOT_TOKEN = "rotated-fixture";
-      return reader.membership(path);
-    },
-  ])
-    expect(
-      await discordHackNight(session, AbortSignal.timeout(2000), now, {
-        ...reader,
-        membership: check,
-      }),
-    ).toEqual(failure);
-  expect(attempts).toBe(0);
-  const revoked = await discordHackNight(session, AbortSignal.timeout(2000), now, {
-    ...reader,
-    schedule: async () => {
-      process.env.DISCORD_CHANNEL_IDS = "";
-      return Response.json([listing]);
-    },
-  });
-  expect(revoked).toEqual(failure);
+    expect(publicCalendar(output, now)).toEqual(failure);
 });

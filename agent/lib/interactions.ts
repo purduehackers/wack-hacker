@@ -22,6 +22,7 @@ import { canResumeWithAccess, type PendingProposal } from "./interaction-policy.
 import { memoryCheck, memoryProposal, decideMemory } from "./memory-interaction.ts";
 import { providerProposal } from "./providers/authorization.ts";
 import { operations } from "./providers/catalog.ts";
+import { discordPolicy } from "./providers/discord.ts";
 import { reminderProposal } from "./reminder-interaction.ts";
 const closed = "closed";
 const unavailable = "unavailable";
@@ -33,7 +34,8 @@ function reviewCall(view: SessionView, turn: string) {
       item.request.kind === "approval" &&
       !!item.call &&
       (["review_memory", "organizer_action", "reminder"].includes(item.call.name) ||
-        operations.has(item.call.name)),
+        operations.has(item.call.name) ||
+        discordPolicy.has(item.call.name)),
   );
 }
 

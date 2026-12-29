@@ -4,8 +4,8 @@ import type { ToolContext } from "eve/tools";
 import { InvalidInput, Transient, Unauthenticated } from "../../../../../../shared/core/errors.ts";
 import { isOptedOut } from "../../../../../../shared/core/privacy.ts";
 import { findUser } from "../../../lib/commit-overflow/avatar.ts";
+import { discordRest } from "../../../lib/discord/client.ts";
 import { getRedis } from "../../../shared/redis/client.ts";
-import { discordRest } from "../../discord/lib/client.ts";
 import { requesterOf } from "./discord.ts";
 
 export const NOT_IN_DISCORD = new Unauthenticated({

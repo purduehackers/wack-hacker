@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@ai-sdk/groq": "4.0.102",
+    "@ai-sdk/mcp": "2.0.122",
     "@discordjs/rest": "^2.6.3",
     "@figma/rest-api-spec": "0.47.0",
     "@libsql/client": "0.18.0",

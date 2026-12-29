@@ -9,7 +9,6 @@ import {
   MessageFlags,
   PermissionFlagsBits as permission,
   RateLimitError,
-  RequestMethod,
   REST,
   type Role,
   Routes,
@@ -18,6 +17,7 @@ import {
 import { z } from "zod";
 
 import { guildId, organizerAudience } from "../shared/access.ts";
+import { runDiscord } from "../shared/discord-mcp.ts";
 import { allowedRole, effect, type Effect, type EffectResult } from "../shared/effects.ts";
 import { channelPolicy, discordId, organizerDestination } from "../shared/policy.ts";
 import {
@@ -175,9 +175,9 @@ function writer(client: Client<true>) {
 }
 
 async function dispatch(room: TextChannel, action: Effect, id: string): Promise<EffectResult> {
-  const rest = writer(room.client);
   if (action.kind === "announce") {
-    const result = await rest.post(Routes.channelMessages(room.id), {
+    // MCP send_message cannot enforce a nonce for a recoverable announcement.
+    const result = await writer(room.client).post(Routes.channelMessages(room.id), {
       body: {
         content: action.content,
         nonce: announcementNonce(id),
@@ -189,23 +189,26 @@ async function dispatch(room: TextChannel, action: Effect, id: string): Promise<
     return receipt(result, room, action.content, id);
   }
   const reason = "Wack action " + id;
+  const signal = AbortSignal.timeout(8000);
   if (action.kind === "topic") {
-    const result = await rest.patch(Routes.channel(room.id), {
-      reason,
-      body: { topic: action.topic },
-    });
-    const channel = updated.safeParse(result).data;
+    const result = await runDiscord(
+      "edit_channel",
+      { channel_id: room.id, topic: action.topic, reason },
+      signal,
+    );
+    if (Result.isError(result)) return uncertain;
+    const channel = updated.safeParse(result.value.channel).data;
     return channel?.id === room.id && channel.topic === action.topic
       ? confirmed("discord:topic:" + room.id + ":" + id)
       : uncertain;
   }
   const { memberId, roleId } = action;
-  const result = await rest.queueRequest({
-    method: RequestMethod.Put,
-    fullRoute: Routes.guildMemberRole(guildId, memberId, roleId),
-    reason,
-  });
-  return result.status === 204
+  const result = await runDiscord(
+    "assign_role",
+    { guild_id: guildId, user_id: memberId, role_id: roleId, reason },
+    signal,
+  );
+  return Result.isOk(result) && z.literal(true).safeParse(result.value.success).success
     ? confirmed("discord:grant:" + memberId + ":" + roleId + ":" + id)
     : uncertain;
 }

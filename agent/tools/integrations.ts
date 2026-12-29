@@ -10,6 +10,7 @@ import { actionStore } from "../lib/actions.ts";
 import { mayDecide } from "../lib/approvals.ts";
 import { operatorAllowed, operationRequest } from "../lib/providers/authorization.ts";
 import { operations, configured, permission, type Operation } from "../lib/providers/catalog.ts";
+import { discordOperations } from "../lib/providers/discord.ts";
 import {
   projectProviderOutput,
   redactProviderText,
@@ -116,7 +117,7 @@ function integration(op: Operation) {
   });
 }
 
-export default defineDynamic(({ session }) => {
+export default defineDynamic(async ({ session }) => {
   if (session.parent || session.schedule) return {};
   const visible = new Map<string, boolean>();
   const entries = [];
@@ -124,6 +125,12 @@ export default defineDynamic(({ session }) => {
     const name = permission(op);
     if (!visible.has(name)) visible.set(name, sessionCapability(session.auth, name));
     if (visible.get(name) && configured(op)) entries.push([op.key, integration(op)] as const);
+  }
+  if (visible.get("organization.read") || visible.get("organization.write")) {
+    const discord = await discordOperations();
+    for (const op of discord.values()) {
+      if (visible.get(permission(op))) entries.push([op.key, integration(op)] as const);
+    }
   }
   return Object.fromEntries(entries);
 });

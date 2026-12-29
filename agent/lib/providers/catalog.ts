@@ -2,13 +2,13 @@
 
 import { DISCORD_IDS } from "../../../shared/core/discord/constants.ts";
 import { channelIds, includesChannel } from "../../../shared/discord-ids.ts";
+import { positionRole } from "./lib/discord/roles.ts";
 import type { DomainToolRegistry, DomainToolSpec } from "./lib/policy/domain-tools.ts";
 import { publishMedia } from "./media.ts";
 import { BUFFER_TOOLS } from "./subagents/buffer/lib/registry.ts";
 import { CLOUDFLARE_TOOLS } from "./subagents/cloudflare/lib/registry.ts";
 import { CMS_TOOLS } from "./subagents/cms/lib/registry.ts";
 import { COMMIT_OVERFLOW_TOOLS } from "./subagents/commit-overflow/lib/registry.ts";
-import { DISCORD_TOOLS } from "./subagents/discord/lib/registry.ts";
 import { FIGMA_TOOLS } from "./subagents/figma/lib/registry.ts";
 import { FINANCE_TOOLS } from "./subagents/finance/lib/registry.ts";
 import { GITHUB_TOOLS } from "./subagents/github/lib/registry.ts";
@@ -24,7 +24,7 @@ const registry = {
   cloudflare: CLOUDFLARE_TOOLS,
   cms: CMS_TOOLS,
   "commit-overflow": COMMIT_OVERFLOW_TOOLS,
-  discord: DISCORD_TOOLS,
+  discord: { position_role: positionRole },
   figma: FIGMA_TOOLS,
   finance: FINANCE_TOOLS,
   github: GITHUB_TOOLS,
@@ -62,7 +62,7 @@ export const catalog = new Map<string, Operation>();
 for (const [domain, tools] of Object.entries(registry)) {
   for (const [name, spec] of Object.entries(tools)) {
     // Eve reserves the MCP connection prefixes for its remote tools.
-    const prefix = domain === "discord" || domain === "cms" ? domain + "_api" : domain;
+    const prefix = domain === "cms" ? domain + "_api" : domain;
     const key = prefix + "__" + name;
     catalog.set(key, { domain, name, key, spec });
   }

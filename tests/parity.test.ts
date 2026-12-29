@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 
 import { catalog } from "../agent/lib/providers/catalog.ts";
+import { discordPolicy } from "../agent/lib/providers/discord.ts";
 import { definitions } from "../community/register-commands.ts";
 import baseline from "../docs/production-features.json" with { type: "json" };
 import { wireNull } from "../shared/wire.ts";
@@ -44,7 +45,13 @@ test("the live command shapes and production provider inventory remain available
 
   const actual = Array.from(catalog.values(), (item) => item.domain + "/" + item.name).sort();
   const original = Object.entries(baseline.providers)
-    .flatMap(([provider, tools]) => tools.map((tool) => provider + "/" + tool))
-    .sort();
-  expect(actual).toEqual(original);
+    .filter(([domain]) => domain !== "discord")
+    .flatMap(([provider, tools]) => tools.map((tool) => provider + "/" + tool));
+  expect(actual).toEqual([...original, "discord/position_role"].sort());
+  const migrated = new Map([
+    ["add_member_to_platform", "create_invite"],
+    ["remove_member_from_platform", "kick_member"],
+  ]);
+  for (const name of baseline.providers.discord)
+    expect(discordPolicy.has("discord__" + (migrated.get(name) ?? name)), name).toBe(true);
 });

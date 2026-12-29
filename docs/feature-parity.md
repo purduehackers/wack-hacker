@@ -23,7 +23,7 @@ The baseline is [main at c2fc2816](https://github.com/purduehackers/wack-hacker/
 
 ## Agent
 
-The former specialist directories now supply a [deferred tool catalog](../agent/lib/providers/catalog.ts) to [one Eve agent](../agent/tools/integrations.ts). There is no specialist dispatch tree. CMS uses its MCP connection. The Discord calendar uses the bot’s existing Discord credentials. Provider discovery depends on the current speaker, audience and configured credentials.
+The former specialist directories now supply a [deferred tool catalog](../agent/lib/providers/catalog.ts) to [one Eve agent](../agent/tools/integrations.ts). There is no specialist dispatch tree. CMS uses its MCP connection. [Discord MCP](https://github.com/purduehackers/discord-mcp) uses the same bot token as the deployment. The counts below track original capabilities, including aliases. Provider discovery depends on the current speaker, audience and configured credentials.
 
 | Provider        | Production operations | Previous Devver provider access      | Restored operations | Current Devver credential coverage |
 | --------------- | --------------------: | ------------------------------------ | ------------------: | ---------------------------------: |
@@ -42,6 +42,8 @@ The former specialist directories now supply a [deferred tool catalog](../agent/
 | Shopping        |                     6 | None                                 |                   6 |                                  5 |
 | Vercel          |                   166 | Dashboard only                       |                 166 |                                  0 |
 | **Total**       |               **726** |                                      |             **726** |                             **77** |
+
+The [Discord adapter](../agent/lib/providers/discord.ts) maps 66 operations by name. The old membership aliases use create_invite and kick_member. Five additional MCP tools cover thread creation from a message, archived threads, guild webhooks, listing members and message search. Wack batches member IDs, prepares images from Discord attachments or public Vercel Blob URLs and handles [role positioning](../agent/lib/providers/lib/discord/roles.ts) locally. The gateway retains nonce enforcement for recoverable announcements.
 
 Production has the variable names required by all 726 operations. The last column counts operations with matching keys in the development environment, before Discord authorization. Counts do not verify provider access or successful execution.
 
