@@ -44,7 +44,7 @@ type Fault =
   | "bad-receipt"
   | "ambiguous-save";
 
-function harness(failure?: Fault, crosspost = true) {
+function harness(failure?: Fault) {
   let state: SocialState = {
     version: 1,
     account: source.account,
@@ -133,7 +133,6 @@ function harness(failure?: Fault, crosspost = true) {
         return Result.err(new Transient({ operation: "access", detail: "expired" }));
       return Result.ok();
     },
-    crosspost,
     async () => !failOnce(operations.includes("send") ? "publish-lease" : "lease"),
   );
   return {
@@ -150,13 +149,6 @@ test("delivery sends and publishes before removing the pending post", async () =
   expect(check.operations).toEqual(["guard", "send", "guard", "publish"]);
   expect(check.messages).toHaveLength(1);
   expect(check.messages[0]?.flags).toBe(MessageFlags.Crossposted);
-  expect(check.state().pending).toHaveLength(0);
-});
-
-test("an organizer mirror never crossposts to announcement subscribers", async () => {
-  const check = harness(undefined, false);
-  expect(await check.run()).toEqual(Result.ok());
-  expect(check.operations).toEqual(["guard", "send"]);
   expect(check.state().pending).toHaveLength(0);
 });
 
@@ -229,7 +221,6 @@ test.each([
     },
     CHANNEL,
     async () => Result.ok(),
-    true,
     async () => true,
   );
   const publishing = delivery.publish({ id: "message-id", flags: 0 }, async () => Result.ok());

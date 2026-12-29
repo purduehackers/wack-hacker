@@ -5,7 +5,7 @@ import { Result } from "better-result";
 import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
 import { Transient } from "../../shared/core/errors.ts";
 import { wireNull } from "../../shared/core/json.ts";
-import { getRedis, closeRedis } from "../core/redis/loopback.ts";
+import { getRedis, closeRedis } from "../../tests/community/redis.ts";
 import { reserveEventWrite } from "./website-event-sync-claim.ts";
 import { syncWebsiteEvents, websiteEvent } from "./website-event-sync.ts";
 
@@ -48,7 +48,6 @@ test("an ambiguous write skips duplicate rows and leaves later events eligible",
   const attempted: string[] = [];
   const result = await syncWebsiteEvents(
     {
-      sync: true,
       renew: async () => true,
       redis: { set: async () => "OK" },
       cms: {
@@ -89,7 +88,6 @@ function scenario(published = true) {
   const actions: string[] = [];
   const existing: { name: string; description: string; scheduledStartTimestamp: number }[] = [];
   const deps: Parameters<typeof syncWebsiteEvents>[0] = {
-    sync: true,
     renew: async () => true,
     redis: {
       set: async (key, _value, options) => {
@@ -135,7 +133,6 @@ test("an owned guild publishes the nearest valid Hack Night and creates one sche
 test("no sync owner or a stale lease blocks both publication and creation", async () => {
   for (const published of [true, false]) {
     const box = scenario(published);
-    await syncWebsiteEvents({ ...box.deps, sync: false }, now);
     expect(box.claims.size).toBe(0);
     const stopped = await syncWebsiteEvents(
       { ...box.deps, renew: async () => !box.claims.size },

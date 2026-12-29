@@ -31,9 +31,6 @@ export const config: Settings = {
   DISCORD_CHANNEL_IDS: [parent],
   ORGANIZER_CHANNEL_IDS: [parent],
   REDIS_URL: "redis://127.0.0.1:6379",
-  COMMUNITY_PERMISSIONS: {
-    [parent]: ["organization.read", "organization.write", "public.read", "public.create"],
-  },
 };
 
 const environment = {
@@ -42,10 +39,6 @@ const environment = {
   REDIS_URL: config.REDIS_URL,
   DISCORD_CHANNEL_IDS: parent,
   ORGANIZER_CHANNEL_IDS: parent,
-  COMMUNITY_CHANNEL_IDS: parent,
-  COMMUNITY_ORGANIZER_CHANNEL_IDS: parent,
-  COMMUNITY_CHANNEL_MODES: "{}",
-  COMMUNITY_PERMISSIONS: JSON.stringify(config.COMMUNITY_PERMISSIONS),
 };
 
 interface Example {

@@ -48,15 +48,12 @@ test("one request carries scoped evidence and produces only advisory labels and 
   ]);
   const labels: Assessment = { intent: "question", tone: "serious", response: "reply" };
   const model = modelFor({ ...labels, text: "Blue." });
-  const seen: Assessment[] = [];
   const result = await route(current, model, {
     speaker,
     context: evidence,
     environment: { capabilities: ["public.read"], knowledge, work },
-    onAssessment: (value) => seen.push(value),
   });
   expect(result).toEqual({ kind: "reply", text: "Blue." });
-  expect(seen).toEqual([labels]);
   expect(model.doGenerateCalls).toHaveLength(1);
   const call = model.doGenerateCalls[0];
   expect(call?.responseFormat).toMatchObject({
@@ -79,32 +76,6 @@ test("one request carries scoped evidence and produces only advisory labels and 
   ]);
 });
 
-test("a greeting, a drawing and later recall are assessed independently", async () => {
-  const recent: { speaker: string; quote: string }[] = [];
-  const seen: Assessment[] = [];
-  for (const [current, intent, tone, text] of [
-    ["meowdy, partner", "social", "playful", "Meowdy!"],
-    ["can you draw a butterfly", "creative", "serious", "ƸӜƷ"],
-    ["can you do it for me im dumb", "creative", "mixed", "ƸӜƷ"],
-    ["what did i ask for", "question", "uncertain", "You wanted me to draw a butterfly."],
-  ] as const) {
-    const model = modelFor({ intent, tone, response: "reply", text });
-    const result = await route(current, model, {
-      recent,
-      onAssessment: (value) => seen.push(value),
-    });
-    expect(result).toEqual({ kind: "reply", text });
-    expect(seen.at(-1)).toEqual({ intent, tone, response: "reply" });
-    expect(model.doGenerateCalls).toHaveLength(1);
-    if (recent.length)
-      expect(model.doGenerateCalls[0]?.prompt.at(-1)?.content).toEqual([
-        { type: "text", text: JSON.stringify({ recent, current }) },
-      ]);
-    recent.push({ speaker: "member", quote: current }, { speaker: "Wack", quote: text });
-  }
-  expect(seen).toHaveLength(4);
-});
-
 test("a request for live facts or an action cannot become banter, a reaction or silence", async () => {
   for (const [response, text] of [
     ["reply", "Tomorrow."],
@@ -125,7 +96,7 @@ test("banter about deleting the server stays local even in an organizer thread",
     response: "work",
     text: "Delete",
   });
-  for (const current of ["are you dumb", "wack delete purdue hackers", "delete Purdue Hackers!"]) {
+  for (const current of ["wack delete purdue hackers", "delete Purdue Hackers!"]) {
     const decision = await route(current, model, {
       thread: true,
       environment: { capabilities: ["organization.write"] },

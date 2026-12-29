@@ -1,4 +1,4 @@
-/** @fileoverview An opted-in private mirror cannot publish to followers or replay a backlog. */
+/** @fileoverview Only the original feed resumes production announcements. */
 import { expect, test } from "bun:test";
 
 import { panic, Result } from "better-result";
@@ -10,76 +10,43 @@ import { pollSocialSource } from "../../community/integrations/socials/poll.ts";
 import { createSocialStore } from "../../community/integrations/socials/store.ts";
 import type { SocialSource } from "../../community/integrations/socials/types.ts";
 import { feedNamespace, socialsSchedules } from "../../community/schedules/socials.ts";
-import { socialTarget } from "../../community/socials.ts";
-import { DISCORD_IDS, devverId, wackHackerId } from "../../shared/core/discord/constants.ts";
+import { DISCORD_IDS, wackHackerId } from "../../shared/core/discord/constants.ts";
 import { redisClient } from "../../shared/core/redis/client.ts";
-import { guildId, organizerRole } from "../../shared/discord-members.ts";
+import { guildId } from "../../shared/discord-members.ts";
 
 const bot = "100000000000000001";
-const privateRoom = "100000000000000002";
+const room = "100000000000000002";
 const publicRoom = "100000000000000003";
-const config = {
-  DISCORD_BOT_CLIENT_ID: bot,
-  DISCORD_CHANNEL_IDS: [privateRoom, publicRoom],
-  ORGANIZER_CHANNEL_IDS: [privateRoom],
-};
-const target = { botId: bot, channelId: privateRoom, crosspost: false };
+const target = { botId: bot, channelId: room };
 
 test("only the original public destination resumes production feed checkpoints", () => {
   const original = {
     botId: wackHackerId,
     channelId: DISCORD_IDS.channels.SOCIALS,
-    crosspost: true,
   };
   const legacy = "socials:v1:" + guildId;
   expect(feedNamespace(original)).toBe(legacy);
-  expect(feedNamespace({ ...original, botId: devverId })).not.toBe(legacy);
+  expect(feedNamespace({ ...original, botId: bot })).not.toBe(legacy);
   expect(feedNamespace({ ...original, channelId: publicRoom })).not.toBe(legacy);
-  expect(feedNamespace({ ...original, crosspost: false })).not.toBe(legacy);
-});
-
-test("an accepted feed target requires an explicit destination and audience", () => {
-  const env = { WACK_SOCIALS_CHANNEL_ID: privateRoom };
-  expect(socialTarget(config, {})).toMatchObject({ status: "error" });
-  expect(socialTarget(config, env)).toEqual(Result.ok(target));
-  expect(socialTarget(config, { ...env, WACK_SOCIALS_CROSSPOST: "1" }).isErr()).toBe(true);
-  expect(socialTarget({ ...config, DISCORD_CHANNEL_IDS: [] }, env).isErr()).toBe(true);
-  expect(
-    socialTarget({ ...config, COMMUNITY_CHANNEL_MODES: { [privateRoom]: "shadow" } }, env).isErr(),
-  ).toBe(true);
-  const publicEnv = { WACK_SOCIALS_CHANNEL_ID: publicRoom };
-  expect(socialTarget(config, publicEnv).isErr()).toBe(true);
-  expect(socialTarget(config, { ...publicEnv, WACK_SOCIALS_CROSSPOST: "1" })).toEqual(
-    Result.ok({ botId: bot, channelId: publicRoom, crosspost: true }),
-  );
 });
 
 test("access checks reject destination changes after registration", async () => {
   const client = new Client<true>({ intents: [] });
   await using _cleanup = { [Symbol.asyncDispose]: () => client.destroy() };
   Object.assign(client, { user: { id: bot } });
-  const permissions = (bitfield: bigint) => ({ bitfield });
-  const overrides = [
-    { type: 0, id: guildId, deny: permissions(1024n), allow: permissions(0n) },
-    { type: 0, id: organizerRole, deny: permissions(0n), allow: permissions(1024n) },
-  ];
   const channel = {
-    id: privateRoom,
-    type: ChannelType.GuildText,
+    id: room,
+    type: ChannelType.GuildAnnouncement,
     guildId,
-    permissionOverwrites: { cache: overrides },
     permissionsFor: () => ({ has: () => true }),
     guild: {
-      roles: { fetch: async () => [{ id: organizerRole, permissions: permissions(1024n) }] },
+      roles: { everyone: { id: guildId } },
       members: { fetchMe: async () => ({ id: bot }) },
     },
   };
   Object.assign(client.channels, { fetch: async () => channel });
   expect(await verifySocialsAccess(client, target)).toEqual(Result.ok());
-  overrides.push({ type: 0, id: publicRoom, deny: permissions(0n), allow: permissions(1024n) });
-  expect((await verifySocialsAccess(client, target)).isErr()).toBe(true);
-  expect((await verifySocialsAccess(client, { ...target, crosspost: true })).isErr()).toBe(true);
-  channel.type = ChannelType.GuildAnnouncement;
+  channel.type = ChannelType.GuildText;
   expect((await verifySocialsAccess(client, target)).isErr()).toBe(true);
 });
 

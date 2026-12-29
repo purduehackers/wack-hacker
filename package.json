@@ -4,8 +4,7 @@
   "description": "A Discord bot that helps run Purdue Hackers!",
   "type": "module",
   "imports": {
-    "#*": "./agent/*",
-    "#evals/*": "./evals/*"
+    "#*": "./agent/*"
   },
   "scripts": {
     "dev": "eve dev",
@@ -13,15 +12,12 @@
     "community": "bun community/index.ts",
     "community:register": "bun community/register-commands.ts",
     "check:commit-overflow": "bun scripts/check-commit-overflow.ts",
-    "check:discord": "bun scripts/check-discord.ts",
     "check:models": "bun scripts/check-models.ts",
     "check:oxray": "bun scripts/check-oxray.ts",
     "migrate": "bun scripts/migrate.ts",
     "check:invariants": "bun scripts/check-invariants.ts",
-    "check:conversation": "bun scripts/check-conversation.ts",
     "build": "eve build",
     "start": "eve start",
-    "eval": "eve eval",
     "lint": "oxlint --deny-warnings",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt"

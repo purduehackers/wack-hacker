@@ -46,6 +46,4 @@ export const DISCORD_IDS = {
   },
 } as const;
 
-/** Devver and production run independent deployments of the same community bot. */
-export const devverId = "1587315053214965762";
 export const wackHackerId = "1115068381649961060";

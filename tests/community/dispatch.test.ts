@@ -16,7 +16,7 @@ import { config, fixture } from "./interaction.ts";
 const { owner, parent } = pilot;
 const peer = "100000000000000009";
 const admin = DISCORD_IDS.roles.ADMIN;
-const open: Settings = { ...config, ORGANIZER_CHANNEL_IDS: [], COMMUNITY_PERMISSIONS: {} };
+const open: Settings = { ...config, ORGANIZER_CHANNEL_IDS: [] };
 
 test("public commands and badge controls each run once, even on duplicate interactions", async () => {
   await using box = fixture();
@@ -39,8 +39,6 @@ test("the community bot ignores expired, unrelated and out-of-scope interactions
   await box.run(box.entry("ping", { parentId: peer }));
   await box.run(box.entry("ping", { age: 3100 }));
   await box.run(box.entry("ping"), { ...config, DISCORD_BOT_CLIENT_ID: peer });
-  for (const mode of ["off", "shadow"] as const)
-    await box.run(box.entry("ping"), { ...config, COMMUNITY_CHANNEL_MODES: { [parent]: mode } });
   box.state.active = false;
   await box.run(box.entry("phack"));
   expect(box.claims.size).toBe(0);
@@ -49,20 +47,15 @@ test("the community bot ignores expired, unrelated and out-of-scope interactions
   expect(box.replies).toEqual([]);
 });
 
-test("organizer operations require current role, destination, grant and writer", async () => {
+test("organizer operations require current role and writer", async () => {
   await using box = fixture();
   await box.run(box.entry("image-drop", { source: "autocomplete" }));
   await box.run(box.entry("phack", { parentId: parent }));
-  await box.run(box.entry("phack"), open);
-  await box.run(box.entry("phack"), { ...config, COMMUNITY_PERMISSIONS: {} });
-  box.state.private = false;
-  await box.run(box.entry("hack-night"));
-  box.state.private = true;
   box.roles.length = 0;
   await box.run(box.entry("image-drop"));
   await box.run(box.entry("image-drop", { source: "autocomplete" }));
   expect(box.calls).toEqual(["image-drop autocomplete", "phack"]);
-  expect(box.replies).toHaveLength(5);
+  expect(box.replies).toHaveLength(2);
   expect(box.replies.at(-1)).toEqual([]);
   expect(box.replies[0]).toMatchObject({ content: expect.stringContaining("permission") });
 });
@@ -112,14 +105,12 @@ test("a stale admin role cannot select another builder's project", async () => {
   box.roles.push(admin);
   await box.run(box.entry("commit-overflow", { target: peer }), open);
   await box.run(box.entry("commit-overflow", { target: peer }));
-  expect(box.replies).toHaveLength(2);
-  expect(box.calls).toEqual(["commit-overflow", "commit-overflow"]);
+  expect(box.replies).toHaveLength(1);
+  expect(box.calls).toEqual(["commit-overflow", "commit-overflow", "commit-overflow"]);
 });
 
 function publicCards() {
   const box = fixture();
-  process.env.COMMUNITY_ORGANIZER_CHANNEL_IDS = "";
-  process.env.COMMUNITY_PERMISSIONS = "{}";
   box.state.private = false;
   box.roles.splice(0, box.roles.length, admin);
   const read = async (path: string) => {
@@ -145,54 +136,11 @@ test("an admin can view a builder in public text and public forum threads withou
   await using box = publicCards();
   await box.run(box.entry("commit-overflow", { target: peer }), open);
   await box.forum();
-  await box.run(box.entry("phack"), open);
   box.roles.length = 0;
   await box.forum();
   expect(box.calls).toEqual(["commit-overflow", "commit-overflow"]);
-  expect(box.replies).toHaveLength(2);
-  expect(box.acknowledgements).toHaveLength(4);
-});
-
-test("admin card reads require current public visibility, policy and role at delivery", async () => {
-  await using box = publicCards();
-  const checks: boolean[] = [];
-  box.registry.unshift({
-    builder: new SlashCommandBuilder().setName("commit-overflow"),
-    async execute(_input, runtime) {
-      if (!runtime) return panic("Missing command runtime");
-      checks.push(await runtime.renew());
-      box.state.private = true;
-      checks.push(await runtime.renew());
-      box.state.private = false;
-      process.env.COMMUNITY_PERMISSIONS = JSON.stringify({ [parent]: ["public.create"] });
-      checks.push(await runtime.renew());
-      process.env.COMMUNITY_PERMISSIONS = "{}";
-      box.roles.length = 0;
-      checks.push(await runtime.renew());
-      box.roles.push(admin);
-      box.state.active = false;
-      checks.push(await runtime.renew());
-      return Result.ok();
-    },
-  });
-  await box.forum();
-  expect(checks).toEqual([true, false, false, false, false]);
-});
-
-test("removing a write capability while the command is running prevents dispatch", async () => {
-  await using box = fixture();
-  box.registry.unshift({
-    builder: new SlashCommandBuilder().setName("phack"),
-    async execute(_input, runtime) {
-      expect(await runtime?.renew()).toBe(true);
-      process.env.COMMUNITY_PERMISSIONS = "{}";
-      expect(await runtime?.renew()).toBe(false);
-      box.calls.push("checked");
-      return Result.ok();
-    },
-  });
-  await box.run(box.entry("phack"));
-  expect(box.calls).toEqual(["checked"]);
+  expect(box.replies).toHaveLength(1);
+  expect(box.acknowledgements).toHaveLength(3);
 });
 
 test("a role revoked mid-command prevents a delayed write, and failure notices contain no secrets", async () => {

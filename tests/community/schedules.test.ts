@@ -24,11 +24,7 @@ function setup(cleanup: DisposableStack) {
     DISCORD_BOT_CLIENT_ID: SnowflakeUtil.generate().toString(),
     DISCORD_BOT_TOKEN: "test-only",
     DISCORD_CHANNEL_IDS: parent,
-    COMMUNITY_CHANNEL_IDS: parent,
-    COMMUNITY_ORGANIZER_CHANNEL_IDS: "",
     ORGANIZER_CHANNEL_IDS: "",
-    COMMUNITY_PERMISSIONS: "{}",
-    COMMUNITY_CHANNEL_MODES: "{}",
     REDIS_URL: "redis://127.0.0.1:6379",
   };
   for (const [key, value] of Object.entries(environment)) {
@@ -126,7 +122,7 @@ redisTest(
         await Bun.sleep(5);
       expect(await writer.read(receipt)).toBe("confirmed");
     }
-    process.env.COMMUNITY_CHANNEL_MODES = JSON.stringify({ [parent]: "off" });
+    process.env.DISCORD_CHANNEL_IDS = "100000000000000099";
     expect(tickScope()?.revision).not.toBe(tick.revision);
     clock.mockReturnValue(at + 120_000);
     run();

@@ -19,19 +19,17 @@ import { commitOverflow } from "../../community/commit.ts";
 import type { CommunityContext } from "../../community/config.ts";
 import { signedRequest, SITE } from "../../community/integrations/commit-overflow.ts";
 import { registerCommands } from "../../community/register-commands.ts";
-import { devverId as application } from "../../shared/core/discord/constants.ts";
 import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
 import { createPhackLinkWriter, type PhackLinkWriter } from "../../shared/core/phack-links.ts";
 import { redisClient } from "../../shared/core/redis/client.ts";
 import { guildId, organizerRole } from "../../shared/discord-members.ts";
-import { pilot } from "./fixture.ts";
+import { bot as application, pilot } from "./fixture.ts";
 const origin = "https://purduehackers.com/";
 const runtime = { renew: async () => true };
 const keys = [
   "DISCORD_BOT_CLIENT_ID",
   "DISCORD_PRIVACY_MODE",
   "AGENT_INGRESS_SECRET",
-  "WACK_HACK_NIGHT_CHANNEL_ID",
   "PAYLOAD_CMS_API_KEY",
   "COMMIT_OVERFLOW_SECRET",
   "COMMIT_OVERFLOW_READER_SECRET",
@@ -140,9 +138,6 @@ function fixture(privateRoom = false, forum = false) {
         ? [pilot.parent, DISCORD_IDS.channels.COMMIT_OVERFLOW]
         : [pilot.parent],
       ORGANIZER_CHANNEL_IDS: privateRoom ? [pilot.parent] : [],
-      COMMUNITY_PERMISSIONS: privateRoom
-        ? { [pilot.parent]: ["public.read", "public.create", "organization.write"] }
-        : {},
       REDIS_URL: redisUrl,
     },
   };

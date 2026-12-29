@@ -18,7 +18,6 @@ import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
 import { messageOf, tagOf, Transient } from "../../shared/core/errors.ts";
 import type { Reporter } from "../core/result/observe.ts";
 import { defineEvent } from "../framework/events.ts";
-import type { HackNightSettings } from "../hack.ts";
 import { lumaUrl } from "../integrations/cms.ts";
 import type { CmsClient } from "../integrations/cms.ts";
 import { reserveEventWrite, type EventWriter } from "../schedules/website-event-sync-claim.ts";
@@ -89,7 +88,7 @@ function reminder(name: string, url: string, provider: "luma" | "website"): stri
   );
 }
 
-interface ReminderSettings extends EventWriter, Pick<HackNightSettings, "sync" | "rsvpEventIds"> {
+interface ReminderSettings extends EventWriter {
   readonly cms: Pick<CmsClient, "getEventLumaUrl">;
   readonly reporter: Reporter;
 }
@@ -115,10 +114,9 @@ interface Subscriber {
   readonly send: (payload: MessageCreateOptions) => Promise<unknown>;
 }
 
-function active(settings: ReminderSettings, event: Listing) {
+function active(event: Listing) {
   return (
     event.guildId === DISCORD_GUILD_ID &&
-    (settings.sync || settings.rsvpEventIds.includes(event.id)) &&
     event.entityType === GuildScheduledEventEntityType.External &&
     !event.channelId &&
     event.privacyLevel === GuildScheduledEventPrivacyLevel.GuildOnly &&
@@ -154,8 +152,7 @@ export async function deliverReminder(
   attendee: Subscriber,
 ) {
   const start = event.scheduledStartTimestamp;
-  if (!active(deps, event) || !start || start <= Date.now() || attendee.bot)
-    return Result.ok(undefined);
+  if (!active(event) || !start || start <= Date.now() || attendee.bot) return Result.ok(undefined);
   const prepared = await Result.tryPromise({
     try: async () => {
       const text = await content(deps, event);
@@ -166,7 +163,7 @@ export async function deliverReminder(
       new Transient({ operation: "prepare RSVP reminder", detail: messageOf(cause) }),
   });
   if (Result.isError(prepared)) return prepared;
-  if (!prepared.value || !active(deps, event)) return Result.ok(undefined);
+  if (!prepared.value || !active(event)) return Result.ok(undefined);
   const id = event.id + ":" + attendee.id;
   const nonce = createHash("sha256").update(id).digest("hex").slice(0, 24);
   const claimed = await reserveEventWrite(deps, "rsvp", id, start, Date.now());
@@ -202,7 +199,6 @@ export function rsvpReminder(deps: ReminderSettings) {
     handle: async ({ event, user }, context) => {
       if (
         event.guildId !== DISCORD_GUILD_ID ||
-        !(deps.sync || deps.rsvpEventIds.includes(event.id)) ||
         user.bot ||
         event.client.user.id !== context.botUserId ||
         user.client.user.id !== context.botUserId ||

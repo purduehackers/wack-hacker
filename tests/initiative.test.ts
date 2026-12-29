@@ -309,7 +309,6 @@ for (const scenario of [
   "deleted",
   "revoked",
   "changed",
-  "shadow",
   "opt-out",
   "disabled",
   "organizer",
@@ -319,7 +318,6 @@ for (const scenario of [
     const box = await fixture(cleanup);
     await box.restart().observe(box.original);
     if (scenario === "deleted") box.recent.clear();
-    if (scenario === "shadow") box.settings.WACK_CONVERSATION = { [destinationId]: "shadow" };
     if (scenario === "organizer") box.settings.ORGANIZER_CHANNEL_IDS.push(destinationId);
     if (scenario === "disabled") box.policy.initiative = "off";
     box.state.onRefresh = (count) => {

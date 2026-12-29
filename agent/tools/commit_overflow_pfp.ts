@@ -19,7 +19,7 @@ const avatar = defineTool({
       const requesterId = ctx.session.auth.current?.principalId;
       const url = process.env.REDIS_URL;
       if (!requesterId || !url) return [];
-      const redis = getRedis({ url });
+      const redis = getRedis();
       const key = (id: string) => ["pfp:hat:v1", requesterId, ctx.session.id, id].join(":");
       const result = await generatePfp(input, {
         rest: discordRest(),

@@ -135,7 +135,6 @@ async function fixture(organizer = true, grant = "memory.review") {
     REDIS_URL: target.href,
     AGENT_URL: service.server.url.href,
     AGENT_INGRESS_SECRET: service.secret,
-    WACK_MEMORY_REVIEW: "1",
   };
   const job: Running = {
     ...subject,
@@ -271,15 +270,8 @@ review("a second-party decision requires two currently authorized organizers", a
   ]);
 });
 
-review("disabled, shadow, expired and public reviews cannot post a card", async () => {
-  for (const overrides of [
-    { WACK_MEMORY_REVIEW: undefined },
-    { WACK_MEMORY_REVIEW: "0" },
-    { WACK_CONVERSATION: { [subject.parent]: "off" } },
-    { WACK_CONVERSATION: { [subject.parent]: "shadow" } },
-    { ORGANIZER_CHANNEL_IDS: [] },
-    { DISCORD_CHANNEL_IDS: [] },
-  ]) {
+review("out-of-scope, expired and public reviews cannot post a card", async () => {
+  for (const overrides of [{ ORGANIZER_CHANNEL_IDS: [] }, { DISCORD_CHANNEL_IDS: [] }]) {
     await using box = await fixture();
     Object.assign(box.settings, overrides);
     await box.worker().sync(box.job, proposal, 1);
@@ -538,7 +530,6 @@ for (const interruption of ["lost provider reply", "lost SQL receipt"])
     async () => {
       await using box = await fixture(true, "organization.write");
       using cleanup = new DisposableStack();
-      box.settings.WACK_MEMORY_REVIEW = "0";
       box.settings.WACK_CHANNEL_POLICY = {
         [subject.parent]: {
           environment: "organizer",

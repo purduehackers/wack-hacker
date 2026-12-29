@@ -3,7 +3,6 @@ import type { ToolContext } from "eve/tools";
 
 import { InvalidInput, Transient, Unauthenticated } from "../../../../../../shared/core/errors.ts";
 import { isOptedOut } from "../../../../../../shared/core/privacy.ts";
-import { env } from "../../../env.ts";
 import { findUser } from "../../../lib/commit-overflow/avatar.ts";
 import { getRedis } from "../../../shared/redis/client.ts";
 import { discordRest } from "../../discord/lib/client.ts";
@@ -24,7 +23,7 @@ const UNKNOWN_MEMBER = new InvalidInput({
 export function toolContext(ctx: ToolContext, timeoutMs = 20_000) {
   const requester = requesterOf(ctx.session.auth.current);
   if (!requester) return Result.err(NOT_IN_DISCORD);
-  const redis = getRedis({ url: env.REDIS_URL });
+  const redis = getRedis();
   return Result.ok({
     requester,
     rest: discordRest(),

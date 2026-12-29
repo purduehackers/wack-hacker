@@ -148,7 +148,6 @@ function excerpt(body: string) {
   for (const secret of [
     process.env.ALEXANDRIA_API_TOKEN ?? process.env.ALEXANDRIA_WACK_TOKEN,
     process.env.DISCORD_BOT_TOKEN,
-    process.env.DISCORD_MCP_TOKEN,
     process.env.CMS_MCP_TOKEN,
     process.env.AGENT_INGRESS_SECRET,
     process.env.AI_GATEWAY_API_KEY,

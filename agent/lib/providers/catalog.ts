@@ -83,7 +83,7 @@ export function configured(
   env: Record<string, string | undefined> = process.env,
 ) {
   if (domain === "commit-overflow" && spec.access.risk !== "read") {
-    const rooms = env.COMMUNITY_CHANNEL_IDS ?? env.DISCORD_CHANNEL_IDS;
+    const rooms = env.DISCORD_CHANNEL_IDS;
     if (
       !env.COMMIT_OVERFLOW_SECRET ||
       (rooms !== undefined &&

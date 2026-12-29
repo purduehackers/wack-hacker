@@ -44,10 +44,6 @@ test("a working command credential never enables a forum outside the pilot", () 
     commitEnabled({ ...active, DISCORD_CHANNEL_IDS: ["1285816997636079706"] }, bridge.secret),
   ).toBe(false);
   expect(commitEnabled({ ...active, ORGANIZER_CHANNEL_IDS: [forum] }, bridge.secret)).toBe(false);
-  for (const mode of ["off", "shadow"] as const)
-    expect(
-      commitEnabled({ ...active, COMMUNITY_CHANNEL_MODES: { [forum]: mode } }, bridge.secret),
-    ).toBe(false);
 });
 
 test("the welcome links the builder's portfolio and shows the 6 am reset in local time", () => {

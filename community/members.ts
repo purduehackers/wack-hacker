@@ -11,59 +11,28 @@ import { DECISION_MODEL_ID } from "./events/decision-model.ts";
 import { githubCodePreview } from "./events/github-code-preview.ts";
 import { praise } from "./events/praise.ts";
 import { createTranscriber, transcribeVoiceMessage } from "./events/transcribe-voice-message.ts";
-import { modes } from "./features.ts";
 import { permitted, type AnyEventHandler } from "./framework/events.ts";
 import { createGitHubCodeClient } from "./integrations/github-code.ts";
-import { channelIds, discordId, organizerDestination } from "./settings.ts";
-import type { Settings } from "./settings.ts";
-
-/** Each parent counts once. Four threads in one room cannot trigger a removal. */
-export function moderationPolicy(config: Settings, destination: string, owners: string) {
-  const active = (id: string) =>
-    includesChannel(config.DISCORD_CHANNEL_IDS, id) &&
-    modes(config.COMMUNITY_CHANNEL_MODES, id).events === "live";
-  const owned = channelIds.safeParse(owners).data ?? [];
-  if (
-    !active(destination) ||
-    (!organizerDestination(destination, config) &&
-      !(config.DISCORD_CHANNEL_IDS.includes("*") && destination === DISCORD_IDS.channels.COMMUNITY))
-  )
-    return "unavailable" as const;
-  return {
-    destination,
-    observe: active,
-    owns: (id: string) =>
-      active(id) &&
-      (owned.includes(id) || (owners === "*" && config.DISCORD_CHANNEL_IDS.includes("*"))),
-  };
-}
-
-/** The server's moderation and Hack Night channels can be overridden by deployment. */
+/** The installation serving the full guild owns moderation across channels. */
 export function members(context: CommunityContext): AnyEventHandler[] {
   const { client, config, renew } = context;
   const handlers: AnyEventHandler[] = [praise, githubCodePreview(createGitHubCodeClient())];
   const apiKey = process.env.GROQ_API_KEY;
   if (apiKey) handlers.push(transcribeVoiceMessage(createTranscriber({ apiKey })));
-  const moderation = moderationPolicy(
-    config,
-    process.env.WACK_MODERATION_CHANNEL_ID ?? DISCORD_IDS.channels.COMMUNITY,
-    process.env.WACK_MODERATION_CHANNEL_IDS ?? "*",
-  );
-  if (moderation !== "unavailable") {
+  if (config.DISCORD_CHANNEL_IDS.includes("*")) {
+    const destination = DISCORD_IDS.channels.COMMUNITY;
     handlers.push(
       antiSpam({
-        ...moderation,
+        destination,
+        observe: (id) => includesChannel(config.DISCORD_CHANNEL_IDS, id),
+        owns: (id) => includesChannel(config.DISCORD_CHANNEL_IDS, id),
         renew,
-        privateRoom: () => permitted(client, moderation.destination, config),
+        privateRoom: () => permitted(client, destination, config),
       }),
     );
   }
-
-  const hackNight = discordId.safeParse(
-    process.env.WACK_HACK_NIGHT_CHANNEL_ID ?? DISCORD_IDS.channels.HACK_NIGHT,
-  ).data;
+  const hackNight = DISCORD_IDS.channels.HACK_NIGHT;
   if (
-    hackNight &&
     includesChannel(config.DISCORD_CHANNEL_IDS, hackNight) &&
     !config.ORGANIZER_CHANNEL_IDS.includes(hackNight)
   ) {

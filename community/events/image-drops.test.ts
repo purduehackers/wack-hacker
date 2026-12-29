@@ -47,7 +47,7 @@ test("only explicitly enrolled public photo threads owned by this bot can publis
   expect(calls).toEqual(["thread"]);
 });
 
-test("an expired or rehearsal thread cannot start exporting photos after a policy change", async () => {
+test("an untracked thread cannot start exporting photos after a policy change", async () => {
   const store = { get: async () => Result.ok(undefined) };
   expect(await dropForMessage(store, message, parent, bot, "upload")).toMatchObject({
     status: "ok",

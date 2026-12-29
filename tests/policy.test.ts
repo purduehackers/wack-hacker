@@ -7,7 +7,6 @@ import type { SessionAuthContext } from "eve/context";
 import { emptySessionView } from "eve/events";
 
 import cms, { publicEvent } from "../agent/connections/cms.ts";
-import discord, { hackNights } from "../agent/connections/discord.ts";
 import { resolveWorkspace, runWorkspaceCommand } from "../agent/lib/sandbox/workflow-service.ts";
 import { settings } from "../gateway/settings.ts";
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
@@ -63,13 +62,11 @@ test("existing pilots remain reactive, and writes require explicit policy", () =
   configure();
   expect(hasCapability(organizer, "organization.write")).toBe(true);
   const member = discordAuth({ ...pilot, organizer: false });
-  expect(capabilities(member)).toEqual(["public.read", "public.create"]);
+  expect(capabilities(member)).toEqual(["public.read", "public.create", "workspace.native"]);
   process.env.ORGANIZER_CHANNEL_IDS = "";
   expect(capabilities(organizer)).toEqual([]);
   expect(capabilities(member)).toEqual([]);
   configure({ environment: "help" });
-  expect(capabilities(member)).toEqual(["public.read", "public.create"]);
-  process.env.WACK_NATIVE_SANDBOX = "1";
   expect(capabilities(member)).toEqual(["public.read", "public.create", "workspace.native"]);
 });
 
@@ -121,6 +118,7 @@ test("a pilot changed to social no longer shares organizer sessions", () => {
   expect(capabilities(discordAuth({ ...pilot, organizer: false }))).toEqual([
     "public.read",
     "public.create",
+    "workspace.native",
   ]);
 });
 
@@ -164,6 +162,7 @@ test("only project policy offers bounded public proposals, never review or organ
     "public.read",
     "public.create",
     "workspace.virtual",
+    "workspace.native",
     "memory.propose",
   ]);
   configure({ environment: "project", memory: "ephemeral" });
@@ -437,19 +436,14 @@ test("native Eve approval hooks bind the qualified name and reject extra argumen
   const ctx = context(organizer);
   const scheduled = { ...ctx, session: { ...ctx.session, schedule: { definition: "weekly" } } };
   expect(await dynamicEvaluate(cms)(scheduled)).toBe(wireNull);
-  expect(await dynamicEvaluate(discord)(scheduled)).toBe(wireNull);
   const publicRead = await dynamicEvaluate(cms)(ctx);
-  const restrictedRead = await dynamicEvaluate(discord)(ctx);
   const check = publicRead && "approval" in publicRead && publicRead.approval;
-  const checkPrivate = restrictedRead && "approval" in restrictedRead && restrictedRead.approval;
-  if (!(check instanceof Function && checkPrivate instanceof Function))
-    return panic("Missing MCP gate");
+  if (!(check instanceof Function)) return panic("Missing MCP gate");
   const call = callback("cms__findEvents");
   expect(await check(call)).toBe("approved");
   expect(await check({ ...call, toolInput: { locale: "all" } })).toBe("denied");
   expect(await check({ ...call, toolName: "cms__updateEvents" })).toBe("denied");
   expect(await check({ ...call, abortSignal: AbortSignal.abort() })).toBe("denied");
-  expect(await checkPrivate(callback("discord__list_events"))).toBe("denied");
   configure({ capabilities: [] });
   expect(await check(call)).toBe("denied");
   configure();
@@ -457,7 +451,7 @@ test("native Eve approval hooks bind the qualified name and reject extra argumen
   expect(await check(call)).toBe("denied");
 });
 
-test("CMS can only find the next published event, and raw Discord events remain restricted", async () => {
+test("CMS can only find the next published event", async () => {
   process.env.ORGANIZER_CHANNEL_IDS = "";
   const current = discordAuth({ ...pilot, organizer: false });
   const ctx = context(current);
@@ -476,12 +470,6 @@ test("CMS can only find the next published event, and raw Discord events remain 
         }),
       },
     },
-  });
-  expect(await dynamicEvaluate(discord)(ctx)).toBe(wireNull);
-  process.env.ORGANIZER_CHANNEL_IDS = parent;
-  expect(await dynamicEvaluate(discord)(context(organizer))).toMatchObject({
-    tools: { allow: ["list_events"] },
-    toolCall: { providedArguments: { guild_id: guildId, with_user_count: false } },
   });
   process.env.CMS_MCP_TOKEN = "";
   expect(await dynamicEvaluate(cms)(ctx)).toBe(wireNull);
@@ -507,26 +495,4 @@ test("private fields and provider errors cannot enter the public CMS projection"
     { ...event, eventType: "workshop" },
   ])
     expect(publicEvent(invalid).type).toBe("error-text");
-});
-
-test("Discord event comparison excludes voice, unrelated events, hidden fields and other guilds", () => {
-  const event = {
-    id: other,
-    guild_id: guildId,
-    channel_id: wireNull,
-    entity_type: 3,
-    status: 1,
-    name: "Hack Night 7.13",
-    scheduled_start_time: "2027-01-16T00:00:00+00:00",
-    scheduled_end_time: "2027-01-16T04:00:00+00:00",
-    entity_metadata: { location: "Town Hall" },
-  } as const;
-  const listings = [
-    { ...event, description: "private" },
-    { ...event, name: "Project meeting" },
-    { ...event, entity_type: 2, channel_id: parent },
-    { ...event, status: 4 },
-  ];
-  expect(hackNights({ events: listings })).toEqual({ type: "json", value: { events: [event] } });
-  expect(hackNights({ events: [{ ...event, guild_id: other }] }).type).toBe("error-text");
 });

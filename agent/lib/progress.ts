@@ -15,10 +15,10 @@ import { memoryKind, memoryLimits, memoryRef } from "../../shared/memory.ts";
 import { discordId } from "../../shared/policy.ts";
 import type { Progress } from "../../shared/progress.ts";
 import { publicEvent, published } from "../connections/cms.ts";
-import { discordEventReceipt } from "../connections/discord.ts";
 import { historyReceipt } from "./alexandria.ts";
 import { settlement } from "./approvals.ts";
 import { stagedFiles } from "./artifacts.ts";
+import { discordEventReceipt } from "./calendar.ts";
 import { commandResultSchema, writeResultSchema } from "./sandbox/operation.ts";
 import type { changes } from "./updates.ts";
 
@@ -65,7 +65,7 @@ function command(call: CallObservation): Milestone["state"] {
   return refused.safeParse(call.output).success ? "failed" : "unknown";
 }
 
-/** Both MCP servers can return errors in the payload of a completed call. */
+/** Event providers can return errors in the payload of a completed call. */
 function lookup(
   call: CallObservation,
   activity: "cms" | "discord" | "history",

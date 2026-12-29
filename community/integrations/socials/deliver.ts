@@ -5,7 +5,7 @@ import { DiscordAPIError, PermissionFlagsBits } from "discord.js";
 import type { Client } from "discord.js";
 
 import { retryAfterMs, UpstreamError } from "../../../shared/core/errors.ts";
-import { guildId, organizerAudience } from "../../../shared/discord-members.ts";
+import { guildId } from "../../../shared/discord-members.ts";
 import { enrichSocialPost, socialEmbed } from "./embeds.ts";
 import {
   findReceipt,
@@ -23,7 +23,6 @@ import type { SocialPost, SocialResult, SocialSource } from "./types.ts";
 export interface SocialTarget {
   readonly botId: string;
   readonly channelId: string;
-  readonly crosspost: boolean;
 }
 
 export interface SocialDelivery {
@@ -41,7 +40,7 @@ export async function verifySocialsAccess(
   client: Client<true>,
   target: SocialTarget,
 ): SocialResult {
-  const { botId, channelId, crosspost } = target;
+  const { botId, channelId } = target;
   const fetched = await Result.tryPromise({
     try: () => client.channels.fetch(channelId, { force: true }),
     catch: socialError,
@@ -50,8 +49,7 @@ export async function verifySocialsAccess(
   const channel = fetched.value;
   if (
     !channel ||
-    (channel.type !== ChannelType.GuildAnnouncement && channel.type !== ChannelType.GuildText) ||
-    (channel.type === ChannelType.GuildAnnouncement) !== crosspost ||
+    channel.type !== ChannelType.GuildAnnouncement ||
     channel.guildId !== guildId ||
     channel.id !== channelId ||
     client.user.id !== botId
@@ -66,31 +64,10 @@ export async function verifySocialsAccess(
   }
   const access = await Result.tryPromise({
     try: async () => {
-      const roles = await channel.guild.roles.fetch();
       const member = await channel.guild.members.fetchMe({ force: true });
-      if (member.id !== botId) return false;
-      if (crosspost) {
-        if (
-          !channel.permissionsFor(channel.guild.roles.everyone).has(PermissionFlagsBits.ViewChannel)
-        )
-          return false;
-      } else if (
-        !organizerAudience(
-          channel.permissionOverwrites.cache.map(({ id, type, allow, deny }) => ({
-            id,
-            type,
-            allow: allow.bitfield,
-            deny: deny.bitfield,
-          })),
-          roles.map(({ id, permissions, tags }) => ({
-            id,
-            permissions: permissions.bitfield,
-            tags: { bot_id: tags?.botId },
-          })),
-          botId,
-          channelId,
-          target.botId,
-        )
+      if (
+        member.id !== botId ||
+        !channel.permissionsFor(channel.guild.roles.everyone).has(PermissionFlagsBits.ViewChannel)
       )
         return false;
       return channel
@@ -122,7 +99,6 @@ export function createSocialDelivery(
   client: SocialClient,
   channelId: string,
   beforeRequest: () => SocialResult,
-  crosspost: boolean,
   renew: () => Promise<boolean>,
 ): SocialDelivery {
   const target = { client, channelId, guard: beforeRequest };
@@ -153,8 +129,7 @@ export function createSocialDelivery(
     },
     find: (source, pending) => findReceipt(target, source, pending),
     publish: async (message, reserve) => {
-      if (!crosspost || (message.flags & MessageFlags.Crossposted) !== 0)
-        return Result.ok(undefined);
+      if ((message.flags & MessageFlags.Crossposted) !== 0) return Result.ok(undefined);
       const guard = await beforeRequest();
       if (Result.isError(guard)) return guard;
       const claim = await reserve();

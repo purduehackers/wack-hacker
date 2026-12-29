@@ -6,48 +6,17 @@ import { Client, Message, MessageType, SnowflakeUtil } from "discord.js";
 
 import { duringHackNight } from "../../community/events/bhee-ping.ts";
 import { praise, preference } from "../../community/events/praise.ts";
-import { moderationPolicy } from "../../community/members.ts";
 import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
 import { wireNull } from "../../shared/core/json.ts";
 import { guildId } from "../../shared/discord-members.ts";
 
 const owner = "100000000000000001";
 const source = "100000000000000002";
-const destination = "100000000000000003";
 const visitor = "100000000000000004";
 const bot = "100000000000000005";
 const text = "wackity hackity praise me";
 const dismissal = "wackity hackity go away";
 const role = DISCORD_IDS.roles.WACKY;
-
-test("the alert requires a live, private, authorized destination and explicit removal ownership", () => {
-  const config = {
-    DISCORD_CHANNEL_IDS: [source, destination],
-    ORGANIZER_CHANNEL_IDS: [destination],
-    DISCORD_BOT_TOKEN: "fixture",
-    DISCORD_BOT_CLIENT_ID: bot,
-    REDIS_URL: "redis://127.0.0.1",
-  };
-  expect(moderationPolicy(config, source, source)).toBe("unavailable");
-  expect(moderationPolicy(config, visitor, source)).toBe("unavailable");
-  expect(
-    moderationPolicy(
-      {
-        ...config,
-        COMMUNITY_CHANNEL_MODES: { [destination]: "shadow" },
-      },
-      destination,
-      source,
-    ),
-  ).toBe("unavailable");
-  const policy = moderationPolicy(config, destination, [source, visitor].join(","));
-  if (policy === "unavailable") return panic("Missing moderation policy");
-  expect(policy.observe(source)).toBe(true);
-  expect(policy.observe(destination)).toBe(true);
-  expect(policy.owns(destination)).toBe(false);
-  expect(policy.owns(source)).toBe(true);
-  expect(policy.owns(visitor)).toBe(false);
-});
 
 test("Hack Night entry alerts use the Indianapolis clock across seasons", () => {
   for (const stamp of ["2027-01-16T01:00:00Z", "2027-06-12T00:00:00Z"]) {

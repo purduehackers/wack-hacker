@@ -117,7 +117,7 @@ async function request(
   const token = randomUUID();
   const outcome = await Result.tryPromise({
     try: async (): Promise<Result<BufferResponse, KnownError>> => {
-      const redis = getRedis({ url: env.REDIS_URL });
+      const redis = getRedis();
       const deadline = Date.now() + 25_000;
       while ((await redis.set(`${key}:lock`, token, { nx: true, px: 30_000 })) !== "OK") {
         if (Date.now() >= deadline)

@@ -33,12 +33,6 @@ async function setup(cleanup: DisposableStack, request = statement) {
   await db.executeMultiple(
     await Bun.file(join(import.meta.dir, "../../migrations/0004_operations.sql")).text(),
   );
-  const before = process.env.WACK_MEMORY_REVIEW;
-  process.env.WACK_MEMORY_REVIEW = "1";
-  cleanup.defer(() => {
-    if (before === undefined) delete process.env.WACK_MEMORY_REVIEW;
-    else process.env.WACK_MEMORY_REVIEW = before;
-  });
   const storageCheck = spyOn(storage, "database").mockReturnValue(db);
   cleanup.defer(() => storageCheck.mockRestore());
   const accessCheck = spyOn(access, "recheckCapability").mockResolvedValue(true);

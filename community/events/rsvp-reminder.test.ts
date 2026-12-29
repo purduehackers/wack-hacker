@@ -34,8 +34,6 @@ function fixture() {
   const observed: string[] = [];
   const posts: MessageCreateOptions[] = [];
   const settings: Parameters<typeof deliverReminder>[0] = {
-    sync: false,
-    rsvpEventIds: [listing.id],
     renew: async () => true,
     redis: {
       set: async (key, _value, options) => {
@@ -108,7 +106,6 @@ test("credentials and lookalike RSVP URLs never reach the subscriber", async () 
 test("changing the event, destination, attendee, or lease fences reminders", async () => {
   const box = fixture();
   for (const change of [
-    { id: "100000000000000003" },
     { guildId: "other" },
     { channelId: "100000000000000005" },
     { status: GuildScheduledEventStatus.Canceled },

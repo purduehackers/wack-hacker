@@ -9,9 +9,8 @@ import { includesChannel } from "../shared/discord-ids.ts";
 import { guildId } from "../shared/discord-members.ts";
 import { attention, Bursts } from "./attention.ts";
 import { control } from "./controls.ts";
-import { modes } from "./features.ts";
 import type { Input, Relationships } from "./relationships.ts";
-import { needsWork, social } from "./route.ts";
+import { social } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import type { Ready, Received } from "./work.ts";
 
@@ -45,18 +44,6 @@ function ordinary(message: Message) {
   );
 }
 
-/** Shadow mode observes only local decisions. It cannot send messages or start a model call. */
-function preview(flags: ReturnType<typeof modes>, request: Input) {
-  const values = Object.values(flags);
-  if (values.includes("shadow") && request.direct)
-    console.info("Discord shadow", {
-      features: Object.keys(flags).filter((key) => Reflect.get(flags, key) === "shadow"),
-      route: needsWork(request.text) ? "work" : social(request.text).kind,
-      control: control(request.text),
-    });
-  return !values.includes("live");
-}
-
 /** A reference to a human may contribute to the discussion without asking Wack to speak. */
 export class Intake {
   readonly #bursts = new Bursts();
@@ -80,15 +67,13 @@ export class Intake {
     if (!parent || !includesChannel(this.#config.DISCORD_CHANNEL_IDS, parent))
       return "ignore" as const;
     const request = input(message, parent, this.#config.DISCORD_BOT_CLIENT_ID);
-    const flags = modes(this.#config.WACK_CONVERSATION, parent);
-    if (preview(flags, request)) return "ignore" as const;
     if (
       !request.direct &&
       (message.mentions.users.some((user) => user.id !== message.mentions.repliedUser?.id) ||
         /^(?:[>!/`]|<@|@everyone|@here)/iu.test(request.text))
     )
       return "ignore" as const;
-    return this.#select(request, flags, () => observe?.(message));
+    return this.#select(request, () => observe?.(message));
   }
 
   async #merge(
@@ -109,11 +94,10 @@ export class Intake {
 
   async #select(
     request: Input,
-    flags: ReturnType<typeof modes>,
     observe: () => Promise<void> | undefined,
   ): Promise<Received | "ignore"> {
     const { parent } = request;
-    const resolved = flags.context === "live" ? await this.#paths.resolve(request) : undefined;
+    const resolved = await this.#paths.resolve(request);
     const match = resolved?.kind === "match" ? resolved : undefined;
     const { channel, owner, reference, source, at, text } = request;
     const branch = match?.branch;
@@ -122,7 +106,7 @@ export class Intake {
     const action = control(text);
     const closed = social(text).kind === "silent";
     const fragment = { ...request, direct, branch: branch?.id };
-    if (flags.grouping === "live" && (await this.#merge(fragment, action, closed))) return "ignore";
+    if (await this.#merge(fragment, action, closed)) return "ignore";
     const decision = attention({
       text,
       direct,
@@ -134,13 +118,8 @@ export class Intake {
     if (decision === "observe" && branch)
       await this.#paths.record(request, branch.id, { suggestion: !reference });
     if (decision === "ignore" && !branch && action === "other") await observe();
-    if (decision !== "answer" || (!direct && action === "other" && flags.social !== "live"))
-      return "ignore" as const;
-    if (action !== "other" && flags.followups !== "live") return "ignore" as const;
-    const ids =
-      flags.grouping === "live" && action === "other" && !closed
-        ? await this.#bursts.collect(fragment)
-        : [source];
+    if (decision !== "answer") return "ignore" as const;
+    const ids = action === "other" && !closed ? await this.#bursts.collect(fragment) : [source];
     if (!ids.length) return "ignore" as const;
     const job: Received = {
       source,
@@ -155,7 +134,7 @@ export class Intake {
     };
     if (action === "stop" || action === "amend") job.control = action;
     if (resolved?.kind === "ambiguous") job.ambiguous = true;
-    else if (flags.context === "live") job.branch = branch?.id ?? source;
+    else job.branch = branch?.id ?? source;
     return job;
   }
 }

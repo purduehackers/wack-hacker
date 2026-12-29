@@ -24,23 +24,12 @@ function lost() {
   );
 }
 
-function botNamespace(target: SocialTarget) {
-  return "{wack:" + target.botId + "}:" + SOCIALS_NAMESPACE;
-}
-
-/** Only Wack Hacker posting to its original public channel can resume the legacy feeds. */
+/** Keep production feed receipts across the migration. Other bots use their own Redis keys. */
 export function feedNamespace(target: SocialTarget) {
-  if (
-    target.botId === wackHackerId &&
-    target.channelId === DISCORD_IDS.channels.SOCIALS &&
-    target.crosspost
-  )
+  if (target.botId === wackHackerId && target.channelId === DISCORD_IDS.channels.SOCIALS)
     return SOCIALS_NAMESPACE;
   return (
-    botNamespace(target) +
-    ":" +
-    target.channelId +
-    (target.crosspost ? ":announcement" : ":private")
+    "{wack:" + target.botId + "}:" + SOCIALS_NAMESPACE + ":" + target.channelId + ":announcement"
   );
 }
 
@@ -90,7 +79,6 @@ export function socialsSchedules(
               if (Result.isError(held)) return held;
               return (await renew()) && current() ? Result.ok() : lost();
             },
-            target.crosspost,
             async () => current() && (await renew()),
           );
           return deliverSocialPosts(source, lease, delivery);

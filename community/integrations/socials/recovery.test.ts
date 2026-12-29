@@ -64,7 +64,6 @@ function discord() {
       },
       CHANNEL,
       async () => Result.ok(),
-      true,
       async () => true,
     );
   return { worker, writes, reads, message };

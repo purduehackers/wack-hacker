@@ -33,10 +33,3 @@ These are design cues from third-party prompt snapshots. They do not establish h
 | [Muse memory and recovery](https://github.com/asgeirtj/system_prompts_leaks/blob/b805324127e6ba43fda2d1d39b4c8633d6ffe3dd/Meta/muse-agent/system_prompt.md#L126-L191)        | Keep short-lived pointers, recover original messages, and separate the work record from conversational recall.                 |
 | [Duet thread events](https://github.com/asgeirtj/system_prompts_leaks/blob/b805324127e6ba43fda2d1d39b4c8633d6ffe3dd/Anthropic/claude-duet/claude-duet-thread.md#L1706-L1732) | Preserve the trigger and the original speaker across a handoff. Mark each older message as evidence.                           |
 | [Continual Learning for Agents](https://x.com/pirroh/status/2074118901143679414) and [Replit’s internal agent](https://replit.com/blog/self-driving-company)                 | Use reported failures to build repeatable cases, compare behavior and latency, and inspect changes before rollout.             |
-
-## Check a proposed change
-
-1. Turn the failure into a synthetic exchange with a second speaker, a correction or an unrelated earlier topic. Use [gateway rehearsals](../tests/rehearsal.test.ts) to check which messages enter the prompt and which actions occur.
-2. Run `bun run check:discord` to test Eve handoffs with a scripted model. Run `bun run check:conversation --compare` with AI Gateway credentials to compare the same model with and without supplied history. The latter uses 18 model calls. Only the history-enabled run gates the result.
-3. Review failures individually. A missing input, rejected output, timeout, lost delivery and poor answer call for different fixes. The pilot logs context type, route, token counts, fallback category and latency. It leaves chat text out of those metrics.
-4. Check the separate pilot before expanding the audience. Model checks are small samples. They do not measure Discord delivery time or authorize changes to the production bot.

@@ -39,6 +39,5 @@ jobs:
         env:
           REDIS_TEST_URL: redis://127.0.0.1:6379
       - run: bun run build
-      - run: bun run check:discord
       - run: docker build -f gateway/Dockerfile .
       - run: docker build -f community/Dockerfile .

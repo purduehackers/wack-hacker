@@ -1,17 +1,17 @@
-/** @fileoverview The pilot's credential must remain on Discord even when the session lacks MCP access. */
+/** @fileoverview Only the public calendar projection reaches the model. */
 import { beforeEach, expect, test } from "bun:test";
 
 import { panic } from "better-result";
 import { emptySessionView } from "eve/events";
 import type { DynamicContext } from "eve/tools";
 
-import discord, { discordEventReceipt } from "../agent/connections/discord.ts";
+import { discordEventReceipt } from "../agent/lib/calendar.ts";
 import discordEvents, { discordHackNight } from "../agent/tools/discord_events.ts";
 import publicEvents from "../agent/tools/public_events.ts";
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
 import { discordAuth, guildId } from "../shared/access.ts";
 import { wireNull } from "../shared/wire.ts";
-import { pilot, bot, organizer, usePolicyFixture } from "./policy-fixture.ts";
+import { pilot, bot, usePolicyFixture } from "./policy-fixture.ts";
 
 usePolicyFixture();
 beforeEach(() => {
@@ -72,16 +72,14 @@ function membership(id = bot) {
   return async (path: string) => records.get(path);
 }
 
-test("website, restricted MCP and projected public Discord listings keep independent access gates", async () => {
+test("website and Discord listings use independent credentials", async () => {
   const discover = dynamicEvaluate(discordEvents);
   const website = dynamicEvaluate(publicEvents);
-  const mcp = dynamicEvaluate(discord);
   const ctx = context();
   expect(await discover(ctx)).toMatchObject({
     availableInSubagents: false,
     annotations: { readOnlyHint: true },
   });
-  expect(await mcp(ctx)).toBe(wireNull);
   expect(await website(ctx)).toBe(wireNull);
   delete process.env.CMS_MCP_TOKEN;
   expect(await website(ctx)).not.toBe(wireNull);
@@ -89,17 +87,6 @@ test("website, restricted MCP and projected public Discord listings keep indepen
   delete process.env.DISCORD_BOT_TOKEN;
   expect(await discover(ctx)).toBe(wireNull);
   expect(await website(ctx)).not.toBe(wireNull);
-  process.env.DISCORD_BOT_TOKEN = "pilot-fixture";
-  process.env.ORGANIZER_CHANNEL_IDS = pilot.parent;
-  const privateRoom = {
-    ...ctx,
-    session: { ...session, auth: { current: organizer, initiator: organizer } },
-  };
-  expect(await mcp(privateRoom)).not.toBe(wireNull);
-  expect(await discover(privateRoom)).toBe(wireNull);
-  delete process.env.DISCORD_MCP_TOKEN;
-  expect(await discover(privateRoom)).not.toBe(wireNull);
-  expect(await mcp(privateRoom)).toBe(wireNull);
 });
 
 test("only Discord receives the bot credential and only the public event projection reaches Eve", async () => {

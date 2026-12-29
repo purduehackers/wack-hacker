@@ -54,7 +54,6 @@ const clients: Client[] = [];
 usePolicyFixture();
 beforeEach(() => {
   Object.assign(process.env, settings);
-  process.env.WACK_NATIVE_SANDBOX = "1";
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({ [pilot.parent]: policy });
 });
 afterEach(() => {
@@ -132,7 +131,7 @@ async function fixture() {
   return { db, sdk, calls, gets, creates, stops, session, box, recheck: async () => true };
 }
 
-test("discovery is off by default and requires storage with an allowed, unsteered principal", async () => {
+test("discovery requires storage with an allowed, unsteered principal", async () => {
   const discover = dynamicEvaluate(native);
   const state = {
     session: caller().session,
@@ -146,9 +145,6 @@ test("discovery is off by default and requires storage with an allowed, unsteere
     getSandbox: async () => panic("No sandbox"),
   };
   expect(await discover(state)).not.toBe(wireNull);
-  delete process.env.WACK_NATIVE_SANDBOX;
-  expect(await discover(state)).toBe(wireNull);
-  process.env.WACK_NATIVE_SANDBOX = "1";
   const auth = { ...state.session.auth, steeredBy: [actor] };
   expect(await discover({ ...state, session: { ...state.session, auth } })).toBe(wireNull);
   delete process.env.TURSO_AUTH_TOKEN;

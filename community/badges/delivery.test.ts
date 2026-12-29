@@ -7,10 +7,9 @@ import { Result } from "better-result";
 import { ButtonStyle, ComponentType, RESTJSONErrorCodes, Routes } from "discord-api-types/v10";
 import { DiscordAPIError } from "discord.js";
 
-import { devverId } from "../../shared/core/discord/constants.ts";
 import { Transient, UpstreamError } from "../../shared/core/errors.ts";
+import { closeRedis, getRedis } from "../../tests/community/redis.ts";
 import { builder, validArtwork } from "../commands/badge.ts";
-import { closeRedis, getRedis } from "../core/redis/loopback.ts";
 import {
   PENDING,
   badgeIntegration,
@@ -21,8 +20,7 @@ import {
   type BadgeIntegration,
   type BadgeReceipt,
 } from "./delivery.ts";
-import { previewChannel, previewOrigin } from "./preview.ts";
-import { createBadgeClient, type BadgeStatus } from "./service.ts";
+import type { BadgeStatus } from "./service.ts";
 
 const channelId = "1418162647005790342";
 const botId = "1418162647005790347";
@@ -412,37 +410,6 @@ test("publication clears the control on the same review and shares only the badg
   });
   expect(JSON.stringify(body)).not.toContain("/admin");
   expect(access).not.toHaveBeenCalled();
-  expect(redis.eval.mock.calls[0]?.[0]).toContain("ZREM");
-});
-
-test("Devver replaces its handoff with a private archive and retires only after the edit", async () => {
-  const { integration, rest, redis } = fixture();
-  const published = `${previewOrigin}/api/admin/archive/8f452753-5b62-5013-b95a-e072cfaaba5e/${"a".repeat(64)}`;
-  const api = createBadgeClient(previewOrigin, "z".repeat(32), previewChannel, async () =>
-    Response.json({
-      ...done,
-      isDesigner: true,
-      published,
-      workshopUrl: previewOrigin + "/admin#claim=private",
-    }),
-  );
-  const badges = { ...integration, channelId: previewChannel, api };
-  rest.get.mockResolvedValue({ ...message, ...draftCard, author: { id: devverId } });
-  rest.patch.mockRejectedValueOnce(new Error("lost acknowledgment"));
-  expect(Result.isError(await refreshBadge(badges, rest, devverId, record))).toBe(true);
-  expect(redis.eval).not.toHaveBeenCalled();
-  expect(await refreshBadge(badges, rest, devverId, record)).toEqual(Result.ok());
-  const body = rest.patch.mock.calls[1]?.[1]?.body;
-  expect(body).toMatchObject({
-    embeds: [
-      {
-        description: `Your private badge preview is ready. [Open the private archive](${published})`,
-      },
-    ],
-    components: [],
-    allowed_mentions: { parse: [] },
-  });
-  expect(JSON.stringify(body)).not.toContain("#claim");
   expect(redis.eval.mock.calls[0]?.[0]).toContain("ZREM");
 });
 

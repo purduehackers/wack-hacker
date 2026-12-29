@@ -13,7 +13,6 @@ import type { RedisClient } from "../../shared/core/redis/client.ts";
 import { includesChannel } from "../../shared/discord-ids.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import { badgeControls } from "./access.ts";
-import { previewChannel, previewOrigin, previewTransport } from "./preview.ts";
 import { createBadgeClient, type BadgeStatus } from "./service.ts";
 
 export interface BadgeSettings {
@@ -38,35 +37,21 @@ export function configuredBadges(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ) {
   const dedicated = env.BADGES_API_SECRET;
-  const share = env.BADGES_VERCEL_BYPASS;
-  const preview = URL.parse(env.BADGES_URL ?? "")?.origin === previewOrigin;
   const reserved = [env.AGENT_INGRESS_SECRET, env.BOT_INGRESS_SECRET, env.DISCORD_BOT_TOKEN];
-  if (
-    !dedicated ||
-    reserved.includes(dedicated) ||
-    preview !== (env.BADGES_CHANNEL_ID === previewChannel) ||
-    (share && (!preview || share === dedicated || reserved.includes(share)))
-  )
-    return { enabled: false } as const;
-  const badges = badgeIntegration(
-    {
-      redis,
-      badgesChannelId: env.BADGES_CHANNEL_ID,
-      badgesUrl: env.BADGES_URL,
-      badgesSecret: dedicated,
-    },
-    share ? previewTransport(share) : undefined,
-  );
+  if (!dedicated || reserved.includes(dedicated)) return { enabled: false } as const;
+  const badges = badgeIntegration({
+    redis,
+    badgesChannelId: env.BADGES_CHANNEL_ID,
+    badgesUrl: env.BADGES_URL,
+    badgesSecret: dedicated,
+  });
   if (!badges.enabled || !includesChannel(parents, badges.channelId))
     return { enabled: false } as const;
   return badges;
 }
 
 /** Keep the command and its polling job available only with a usable connection. */
-export function badgeIntegration(
-  settings: BadgeSettings,
-  transport?: ReturnType<typeof previewTransport>,
-) {
+export function badgeIntegration(settings: BadgeSettings) {
   const config = workshopSettings.safeParse({
     BADGES_URL: settings.badgesUrl,
     BADGES_API_SECRET: settings.badgesSecret,
@@ -78,7 +63,7 @@ export function badgeIntegration(
     enabled: true,
     channelId: BADGES_CHANNEL_ID,
     redis: settings.redis,
-    api: createBadgeClient(BADGES_URL, BADGES_API_SECRET, BADGES_CHANNEL_ID, transport),
+    api: createBadgeClient(BADGES_URL, BADGES_API_SECRET, BADGES_CHANNEL_ID),
   } as const;
 }
 
@@ -120,20 +105,16 @@ const replySchema = z.object({
     .default([]),
 });
 
-function label(status: BadgeStatus, preview: boolean) {
+function label(status: BadgeStatus) {
   switch (status.step) {
     case "draft":
       return "Your badge artwork is ready for review.";
     case "confirmed":
-      return preview
-        ? "Artwork confirmed. A Badger or organizer can now publish a private preview."
-        : "Artwork confirmed. A Badger or organizer can now publish it.";
+      return "Artwork confirmed. A Badger or organizer can now publish it.";
     case "publishing":
-      return preview ? "Preparing your private badge preview…" : "Publishing your badge…";
+      return "Publishing your badge…";
     case "done":
-      return preview
-        ? `Your private badge preview is ready. [Open the private archive](${status.published})`
-        : `Your badge is published. [Open the cutting files](${status.published})`;
+      return `Your badge is published. [Open the cutting files](${status.published})`;
     case "error":
       return "Badge production needs attention. Please contact a Badger.";
   }
@@ -232,10 +213,7 @@ async function updateReply(
         });
         return "retire";
       }
-      const description = label(
-        status,
-        URL.parse(status.published ?? process.env.BADGES_URL ?? "")?.origin === previewOrigin,
-      );
+      const description = label(status);
       const components = badgeControls(status);
       if (footer !== undefined) {
         const [id, revision, extra] = footer.split(" · v");

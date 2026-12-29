@@ -148,9 +148,6 @@ test("a public thread inherits only its approved live parent and mentions of thi
     { ...roomPost, channel: { ...thread, guildId: other } },
   ])
     await box.emit(Events.MessageCreate, item);
-  box.config.COMMUNITY_CHANNEL_MODES = { [parent.id]: "shadow" };
-  await box.emit(Events.MessageCreate, post);
-  box.config.COMMUNITY_CHANNEL_MODES = { [parent.id]: "live" };
   box.live.id = other;
   await box.emit(Events.MessageCreate, post);
   box.live.id = bot;
@@ -282,20 +279,8 @@ test("only our own green marks can reach the delegated Commit Overflow bridge", 
   expect(fired.slice(2)).toEqual(["commit-overflow.mark", "image-drop", "unrelated"]);
 });
 
-test("a subscriber needs an enrolled public guild event and one dispatch per identity", async () => {
+test("a subscriber needs a public guild event and one dispatch per identity", async () => {
   await using box = fixture();
-  const prior = new Map(
-    ["WACK_RSVP_EVENT_IDS", "WACK_HACK_NIGHT_GUILD_SYNC"].map((key) => [key, process.env[key]]),
-  );
-  using restore = new DisposableStack();
-  restore.defer(() => {
-    for (const [key, value] of prior) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-  delete process.env.WACK_HACK_NIGHT_GUILD_SYNC;
-  delete process.env.WACK_RSVP_EVENT_IDS;
   const fired: string[] = [];
   box.start([
     defineEvent({
@@ -315,12 +300,7 @@ test("a subscriber needs an enrolled public guild event and one dispatch per ide
     privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
   };
   const add = Events.GuildScheduledEventUserAdd;
-  await box.emit(add, session, member);
-  process.env.WACK_RSVP_EVENT_IDS = other + ",invalid";
-  await box.emit(add, session, member);
-  process.env.WACK_RSVP_EVENT_IDS = other;
   await box.emit(add, { ...session, guildId: other }, member);
-  await box.emit(add, { ...session, id: post.id }, member);
   await box.emit(add, { ...session, channelId: other }, member);
   await box.emit(
     add,
@@ -331,9 +311,7 @@ test("a subscriber needs an enrolled public guild event and one dispatch per ide
   expect(fired).toEqual([]);
   await box.emit(add, session, member);
   await box.emit(add, session, member);
-  process.env.WACK_HACK_NIGHT_GUILD_SYNC = "1";
-  await box.emit(add, { ...session, id: post.id }, member);
-  expect(fired).toEqual([other, post.id]);
+  expect(fired).toEqual([other]);
 });
 
 test("new and deleted forum posts reach independent handlers only in an approved parent", async () => {

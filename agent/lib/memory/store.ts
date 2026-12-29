@@ -149,7 +149,7 @@ async function reviewer(subject: Subject) {
   if (audience(subject) === "off") return false;
   const auth = discordAuth(subject);
   if (subject.organizer) return hasCapability(auth, "memory.review");
-  return process.env.WACK_MEMORY_REVIEW === "1" && recheckCapability(auth, "memory.review");
+  return recheckCapability(auth, "memory.review");
 }
 
 /** Project cards are public. A member preference can never appear on one, even for its author. */

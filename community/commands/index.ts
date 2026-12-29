@@ -39,9 +39,9 @@ function unavailable(builder: SlashCommand["builder"], content: string): SlashCo
 
 /** The dashboard writer requires a real Global Config connection. */
 function eventCommands(context: CommunityContext) {
-  const target = hackNightSettings(context);
+  const night = hackNightSettings(context);
   const noGallery = unavailable(imageDrop, "I couldn’t connect to the Hack Night gallery.");
-  if (!target)
+  if (Result.isError(night))
     return [
       unavailable(
         hackNight,
@@ -50,10 +50,10 @@ function eventCommands(context: CommunityContext) {
       noGallery,
     ];
 
+  const target = night.value;
   const { redis, reporter } = context;
   const apiKey = process.env.PAYLOAD_CMS_API_KEY?.trim();
-  const cms =
-    apiKey && target.archive ? createCmsClient({ apiKey, renew: target.canArchive }) : undefined;
+  const cms = apiKey ? createCmsClient({ apiKey, renew: target.canArchive }) : undefined;
   const directory = cms
     ? createEventDirectory({ cms, redis, reporter })
     : { suggest: async () => [] };
@@ -62,8 +62,8 @@ function eventCommands(context: CommunityContext) {
   const vercelToken = process.env.VERCEL_API_TOKEN?.trim();
   const connectionString = process.env.DASHBOARD_GLOBAL_CONFIG?.trim();
   const dashboard =
-    vercelToken && connectionString && target.archive
-      ? createDashboardWriter({ vercelToken, connectionString, renew: target.canArchive })
+    vercelToken && connectionString
+      ? createDashboardWriter({ vercelToken, connectionString, renew: target.renew })
       : undefined;
   const command =
     dashboard && Result.isOk(dashboard)

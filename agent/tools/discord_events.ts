@@ -1,4 +1,4 @@
-/** @fileoverview The pilot bot can see private events. Only a guild-wide Hack Night may reach Eve. */
+/** @fileoverview The bot can see private events. Only a guild-wide Hack Night may reach Eve. */
 import { defineDynamic, defineTool, type DynamicContext } from "eve/tools";
 import { z } from "zod";
 
@@ -10,9 +10,9 @@ import {
 } from "../../shared/access.ts";
 import { discordId } from "../../shared/policy.ts";
 import { wireNull } from "../../shared/wire.ts";
-import { discordConfigured, discordEventReceipt } from "../connections/discord.ts";
 import {
   calendarUnavailable as unavailable,
+  discordEventReceipt,
   guildCalendar,
   readCalendar,
 } from "../lib/calendar.ts";
@@ -30,8 +30,7 @@ function available(session: Session) {
     !session.schedule &&
     !!process.env.DISCORD_BOT_TOKEN?.trim() &&
     discordId.safeParse(process.env.DISCORD_BOT_CLIENT_ID).success &&
-    sessionCapability(session.auth, "public.read") &&
-    !(discordConfigured() && sessionCapability(session.auth, "organization.read"))
+    sessionCapability(session.auth, "public.read")
   );
 }
 

@@ -12,7 +12,7 @@ import {
 import { z } from "zod";
 
 import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
-import { includesChannel } from "../../shared/discord-ids.ts";
+import { discordId, includesChannel } from "../../shared/discord-ids.ts";
 import {
   discordRead,
   guildId,
@@ -20,14 +20,7 @@ import {
   type DiscordReader,
 } from "../../shared/discord-members.ts";
 import type { Ledger } from "../coordination.ts";
-import { modes } from "../features.ts";
-import {
-  channelPolicy,
-  discordId,
-  recheckOrganizer,
-  settings,
-  type Settings,
-} from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import type { CommandRuntime, SlashCommand } from "./commands.ts";
 
 type Entry = ChatInputCommandInteraction | AutocompleteInteraction | ButtonInteraction;
@@ -52,8 +45,7 @@ function admitted(input: Entry, config: Settings, parent: string) {
     return false;
   return (
     (room.isThread() ? room.parentId : room.id) === parent &&
-    includesChannel(config.DISCORD_CHANNEL_IDS, parent) &&
-    modes(config.COMMUNITY_CHANNEL_MODES, parent).commands === "live"
+    includesChannel(config.DISCORD_CHANNEL_IDS, parent)
   );
 }
 
@@ -63,19 +55,10 @@ function requirement(input: Entry, command: string) {
     const target = input.options.get("user");
     return !target || target.value === input.user.id ? "member" : "admin";
   }
-  return input.isAutocomplete() ? "read" : "write";
+  return "organizer";
 }
 
-/** A cached administrator role cannot authorize someone else's card after revocation. */
-function administrator(read: DiscordReader, actor: string): DiscordReader {
-  return async (path) => {
-    const value = await read(path);
-    if (path !== "/guilds/" + guildId + "/members/" + actor) return value;
-    const member = freshMember.safeParse(value).data;
-    return member?.roles.includes(DISCORD_IDS.roles.ADMIN) ? value : {};
-  };
-}
-
+/** Recheck the caller's live Discord role before each privileged command effect. */
 function permission(
   input: Entry,
   role: ReturnType<typeof requirement>,
@@ -83,52 +66,23 @@ function permission(
   parent: string,
   read: DiscordReader,
 ) {
+  const owner = input.user.id;
+  const verified: DiscordReader = async (path) => {
+    const data = await read(path);
+    if (path !== "/guilds/" + guildId + "/members/" + owner) return data;
+    const roles = freshMember.safeParse(data).data?.roles;
+    return roles?.some(
+      (id) =>
+        id === DISCORD_IDS.roles.ADMIN ||
+        (role === "organizer" && id === DISCORD_IDS.roles.ORGANIZER),
+    )
+      ? data
+      : {};
+  };
   return async () => {
     if (!admitted(input, config, parent)) return false;
-    if (role === "member")
-      return channelPolicy(parent, config).capabilities.includes("public.read");
-    const member = { owner: input.user.id, parent, thread: input.channelId };
-    if (config.DISCORD_CHANNEL_IDS.includes("*") && role !== "admin") {
-      const verified: DiscordReader = async (path) => {
-        const data = await read(path);
-        if (path !== "/guilds/" + guildId + "/members/" + input.user.id) return data;
-        const roles = freshMember.safeParse(data).data?.roles;
-        return roles?.some(
-          (id) => id === DISCORD_IDS.roles.ORGANIZER || id === DISCORD_IDS.roles.ADMIN,
-        )
-          ? data
-          : {};
-      };
-      return recheckMember({ ...member, organizer: false }, verified);
-    }
-    const reader = role === "admin" ? administrator(read, input.user.id) : read;
-    // Looking up a public project does not grant any organizer capability.
-    if (role === "admin" && !config.ORGANIZER_CHANNEL_IDS.includes(parent)) {
-      const current = () => {
-        const active = settings.safeParse(process.env).data;
-        return (
-          !!active &&
-          admitted(input, active, parent) &&
-          !active.ORGANIZER_CHANNEL_IDS.includes(parent) &&
-          channelPolicy(parent, active).capabilities.includes("public.read")
-        );
-      };
-      return (
-        channelPolicy(parent, config).capabilities.includes("public.read") &&
-        current() &&
-        (await recheckMember(
-          { ...member, organizer: false, publicOnly: !config.DISCORD_CHANNEL_IDS.includes("*") },
-          reader,
-        )) &&
-        current()
-      );
-    }
-    return recheckOrganizer(
-      config,
-      member,
-      role === "write" ? "organization.write" : "organization.read",
-      reader,
-    );
+    if (role === "member") return true;
+    return recheckMember({ owner, parent, thread: input.channelId, organizer: false }, verified);
   };
 }
 

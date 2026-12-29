@@ -19,17 +19,8 @@ export function tickScope() {
   const selectors = [
     config?.DISCORD_CHANNEL_IDS,
     config?.ORGANIZER_CHANNEL_IDS,
-    config?.COMMUNITY_CHANNEL_MODES,
-    config?.COMMUNITY_PERMISSIONS,
-    process.env.WACK_HACK_NIGHT_CHANNEL_ID,
-    process.env.WACK_HACK_NIGHT_PING_ROLE_ID,
-    process.env.WACK_HACK_NIGHT_GUILD_SYNC,
-    process.env.WACK_RSVP_EVENT_IDS,
     process.env.BADGES_CHANNEL_ID,
-    process.env.WACK_SOCIALS_CHANNEL_ID,
-    process.env.WACK_SOCIALS_CROSSPOST,
-    process.env.WACK_INSTAGRAM_USER_ID,
-    process.env.WACK_INSTAGRAM_REFRESH,
+    process.env.INSTAGRAM_USER_ID,
   ];
   const revision = createHash("sha256").update(JSON.stringify(selectors)).digest("hex");
   return config && { bot: config.DISCORD_BOT_CLIENT_ID, revision };

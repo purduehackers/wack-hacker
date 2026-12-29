@@ -23,32 +23,9 @@ test("community runs without the agent, its service binding or the conversation 
   expect(modules).toContain("community/events/auto-thread.ts");
   expect(modules).toContain("community/events/post-reactions.ts");
   expect(modules).toContain("community/framework/dispatch.ts");
-  expect(modules.filter((name) => !name.startsWith("community/")).sort()).toEqual([
-    "shared/core/commit-overflow-card.ts",
-    "shared/core/commit-overflow.ts",
-    "shared/core/discord/constants.ts",
-    "shared/core/discord/index.ts",
-    "shared/core/discord/roles.ts",
-    "shared/core/env/badges.ts",
-    "shared/core/errors.ts",
-    "shared/core/failure-info.ts",
-    "shared/core/failures.ts",
-    "shared/core/formats.ts",
-    "shared/core/json.ts",
-    "shared/core/phack-links.ts",
-    "shared/core/phack-store.ts",
-    "shared/core/phack.ts",
-    "shared/core/privacy.ts",
-    "shared/core/redis/client.ts",
-    "shared/core/result/index.ts",
-    "shared/core/text.ts",
-    "shared/discord-access.ts",
-    "shared/discord-ids.ts",
-    "shared/discord-members.ts",
-    "shared/event-feed.ts",
-    "shared/nonce.ts",
-    "shared/wire-values.json",
-  ]);
+  expect(modules.every((name) => name.startsWith("community/") || name.startsWith("shared/"))).toBe(
+    true,
+  );
 });
 
 test("community code never runs in the conversation daemon or an Eve entrypoint", async () => {

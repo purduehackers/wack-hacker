@@ -25,7 +25,6 @@ const gatewayConfig: Settings = {
   ...config,
   AGENT_URL: "http://127.0.0.1",
   AGENT_INGRESS_SECRET: "a".repeat(32),
-  WACK_CONVERSATION: { [pilot.parent]: { grouping: "off" } },
 };
 
 type Session = ReturnType<typeof discord>;

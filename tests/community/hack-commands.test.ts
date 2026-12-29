@@ -126,9 +126,6 @@ function fixture() {
     channelId: pilot.parent,
     pingRoleId: undefined,
     archive: true,
-    restricted: false,
-    sync: false,
-    rsvpEventIds: [],
     ...runtime,
     canArchive: async () => true,
   };
@@ -200,23 +197,6 @@ test("a dashboard failure after rename reconciles on retry with no second rename
   expect(box.actions).toEqual(["rename", "7.11"]);
   await command.execute(box.interaction("reset"), runtime);
   expect(box.room.name).toBe("🌙hack-night");
-});
-
-test("a private rehearsal changes only the isolated dashboard", async () => {
-  await using box = fixture();
-  const { target, dashboard, drops, directory } = box.deps;
-  const command = hackNightCommand({
-    target: { ...target, restricted: true, archive: false },
-    dashboard,
-    drops,
-    directory,
-  });
-  await command.execute(box.interaction("start", event.slug), runtime);
-  expect(box.actions).toEqual([]);
-  await command.execute(box.interaction("start"), runtime);
-  expect(box.actions).toEqual(["7.11"]);
-  expect(box.replies.at(-1)).toContain("dashboard");
-  expect(box.replies.at(-1)).toContain("unchanged");
 });
 
 test("a private or mismatched thread cannot supply another Hack Night batch", () => {

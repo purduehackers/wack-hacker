@@ -7,7 +7,6 @@ import { Client, PermissionFlagsBits, REST, Routes, type ThreadChannel } from "d
 import { z } from "zod";
 
 import { commitCredential, commitEnabled, publicForum } from "../community/commit.ts";
-import { modes } from "../community/features.ts";
 import { dayOf, days } from "../community/integrations/commit-overflow-reminders.ts";
 import {
   collectThread,
@@ -17,14 +16,13 @@ import {
   signedRequest,
   SITE,
 } from "../community/integrations/commit-overflow.ts";
-import { channelPolicy, settings } from "../community/settings.ts";
+import { settings } from "../community/settings.ts";
 import { readSaveGrant, remindersEnabled } from "../shared/core/commit-overflow.ts";
 import { DISCORD_IDS, wackHackerId } from "../shared/core/discord/constants.ts";
 import { isOptedOut } from "../shared/core/privacy.ts";
 import { redisClient } from "../shared/core/redis/client.ts";
 import { botIdentity, guildId } from "../shared/discord-members.ts";
 
-const forum = DISCORD_IDS.channels.COMMIT_OVERFLOW;
 const totals = { projects: 0, updates: 0, builderDays: 0, muted: 0, discrepancies: 0 };
 const missingStarters = new Map<string, string>();
 
@@ -202,11 +200,6 @@ const checked = await Result.tryPromise(async () => {
     const config = settings.parse(env);
     const secret = commitCredential(config);
     assert.ok(secret && commitEnabled(config, secret));
-    assert.equal(modes(config.COMMUNITY_CHANNEL_MODES, forum).commands, "live");
-    const policy = channelPolicy(forum, config);
-    assert.ok(
-      policy.capabilities.includes("public.read") && policy.capabilities.includes("public.create"),
-    );
     stage = "publisher authentication and public site totals";
     await verifySite(secret, socket);
     stage = "legacy supervisor and running sandbox";

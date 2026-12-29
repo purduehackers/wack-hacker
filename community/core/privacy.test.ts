@@ -5,7 +5,7 @@ import { rejects } from "node:assert/strict";
 import { panic } from "better-result";
 
 import { explicitConsent, isOptedOut, optIn, optOut } from "../../shared/core/privacy.ts";
-import { closeRedis, getRedis } from "./redis/loopback.ts";
+import { closeRedis, getRedis } from "../../tests/community/redis.ts";
 
 const url = process.env.REDIS_TEST_URL;
 

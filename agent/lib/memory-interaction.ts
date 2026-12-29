@@ -38,9 +38,7 @@ const unavailable = "unavailable";
 /** Review grants expire with access to the specific channel and the organizer role. */
 export function memoryCheck(scope: Subject) {
   return async (actor: string) =>
-    process.env.WACK_MEMORY_REVIEW === "1" &&
-    actor === scope.owner &&
-    recheckCapability(discordAuth(scope), "memory.review");
+    actor === scope.owner && recheckCapability(discordAuth(scope), "memory.review");
 }
 
 function request(
@@ -78,8 +76,7 @@ export async function memoryProposal(
     !store ||
     !ref ||
     entry.call?.name !== "review_memory" ||
-    (!scope.organizer && !publicProjectReview(scope.parent)) ||
-    process.env.WACK_MEMORY_REVIEW !== "1"
+    (!scope.organizer && !publicProjectReview(scope.parent))
   )
     return closed;
   const ids = {
@@ -184,12 +181,7 @@ export function reviewSession(auth: SessionInfo["auth"]) {
 /** Eve retains the requesting principal during execution. A click cannot change the tool scope. */
 export function reviewer(session: SessionInfo) {
   const auth = session.auth.current;
-  const allowed =
-    auth &&
-    !session.parent &&
-    !session.schedule &&
-    process.env.WACK_MEMORY_REVIEW === "1" &&
-    reviewSession(session.auth);
+  const allowed = auth && !session.parent && !session.schedule && reviewSession(session.auth);
   return subject.safeParse(
     allowed && {
       source: session.turn.metadata?.source,

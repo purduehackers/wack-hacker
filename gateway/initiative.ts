@@ -32,10 +32,9 @@ import {
   type Occurrence,
 } from "../shared/routines.ts";
 import { auditEvent } from "./event-audit.ts";
-import { modes } from "./features.ts";
 import type { Ledger } from "./ledger.ts";
 import { paint } from "./paint.ts";
-import { needsWork, route } from "./route.ts";
+import { needsWork, retry, route } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import { ambientCandidate, calendarQuestion, currentSignal, type Evidence } from "./signals.ts";
 
@@ -230,15 +229,11 @@ async function prepare(
 ) {
   if (job.routineId !== "unanswered-help") return evidence;
   if (policy.initiative === "suggest") return offer;
-  let fallback = false;
   const answer = await route(evidence, model, {
     social: false,
     environment: { capabilities: ["public.read", "public.create"] },
-    onFallback: () => {
-      fallback = true;
-    },
   });
-  if (fallback || (answer.kind !== "reply" && answer.kind !== "clarify")) return "";
+  if (answer === retry || (answer.kind !== "reply" && answer.kind !== "clarify")) return "";
   return answer.text;
 }
 
@@ -281,14 +276,11 @@ export class Initiative {
   }
 
   #live(parent: string) {
-    const flags = modes(this.#config.WACK_CONVERSATION, parent);
     return (
       includesChannel(this.#config.DISCORD_CHANNEL_IDS, parent) &&
       this.#config.ORGANIZER_CHANNEL_IDS.includes(parent) ===
         (this.#policy(parent).environment === "organizer") &&
-      this.#client.user.id === this.#config.DISCORD_BOT_CLIENT_ID &&
-      flags.inline === "live" &&
-      flags.social === "live"
+      this.#client.user.id === this.#config.DISCORD_BOT_CLIENT_ID
     );
   }
 

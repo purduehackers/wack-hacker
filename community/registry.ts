@@ -3,7 +3,6 @@ import { badgeSchedule, configuredBadges } from "./badges/delivery.ts";
 import { commands } from "./commands/index.ts";
 import { commitOverflow } from "./commit.ts";
 import type { CommunityContext } from "./config.ts";
-import { modes } from "./features.ts";
 import { hackNight } from "./hack.ts";
 import { members } from "./members.ts";
 import { ships } from "./ships.ts";
@@ -20,12 +19,7 @@ export function registry(
   const context = { client, config, redis, reporter, renew };
   const commit = commitOverflow(context);
   const night = hackNight(context);
-  const badges = configuredBadges(
-    redis,
-    config.DISCORD_CHANNEL_IDS.filter(
-      (parent) => modes(config.COMMUNITY_CHANNEL_MODES, parent).commands === "live",
-    ),
-  );
+  const badges = configuredBadges(redis, config.DISCORD_CHANNEL_IDS);
   return {
     commands: commands(context),
     events: [...members(context), ...ships(context), ...commit.events, ...night.events],

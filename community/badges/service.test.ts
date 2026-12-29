@@ -10,7 +10,6 @@ import {
   Transient,
   UpstreamError,
 } from "../../shared/core/errors.ts";
-import { previewChannel, previewOrigin } from "./preview.ts";
 import { type BadgeAccess, type BadgeStatus, createBadgeClient } from "./service.ts";
 
 const origin = "https://badges.example.com";
@@ -111,51 +110,31 @@ test("a newer submission by the same designer lets the poller retire an old stat
 });
 
 test("only a final receipt can share an exact publication URL in the matching environment", async () => {
-  const batch = "8f452753-5b62-5013-895a-e072cfaaba5e";
-  const archive = `${previewOrigin}/api/admin/archive/${batch}/${"1".repeat(64)}`;
   const live = "https://phack.rs/badge-7-9";
   const receipt = { ...review, step: "done" } as const;
-  for (const [host, parent, expected, invalid] of [
-    [
-      previewOrigin,
-      previewChannel,
-      archive,
-      [
-        live,
-        archive.replace(batch, reviewId),
-        archive.slice(0, -1),
-        archive.replace("/archive/", "/other/"),
-      ],
-    ],
-    [
-      origin,
-      channelId,
-      live,
-      [archive, live.replace("phack.rs", "phack.rs.example"), "https://phack.rs/other"],
-    ],
-  ] as const) {
-    const read = (published?: string, step = "done") =>
-      createBadgeClient(host, secret, parent, async () =>
-        Response.json({ ...receipt, step, published, isDesigner: true, workshopUrl: link }),
-      ).status(context);
-    expect(await read(expected)).toEqual(Result.ok({ ...receipt, published: expected }));
-    expect(Result.isError(await read(expected, "publishing"))).toBe(true);
-    for (const url of [
-      ...invalid,
-      undefined,
-      link,
-      expected + "?share=private",
-      expected + "#claim=" + token,
-      expected + "\n",
-      expected + ")(https://example.com",
-      expected.replace("https://", "https://user@"),
-      expected.replace("https:", "http:"),
-      expected.replace(".rs/", ".rs/other/../").replace(".app/", ".app/other/../"),
-    ]) {
-      const result = await read(url);
-      expect(Result.isError(result) && InvalidInput.is(result.error)).toBe(true);
-      expect(JSON.stringify(result)).not.toContain(token);
-    }
+  const expected = live;
+  const invalid = [live.replace("phack.rs", "phack.rs.example"), "https://phack.rs/other"];
+  const read = (published?: string, step = "done") =>
+    createBadgeClient(origin, secret, channelId, async () =>
+      Response.json({ ...receipt, step, published, isDesigner: true, workshopUrl: link }),
+    ).status(context);
+  expect(await read(expected)).toEqual(Result.ok({ ...receipt, published: expected }));
+  expect(Result.isError(await read(expected, "publishing"))).toBe(true);
+  for (const url of [
+    ...invalid,
+    undefined,
+    link,
+    expected + "?share=private",
+    expected + "#claim=" + token,
+    expected + "\n",
+    expected + ")(https://example.com",
+    expected.replace("https://", "https://user@"),
+    expected.replace("https:", "http:"),
+    expected.replace(".rs/", ".rs/other/../").replace(".app/", ".app/other/../"),
+  ]) {
+    const result = await read(url);
+    expect(Result.isError(result) && InvalidInput.is(result.error)).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(token);
   }
 });
 

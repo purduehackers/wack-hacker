@@ -76,13 +76,7 @@ const tool = defineTool({
 });
 
 export default defineDynamic(async ({ session, turn, memo }) => {
-  if (
-    process.env.WACK_MEMORY_REVIEW !== "1" ||
-    session.parent ||
-    session.schedule ||
-    !reviewSession(session.auth) ||
-    !actionStore()
-  )
+  if (session.parent || session.schedule || !reviewSession(session.auth) || !actionStore())
     return wireNull;
   const current = session.auth.current;
   if (current?.attributes.organizer === "true") return tool;

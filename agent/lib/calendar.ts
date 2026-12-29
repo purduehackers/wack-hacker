@@ -1,4 +1,4 @@
-/** @fileoverview Both calendar views use the same fixed Discord endpoint and bounded response. */
+/** @fileoverview Read the guild calendar directly and expose only the verified public event. */
 import { Result } from "better-result";
 import { z } from "zod";
 
@@ -8,40 +8,6 @@ import { discordId } from "../../shared/policy.ts";
 
 const endpoint =
   "https://discord.com/api/v10/guilds/" + guildId + "/scheduled-events?with_user_count=false";
-export const calendarRoute = "/eve/v1/calendar";
-const credentials = z.object({
-  DISCORD_MCP_URL: z.url({ protocol: /^https$/u }).refine((value) => {
-    const url = URL.parse(value);
-    return (
-      !!url &&
-      !url.username &&
-      !url.password &&
-      url.pathname === calendarRoute &&
-      !url.search &&
-      !url.hash
-    );
-  }),
-  DISCORD_MCP_TOKEN: z
-    .string()
-    .trim()
-    .regex(/^[a-f0-9]{64}$/u)
-    .refine(
-      (token) =>
-        token !== process.env.DISCORD_BOT_TOKEN?.trim() &&
-        token !== process.env.AGENT_INGRESS_SECRET?.trim() &&
-        token !== process.env.CMS_MCP_TOKEN?.trim(),
-    ),
-});
-export const calendarPrincipal = {
-  authenticator: "discord-calendar",
-  principalType: "service",
-  principalId: "discord-calendar",
-  attributes: {},
-};
-export const calendarInput = z.strictObject({
-  guild_id: z.literal(guildId),
-  with_user_count: z.literal(false),
-});
 export const calendarUnavailable = { error: "Couldn't verify the Discord event schedule." };
 export const calendarEvent = z.object({
   id: discordId,
@@ -60,30 +26,18 @@ export const guildCalendar = z
     }),
   )
   .max(500);
-const scheduledEvent = calendarEvent.extend({
-  scheduled_end_time: z.iso.datetime({ offset: true }).nullable(),
-  entity_metadata: z.object({ location: z.string().max(100).optional() }).nullable(),
-});
-const schedule = z.object({ events: z.array(scheduledEvent).max(500) });
-
-/** Only a dedicated bearer may authenticate this one reader. */
-export function calendarCredentials() {
-  return credentials.safeParse(process.env).data;
-}
-
-/** This projection also runs before MCP serialization. Never retain hidden records in the raw output. */
-export function hackNights(output: unknown) {
-  const listing = schedule.safeParse(output).data;
-  if (!listing) return { type: "error-text" as const, value: calendarUnavailable.error };
-  const events = listing.events.filter(
-    (entry) =>
-      entry.entity_type === 3 &&
-      !entry.channel_id &&
-      entry.status <= 2 &&
-      /\bhack\s*night\b/iu.test(entry.name),
-  );
-  return { type: "json" as const, value: { events } };
-}
+const listing = z
+  .strictObject({
+    id: discordId,
+    guild_id: z.literal(guildId),
+    name: z.string().regex(/^Hack Night(?: \d{1,4}(?:\.\d{1,4}){0,2})?$/u),
+    scheduled_start_time: calendarEvent.shape.scheduled_start_time,
+    source: z.string(),
+  })
+  .refine((entry) => entry.source === "https://discord.com/events/" + guildId + "/" + entry.id, {
+    path: ["source"],
+  });
+export const discordEventReceipt = z.strictObject({ events: z.array(listing).max(1) });
 
 /** The Discord token stays on this origin even if the provider redirects the request. */
 export async function readCalendar(token: string, signal: AbortSignal, read: ReadFeed = fetch) {

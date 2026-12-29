@@ -130,7 +130,6 @@ function alreadyExists(
 }
 
 export interface WebsiteEventSyncDeps extends EventWriter {
-  readonly sync: boolean;
   readonly cms: Pick<CmsClient, "listUpcomingEvents" | "publishEvent">;
   readonly events: {
     readonly list: () => Promise<Result<readonly ExistingEvent[], Transient>>;
@@ -178,7 +177,7 @@ async function publishNext(
 
 /** Re-reading both providers recovers prior writes when their acknowledgements were lost. */
 export async function syncWebsiteEvents(deps: WebsiteEventSyncDeps, now = new Date()) {
-  if (!deps.sync || !(await deps.renew())) return Result.ok(undefined);
+  if (!(await deps.renew())) return Result.ok(undefined);
   const listed = await deps.cms.listUpcomingEvents(now);
   if (Result.isError(listed)) return listed;
   const upcoming = [...listed.value];
@@ -242,7 +241,7 @@ export function websiteEventSync(
     name: "website-event-sync",
     cron: "0 9 * * *",
     run: async ({ client, renew }) => {
-      if (!deps.sync || !(await renew())) return Result.ok(undefined);
+      if (!(await renew())) return Result.ok(undefined);
       const guild = await Result.tryPromise({
         try: () => client.guilds.fetch(DISCORD_GUILD_ID),
         catch: (cause) =>

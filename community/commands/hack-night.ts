@@ -97,7 +97,7 @@ export async function renameHackNight(
   if (Result.isError(current)) return Result.err(current.error);
   const channel = current.value;
   const desired = withEmojiPrefix(channel.name, emoji);
-  if (!target.archive || desired === channel.name) return Result.ok(desired);
+  if (desired === channel.name) return Result.ok(desired);
   const changed = await hackNightWrite(target, "rename hack night channel", () =>
     channel.setName(desired),
   );
@@ -245,10 +245,8 @@ async function run(
       new Forbidden({ required: UserRole.Organizer, actual: role, subject: "/hack-night" }),
     );
   if (interaction.options.getSubcommand() === "reset")
-    return (await renameHackNight(interaction.client, deps.target, DEFAULT_EMOJI)).map((name) =>
-      deps.target.archive
-        ? `Hack Night reset to **${name}**.`
-        : `The reset would name this room **${name}**. The private channel name stays unchanged.`,
+    return (await renameHackNight(interaction.client, deps.target, DEFAULT_EMOJI)).map(
+      (name) => `Hack Night reset to **${name}**.`,
     );
 
   const emoji = interaction.options.getString("emoji", true);
@@ -271,13 +269,10 @@ async function run(
   const bumped = await deps.dashboard.setVersion(version, deps.target.renew);
   if (Result.isError(bumped))
     return Result.ok(
-      (deps.target.archive ? "The channel prefix is set. " : "The channel name is unchanged. ") +
-        "I couldn't verify the dashboard update. Run the same command to check it again.",
+      "The channel prefix is set. I couldn't verify the dashboard update. Run the same command to check it again.",
     );
 
-  const started = deps.target.archive
-    ? `Set **${renamed.value}** and the dashboard version to **${version}**.`
-    : `Set the dashboard version to **${version}**. The channel would be **${renamed.value}**. The private room stays unchanged.`;
+  const started = `Set **${renamed.value}** and the dashboard version to **${version}**.`;
   if (!tonight) return Result.ok(started);
   const linked = await link(deps, tonight);
   return Result.ok(

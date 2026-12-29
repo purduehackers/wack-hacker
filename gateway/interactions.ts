@@ -10,7 +10,6 @@ import { retryable } from "../shared/nonce.ts";
 import { channelPolicy, organizerDestination, publicProjectReview } from "../shared/policy.ts";
 import { approval, type Approval, decision } from "../shared/wire.ts";
 import { executeEffect } from "./effects.ts";
-import { modes } from "./features.ts";
 import type { Ledger } from "./ledger.ts";
 import { closedCard, paintRecord, pendingCard, repaint, reviewCard } from "./paint.ts";
 import type { Settings } from "./settings.ts";
@@ -94,23 +93,16 @@ export class Interactions {
   }
 
   #enabled(job: Running, capability?: Approval["capability"]) {
-    if (
-      !includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent) ||
-      modes(this.#config.WACK_CONVERSATION, job.parent).threading !== "live"
-    )
-      return false;
+    if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return false;
     if (capability === "organization.write")
       return (
         job.organizer &&
         organizerDestination(job.parent, this.#config) &&
         channelPolicy(job.parent, this.#config, job.organizer).capabilities.includes(capability)
       );
-    return (
-      this.#config.WACK_MEMORY_REVIEW === "1" &&
-      (job.organizer
-        ? this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent)
-        : publicProjectReview(job.parent, this.#config))
-    );
+    return job.organizer
+      ? this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent)
+      : publicProjectReview(job.parent, this.#config);
   }
 
   async #save(job: Running, before: string | undefined, after: Card) {

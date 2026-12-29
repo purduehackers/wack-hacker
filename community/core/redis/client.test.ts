@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { panic } from "better-result";
 
 import type { RedisClient } from "../../../shared/core/redis/client.ts";
-import { closeRedis, getRedis } from "./loopback.ts";
+import { closeRedis, getRedis } from "../../../tests/community/redis.ts";
 
 const url = process.env["REDIS_TEST_URL"];
 

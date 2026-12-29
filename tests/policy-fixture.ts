@@ -19,11 +19,8 @@ export function usePolicyFixture() {
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_BOT_TOKEN: "",
     WACK_CHANNEL_POLICY: "{}",
-    WACK_NATIVE_SANDBOX: "0",
     CMS_MCP_URL: "https://cms.example.org",
     CMS_MCP_TOKEN: "fixture",
-    DISCORD_MCP_URL: "https://wack-eve-pilot.vercel.app/eve/v1/calendar",
-    DISCORD_MCP_TOKEN: "a".repeat(64),
   };
   const previous = Object.keys(isolated).map((key) => [key, process.env[key]] as const);
   beforeEach(() => {

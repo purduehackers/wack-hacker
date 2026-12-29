@@ -135,7 +135,6 @@ async function run(
   const slug = interaction.options.getString(EVENT_OPTION, true).trim().toLowerCase();
   if (!isEventSlug(slug)) return Result.ok("Use an event slug like `hack-night-9-5`.");
   if (!(await deps.target.renew())) return unavailable();
-  if (deps.target.restricted) return unavailable();
   if (!deps.cms || !deps.target.archive) return unavailable();
 
   const found = await deps.cms.findEventBySlug(slug);
@@ -160,9 +159,7 @@ export function imageDropCommand(deps: DropDependencies) {
       const target = {
         ...deps.target,
         renew: async () => {
-          const allowed = deps.target.restricted
-            ? await deps.target.renew()
-            : deps.target.archive && (await deps.target.canArchive());
+          const allowed = deps.target.archive && (await deps.target.canArchive());
           return allowed && runtime.renew();
         },
       };

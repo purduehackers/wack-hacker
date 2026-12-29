@@ -22,13 +22,11 @@ async function verify(url: string) {
     "./tests/workspace/native.test.ts",
     "./tests/audit.test.ts",
     "./tests/effect-provider.test.ts",
-    "./tests/live-receipt.test.ts",
     "./tests/reminders.test.ts",
     "./tests/gateway.test.ts",
     "./tests/initiative.test.ts",
     "./tests/interactions.test.ts",
     "./tests/ledger.test.ts",
-    "./tests/rehearsal.test.ts",
     "./tests/routines-schedule.test.ts",
   ];
   const checks = Bun.spawn([process.execPath, "--no-env-file", "test", ...suites], {

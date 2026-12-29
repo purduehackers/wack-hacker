@@ -2,7 +2,7 @@
 import { panic } from "better-result";
 import { RedisClient } from "bun";
 
-import { redisClient } from "../../../shared/core/redis/client.ts";
+import { redisClient } from "../../shared/core/redis/client.ts";
 
 let socket: RedisClient | undefined;
 

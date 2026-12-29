@@ -140,7 +140,6 @@ function transport(inline: boolean) {
           REDIS_URL: url,
           AGENT_URL: endpoint.url.href,
           AGENT_INGRESS_SECRET: secret,
-          WACK_CONVERSATION: { [parent]: { inline: "off" } },
         },
         writer,
       );

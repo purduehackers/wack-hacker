@@ -23,7 +23,7 @@ The baseline is [main at c2fc2816](https://github.com/purduehackers/wack-hacker/
 
 ## Agent
 
-The former specialist directories now supply a [deferred tool catalog](../agent/lib/providers/catalog.ts) to [one Eve agent](../agent/tools/integrations.ts). There is no specialist dispatch tree. The CMS and Discord MCP readers retain their own names. Provider discovery depends on the current speaker, audience and configured credentials.
+The former specialist directories now supply a [deferred tool catalog](../agent/lib/providers/catalog.ts) to [one Eve agent](../agent/tools/integrations.ts). There is no specialist dispatch tree. CMS uses its MCP connection. The Discord calendar uses the bot’s existing Discord credentials. Provider discovery depends on the current speaker, audience and configured credentials.
 
 | Provider        | Production operations | Previous Devver provider access      | Restored operations | Current Devver credential coverage |
 | --------------- | --------------------: | ------------------------------------ | ------------------: | ---------------------------------: |
@@ -43,7 +43,7 @@ The former specialist directories now supply a [deferred tool catalog](../agent/
 | Vercel          |                   166 | Dashboard only                       |                 166 |                                  0 |
 | **Total**       |               **726** |                                      |             **726** |                             **77** |
 
-Production has the variable names required by all 726 operations. The last column counts operations with matching keys in the development environment, before Discord authorization. Counts do not verify provider access or successful execution. Devver also has the two independent MCP connections.
+Production has the variable names required by all 726 operations. The last column counts operations with matching keys in the development environment, before Discord authorization. Counts do not verify provider access or successful execution.
 
 | Production root capability                  | Devver and remaining differences                                                                                                                                                                                                                                                        |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -7,7 +7,6 @@
     "gateway/**/*.ts",
     "community/**/*.ts",
     "shared/**/*.ts",
-    "evals/**/*.ts",
     "tests/**/*.ts",
     "scripts/**/*.ts"
   ]

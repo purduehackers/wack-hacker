@@ -90,7 +90,7 @@ const link = defineTool({
     const writer = createPhackLinkWriter(
       token,
       process.env.PHACK_URL ?? "https://phack.rs",
-      getRedis({ url }),
+      getRedis(),
     );
     for (let i = 0; i < RANDOM_SLUG_ATTEMPTS; i++) {
       const slug = input.slug ?? (await randomSlug(token, session.id + ":" + ctx.callId, i));

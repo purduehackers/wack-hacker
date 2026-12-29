@@ -17,7 +17,6 @@ import { recheckHistory } from "../shared/history.ts";
 import { retryable } from "../shared/nonce.ts";
 import { type Question, question, type QuestionAnswer } from "../shared/wire.ts";
 import { control } from "./controls.ts";
-import { modes } from "./features.ts";
 import type { RequestData } from "./intake.ts";
 import type { Ledger } from "./ledger.ts";
 import { paint, paintRecord, pendingCard, repaint } from "./paint.ts";
@@ -102,7 +101,6 @@ export async function questionReply(
   if (
     !parent ||
     !includesChannel(config.DISCORD_CHANNEL_IDS, parent) ||
-    modes(config.WACK_CONVERSATION, parent).threading !== "live" ||
     message.client.user.id !== config.DISCORD_BOT_CLIENT_ID ||
     message.guildId !== guildId ||
     message.author.bot ||
@@ -185,7 +183,7 @@ export async function submitQuestion(
   data: RequestData,
 ): Promise<"retry" | "ignore"> {
   if (
-    modes(config.WACK_CONVERSATION, job.parent).threading !== "live" ||
+    !includesChannel(config.DISCORD_CHANNEL_IDS, job.parent) ||
     !data.text ||
     data.text.length > 2000 ||
     data.files.length

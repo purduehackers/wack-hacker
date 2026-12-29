@@ -117,27 +117,8 @@ test("only the two submission channels feed public mirrors", () => {
     ORGANIZER_CHANNEL_IDS: [pilot],
   };
   expect(submission(rooms, pilot)).toBe("other");
-  const normal = shipChannels(config, {
-    PUBLIC_MIRROR_CHANNEL_IDS: config.DISCORD_CHANNEL_IDS.join(","),
-  });
-  expect(normal.mirrors).toEqual(approved);
-  expect(
-    shipChannels({ ...config, ORGANIZER_CHANNEL_IDS: [SHIP] }, { PUBLIC_MIRROR_CHANNEL_IDS: SHIP })
-      .mirrors.size,
-  ).toBe(0);
-  expect(
-    shipChannels(
-      { ...config, COMMUNITY_CHANNEL_MODES: { [SHIP]: "shadow" } },
-      { PUBLIC_MIRROR_CHANNEL_IDS: SHIP },
-    ).ship,
-  ).toBeUndefined();
-  const paused = shipChannels(
-    { ...config, COMMUNITY_CHANNEL_MODES: { [CHECKPOINTS]: { threading: "off" } } },
-    { PUBLIC_MIRROR_CHANNEL_IDS: CHECKPOINTS },
-  );
-  expect(paused.ship).toBe(SHIP);
-  expect(paused.checkpoint).toBeUndefined();
-  expect(paused.mirrors.size).toBe(0);
+  expect(shipChannels(config).mirrors).toEqual(approved);
+  expect(shipChannels({ ...config, ORGANIZER_CHANNEL_IDS: [SHIP] }).mirrors.has(SHIP)).toBe(false);
 });
 
 test("both dedicated rooms open a single discussion with three reactions", async () => {

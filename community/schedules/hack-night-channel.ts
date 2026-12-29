@@ -18,7 +18,7 @@ export function scheduledRoom(settings: HackNightSettings, renew: HackNightSetti
   return { ...settings, renew: async () => (await settings.renew()) && renew() };
 }
 
-/** The pilot can see the main channel. Only the configured destination may receive posts. */
+/** Check the destination before posting. */
 export async function hackNightChannel(
   client: Client<true>,
   settings: HackNightSettings,

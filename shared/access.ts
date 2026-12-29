@@ -87,9 +87,7 @@ export function capabilities(auth: Credentials): Capability[] {
     channel: channelPolicy(channelId, settings, privateChannel),
     audience: privateChannel ? "organizers" : "public",
     workflow: capability.options,
-    provider: capability.options.filter(
-      (name) => name !== "workspace.native" || process.env.WACK_NATIVE_SANDBOX === "1",
-    ),
+    provider: capability.options,
   });
 }
 
@@ -166,12 +164,12 @@ export async function recheckCapability(
   return (await currentAccess(subject, history, read, review)) && eligible();
 }
 
-/** Keep credentials out of endpoints. Local fixtures use a loopback server. */
+/** Local development can also run services on loopback. */
 export function isConnectionUrl(value: string | undefined): value is string {
   const url = URL.parse(value ?? "");
   if (!url || url.username || url.password || url.search || url.hash) return false;
   return (
     url.protocol === "https:" ||
-    (url.protocol === "http:" && url.hostname === "127.0.0.1" && !process.env.VERCEL)
+    (!process.env.VERCEL && url.protocol === "http:" && url.hostname === "127.0.0.1")
   );
 }

@@ -52,7 +52,6 @@ function transfer(box: ReturnType<typeof fixture>, afterSend: boolean) {
     DISCORD_BOT_TOKEN: "fixture",
     DISCORD_CHANNEL_IDS: [job.parent],
     ORGANIZER_CHANNEL_IDS: [job.parent],
-    WACK_MEMORY_REVIEW: "1",
     REDIS_URL: box.url,
     AGENT_URL: "http://127.0.0.1:3000",
     AGENT_INGRESS_SECRET: crypto.randomUUID(),

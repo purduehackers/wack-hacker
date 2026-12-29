@@ -1,6 +1,5 @@
 /** @fileoverview One daemon owns Discord. Only the requester controls a live Eve turn. */
 
-import type { LanguageModel } from "ai";
 import { Result } from "better-result";
 import {
   DiscordAPIError,
@@ -33,7 +32,6 @@ import { channelPolicy, organizerDestination, publicProjectReview } from "../sha
 import type { Subject } from "../shared/wire.ts";
 import { conversation, originOf } from "./context.ts";
 import { auditCommand, control, status } from "./controls.ts";
-import { modes } from "./features.ts";
 import { Initiative } from "./initiative.ts";
 import { Intake, loadRequest, type RequestData } from "./intake.ts";
 import { Interactions } from "./interactions.ts";
@@ -41,7 +39,7 @@ import type { Ledger, Outcome } from "./ledger.ts";
 import { paint } from "./paint.ts";
 import { deliverQuestion, questionReply, submitQuestion } from "./question.ts";
 import { Relationships, type Branch } from "./relationships.ts";
-import { inlineRequested, route, social, needsWork, workContext, type Decision } from "./route.ts";
+import { inlineRequested, route, social, workContext, type Decision } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import {
   advance,
@@ -112,7 +110,6 @@ export class Discord {
   readonly #client: Client<true>;
   readonly #config: Settings;
   readonly #ledger: Ledger;
-  readonly #model: LanguageModel | undefined;
   readonly #paths: Relationships;
   readonly #intake: Intake;
   readonly #initiative: Initiative;
@@ -122,11 +119,10 @@ export class Discord {
   readonly #operations = new Set<Promise<unknown>>();
   readonly #typing = new Map<string, { channel: string; at: number }>();
 
-  constructor(client: Client<true>, config: Settings, ledger: Ledger, model?: LanguageModel) {
+  constructor(client: Client<true>, config: Settings, ledger: Ledger) {
     this.#client = client;
     this.#config = config;
     this.#ledger = ledger;
-    this.#model = model;
     this.#paths = new Relationships(ledger);
     this.#intake = new Intake(config, this.#paths);
     this.#initiative = new Initiative(client, config, ledger);
@@ -196,10 +192,6 @@ export class Discord {
     if (Result.isError(result)) console.warn("Discord operation deferred");
   }
 
-  #flags(parent: string) {
-    return modes(this.#config.WACK_CONVERSATION, parent);
-  }
-
   /** Intake has already verified the speaker in this thread. A peer needs a live owner check. */
   async #statusAccess(
     speaker: Subject,
@@ -228,10 +220,7 @@ export class Discord {
     const speaker = this.#subject(job, data);
     if (!(await this.#statusAccess(speaker, task)))
       return answer(job, "I can't verify a task here.");
-    const progress =
-      this.#flags(job.parent).milestones === "live" && "progress" in task
-        ? task.progress
-        : undefined;
+    const progress = "progress" in task ? task.progress : undefined;
     const viewer = job.owner === task.owner ? "requester" : "public";
     const snapshot = { ...task, done: !live, progress };
     const command = auditCommand(speaker, task, text, job.reference);
@@ -252,7 +241,7 @@ export class Discord {
     const target = job.target;
     if (live && job.owner !== live.owner) {
       const suggestion = data.inputs[0];
-      if (!stop && suggestion && job.branch && this.#flags(job.parent).context === "live")
+      if (!stop && suggestion && job.branch)
         await this.#paths.record(suggestion, job.branch, { suggestion: true });
       return answer(
         job,
@@ -346,7 +335,7 @@ export class Discord {
 
   async #record(job: Received, data: RequestData) {
     let branch: Branch | undefined;
-    if (job.branch && this.#flags(job.parent).context === "live") {
+    if (job.branch) {
       for (const item of data.inputs) {
         branch = await this.#paths.record(item, job.branch);
         if (!branch) break;
@@ -376,7 +365,6 @@ export class Discord {
 
   async #knowledge(subject: Subject, text: string): Promise<MemoryHit[]> {
     if (
-      this.#flags(subject.parent).context !== "live" ||
       retention.test(text) ||
       channelPolicy(subject.parent, this.#config).memory === "ephemeral" ||
       social(text).kind !== "decide"
@@ -395,8 +383,6 @@ export class Discord {
     knowledge: MemoryHit[],
     active?: Running,
   ): Promise<Decision> {
-    const flags = this.#flags(job.parent);
-    const inThread = job.channel !== job.parent;
     if (retention.test(data.text)) {
       if (channelPolicy(job.parent, this.#config).memory === "ephemeral")
         return {
@@ -408,12 +394,8 @@ export class Discord {
     if (!data.files.length) {
       const local = social(data.text);
       if (local.kind === "reply" || local.kind === "silent" || local.kind === "react") return local;
-      if (flags.inline !== "live") {
-        if (local.kind !== "decide") return local;
-        if (!inThread && !needsWork(data.text)) return { kind: "silent" };
-      }
     }
-    if (data.files.length || flags.inline !== "live" || (active && separate.test(data.text)))
+    if (data.files.length || (active && separate.test(data.text)))
       return {
         kind: "work",
         title: data.files.length ? "Review attachments" : "Project discussion",
@@ -438,15 +420,12 @@ export class Discord {
     const subject = this.#subject(job, data);
     const grants = capabilities(discordAuth(subject));
     const current = workContext(active, subject);
-    const decision = await route(data.text, this.#model, {
+    const decision = await route(data.text, undefined, {
       origin,
       environment: { capabilities: grants, knowledge, ...current },
       context,
       speaker: job.owner,
       thread: inThread && !active,
-      social: this.#flags(job.parent).social === "live",
-      onUsage: ({ input, output }) => console.info("Discord router tokens", { input, output }),
-      onFallback: (reason) => console.warn("Discord router fallback", { reason }),
     });
     console.info("Discord decision", {
       trigger: origin.trigger,
@@ -533,10 +512,8 @@ export class Discord {
     if (job.answerTo) return submitQuestion(this.#ledger, this.#config, job, data);
     const { text } = data;
     const action = control(text);
-    const flags = this.#flags(job.parent);
-    if (action !== "other" && flags.followups !== "live") return "ignore" as const;
     const response = social(text);
-    if (flags.inline === "live" && response.kind !== "silent" && response.kind !== "react")
+    if (response.kind !== "silent" && response.kind !== "react")
       void this.#track(this.#indicate(job));
     if (action === "protected")
       return answer(job, "That can't authorize or retry an action. I left the task alone.");
@@ -581,15 +558,14 @@ export class Discord {
   }
 
   async #respond(job: Received, data: RequestData, live?: Running) {
-    const flags = this.#flags(job.parent);
     const { text, message } = data;
     const subject = this.#subject(job, data);
     const [branch, knowledge] = await Promise.all([
       this.#record(job, data),
       this.#knowledge(subject, text),
     ]);
-    if (job.branch && flags.context === "live" && !branch) return "retry" as const;
-    if (branch?.reservation === job.source && flags.threading === "live")
+    if (job.branch && !branch) return "retry" as const;
+    if (branch?.reservation === job.source)
       return this.#work(job, data, "Project discussion", branch);
     if (branch?.thread && job.channel === job.parent) {
       return this.#redirect(job, branch.thread);
@@ -598,11 +574,10 @@ export class Discord {
     if (!(await this.#ledger.renew())) return "retry" as const;
     if (decision.kind === "silent") return "ignore" as const;
     if (decision.kind === "react") {
-      if (flags.social === "live") await message.react(decision.emoji);
+      await message.react(decision.emoji);
       return "ignore" as const;
     }
     if (decision.kind !== "work") {
-      if (flags.inline !== "live") return "ignore" as const;
       const reply = answer(
         job,
         decision.text,
@@ -610,7 +585,6 @@ export class Discord {
       );
       return { ...reply, ...subject, ...(knowledge.length && { memory: references(knowledge) }) };
     }
-    if (flags.threading !== "live") return "ignore" as const;
     if (live?.progress?.blocked)
       return answer(
         job,
@@ -728,7 +702,7 @@ export class Discord {
     const post = await target.send(payload);
     if (!post.id) return;
     console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
-    if (job.branch && this.#flags(job.parent).context === "live") {
+    if (job.branch) {
       await this.#paths.record(
         {
           parent: job.parent,
@@ -802,14 +776,10 @@ export class Discord {
       return "retry" as const;
     }
     const { source, owner, parent, thread, organizer } = job;
-    const branch =
-      job.branch && this.#flags(parent).context === "live"
-        ? await this.#paths.get(parent, job.branch)
-        : undefined;
-    const context =
-      job.branch && this.#flags(parent).context === "live"
-        ? await conversation(this.#client, job, branch?.refs ?? [], data)
-        : "";
+    const branch = job.branch ? await this.#paths.get(parent, job.branch) : undefined;
+    const context = job.branch
+      ? await conversation(this.#client, job, branch?.refs ?? [], data)
+      : "";
     if (!(await this.#ledger.renew())) return "retry" as const;
     void this.#track(this.#indicate(job));
     return contact(this.#config, {
@@ -829,13 +799,7 @@ export class Discord {
   }
 
   async #delivery(job: Work) {
-    const flags = this.#flags(job.parent);
-    if (
-      !includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent) ||
-      !Object.values(flags).includes("live") ||
-      (job.phase === "ready" && flags.threading !== "live")
-    )
-      return "retire";
+    if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return "retire";
     if (
       Date.now() - job.at > 30 * 60_000 ||
       (job.phase === "paint" && job.attempt && !retryable(job.attempt, Date.now()))

@@ -12,10 +12,11 @@ import {
 import { grantSave, revokeSave } from "../../shared/core/commit-overflow.ts";
 import { isOptedOut } from "../../shared/core/privacy.ts";
 import type { RedisClient } from "../../shared/core/redis/client.ts";
+import { discordId } from "../../shared/discord-ids.ts";
 import { guildId } from "../../shared/discord-members.ts";
 import { commitEnabled, publicForum } from "../commit.ts";
 import type { CommandRuntime } from "../framework/commands.ts";
-import { channelPolicy, discordId, type Settings } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 import { allowedReactor, isMarker, seasonThread } from "./commit-overflow.ts";
 
 type Operation = "save" | "unsave";
@@ -171,7 +172,6 @@ export async function markUpdate(
   const thread = room.id;
   const parent = room.parentId;
   if (!seasonThread(room) || !commitEnabled(config, secret)) return forumOnly;
-  if (!channelPolicy(parent, config).capabilities.includes("public.create")) return unavailable;
   const renew = async () => {
     if (room.archived || room.locked || room.ownerId !== owner || room.parentId !== parent)
       return false;

@@ -49,7 +49,7 @@ function ownedGallery(message: PhotoMessage, parent: string, bot: string): boole
   );
 }
 
-/** Only removal can reconstruct a Friday batch. Rehearsal threads never authorize public uploads. */
+/** Only removal can reconstruct a Friday batch. Only the original thread can authorize uploads. */
 export async function dropForMessage(
   store: Pick<ImageDropStore, "get">,
   message: PhotoMessage,

@@ -9,7 +9,6 @@ import { DISCORD_GUILD_ID, DISCORD_IDS } from "../shared/core/discord/index.ts";
 import { isOptedOut } from "../shared/core/privacy.ts";
 import { includesChannel } from "../shared/discord-ids.ts";
 import type { CommunityContext } from "./config.ts";
-import { modes } from "./features.ts";
 import type { AnyEventHandler } from "./framework/events.ts";
 import type { Schedule } from "./framework/schedules.ts";
 import { reminderSchedules } from "./integrations/commit-overflow-reminders.ts";
@@ -20,7 +19,7 @@ const credential = z.string().trim().min(32);
 
 type ForumSettings = Pick<
   CommunityContext["config"],
-  "DISCORD_CHANNEL_IDS" | "ORGANIZER_CHANNEL_IDS" | "COMMUNITY_CHANNEL_MODES"
+  "DISCORD_CHANNEL_IDS" | "ORGANIZER_CHANNEL_IDS"
 >;
 interface Registration {
   events: AnyEventHandler[];
@@ -47,7 +46,6 @@ export function commitEnabled(config: ForumSettings, secret: string | undefined)
   return (
     includesChannel(config.DISCORD_CHANNEL_IDS, forum) &&
     !config.ORGANIZER_CHANNEL_IDS.includes(forum) &&
-    modes(config.COMMUNITY_CHANNEL_MODES, forum).events === "live" &&
     credential.safeParse(secret).success
   );
 }

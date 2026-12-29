@@ -16,13 +16,11 @@ import { DISCORD_IDS } from "../../shared/core/discord/constants.ts";
 import type { KnownError } from "../../shared/core/errors.ts";
 import { addressed } from "../../shared/discord-access.ts";
 import { includesChannel } from "../../shared/discord-ids.ts";
-import { channelIds } from "../../shared/discord-ids.ts";
 import { guildId, organizerAudience } from "../../shared/discord-members.ts";
 import type { Ledger } from "../coordination.ts";
 import { instrument, type Reporter } from "../core/result/observe.ts";
-import { modes } from "../features.ts";
 import type { Tasks } from "../lifecycle.ts";
-import { organizerDestination, type Settings } from "../settings.ts";
+import type { Settings } from "../settings.ts";
 
 type EventKind =
   | "threadCreate"
@@ -141,10 +139,7 @@ interface Room {
 }
 
 function active(config: Settings, parent: string) {
-  return (
-    includesChannel(config.DISCORD_CHANNEL_IDS, parent) &&
-    modes(config.COMMUNITY_CHANNEL_MODES, parent).events === "live"
-  );
+  return includesChannel(config.DISCORD_CHANNEL_IDS, parent);
 }
 
 /** A formerly public channel can become private before a queued event arrives. */
@@ -165,7 +160,7 @@ export async function permitted(client: Client<true>, parent: string, config: Se
   const moderation =
     config.DISCORD_CHANNEL_IDS.includes("*") && parent === DISCORD_IDS.channels.COMMUNITY;
   if (!moderation && !config.ORGANIZER_CHANNEL_IDS.includes(parent)) return visible;
-  if (visible || (!moderation && !organizerDestination(parent, config))) return false;
+  if (visible) return false;
   const roster = await Result.tryPromise(() => room.guild.roles.fetch());
   if (Result.isError(roster)) return false;
   const grants = room.permissionOverwrites.cache.map(({ id, type, allow, deny }) => ({
@@ -184,18 +179,6 @@ export async function permitted(client: Client<true>, parent: string, config: Se
     client.user.id,
     parent,
     config.DISCORD_BOT_CLIENT_ID,
-  );
-}
-
-/** Use the connected client’s actual scope for scheduled-event subscriptions. */
-function enrolled(id: string, config: Settings) {
-  const ids = channelIds.safeParse(process.env.WACK_RSVP_EVENT_IDS ?? "");
-  return (
-    process.env.WACK_HACK_NIGHT_GUILD_SYNC === "1" ||
-    (process.env.WACK_HACK_NIGHT_GUILD_SYNC === undefined &&
-      config.DISCORD_CHANNEL_IDS.includes("*") &&
-      !process.env.WACK_HACK_NIGHT_CHANNEL_ID) ||
-    (ids.success && ids.data.includes(id))
   );
 }
 
@@ -239,7 +222,6 @@ function calendar(
       client.user.id !== deps.config.DISCORD_BOT_CLIENT_ID ||
       !handlers.length ||
       event.guildId !== guildId ||
-      !enrolled(event.id, deps.config) ||
       user.bot
     )
       return;
@@ -260,7 +242,7 @@ function calendar(
       const resolved = await actorOf(user);
       if (Result.isError(resolved)) return;
       const actor = resolved.value;
-      if (actor.id === user.id && !actor.bot && enrolled(event.id, deps.config))
+      if (actor.id === user.id && !actor.bot)
         await runAll(handlers, { event: full, user: actor }, context, deps);
     });
   });

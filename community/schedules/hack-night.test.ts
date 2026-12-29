@@ -23,10 +23,7 @@ const renew = async () => true;
 function settings(archive = true): HackNightSettings {
   return {
     channelId,
-    restricted: !archive,
     pingRoleId,
-    sync: false,
-    rsvpEventIds: [],
     archive,
     renew,
     canArchive: async () => archive,
@@ -160,7 +157,7 @@ test("Friday saves the batch before the approved role ping and removes only the 
   expect(box.sends[1]?.allowedMentions).toEqual({ parse: [], roles: [pingRoleId] });
 });
 
-test("private rehearsal posts no role ping, uploads or leaderboard", async () => {
+test("without CMS access the photos stay in Discord", async () => {
   await using box = fixture();
   const options = { ...settings(false), drops: box.drops, cms: box.cms };
   const run = { client: box.client, renew };

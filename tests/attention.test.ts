@@ -2,11 +2,8 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 
 import { attention, Bursts } from "../gateway/attention.ts";
-import { features, modes } from "../gateway/features.ts";
 
 const ray = { channel: "social", owner: "ray", direct: true, source: "ping" };
-const first = "100000000000000001";
-const second = "100000000000000002";
 const passive = {
   text: "is Wack coming?",
   direct: false,
@@ -135,33 +132,4 @@ describe("fragment grouping", () => {
     expect(await start).toEqual([]);
     expect(jest.getTimerCount()).toBe(0);
   });
-});
-
-test("pilot switches isolate channels and accept per-feature overrides", () => {
-  const parsed = features.safeParse(
-    JSON.stringify({ [first]: { threading: "off", inline: "shadow" }, [second]: "off" }),
-  );
-  expect(parsed.success).toBe(true);
-  expect(modes(parsed.data, first)).toEqual({
-    inline: "shadow",
-    threading: "off",
-    context: "live",
-    social: "live",
-    grouping: "live",
-    milestones: "live",
-    followups: "live",
-  });
-  expect(Object.values(modes(parsed.data, second))).toEqual(Array(7).fill("off"));
-  expect(Object.values(modes(undefined, first))).toEqual(Array(7).fill("live"));
-});
-
-test("invalid pilot settings cannot silently turn on live behavior", () => {
-  for (const input of [
-    "invalid",
-    "[]",
-    '{"all":"live"}',
-    JSON.stringify({ [first]: { social: "yes" } }),
-    JSON.stringify({ [first]: { typo: "off" } }),
-  ])
-    expect(features.safeParse(input).success).toBe(false);
 });
