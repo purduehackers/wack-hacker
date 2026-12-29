@@ -34,7 +34,11 @@ export const memoryHit = memoryRef.extend({
   kind: memoryKind,
   content: z.string().trim().min(1).max(memoryLimits.content),
 });
-export type MemoryHit = z.output<typeof memoryHit> & { replaces?: MemoryRef; shared?: boolean };
+export type MemoryHit = z.output<typeof memoryHit> & {
+  replaces?: MemoryRef;
+  shared?: boolean;
+  organization?: boolean;
+};
 export type SourceCheck = (source: {
   channel: string;
   source: string;
@@ -43,7 +47,7 @@ export type SourceCheck = (source: {
 }) => Promise<boolean>;
 
 const sourceIds = z.array(memoryRef.shape.id).min(1).max(memoryLimits.sources);
-export const dreamOperation = z.discriminatedUnion("kind", [
+export const dreamOperation = z.union([
   z.strictObject({ kind: z.literal("discard"), candidateId: memoryRef.shape.id }),
   z.strictObject({ kind: z.literal("merge"), sourceIds, targetId: memoryRef.shape.id }),
   z.strictObject({ kind: z.literal("propose"), sourceIds, content: memoryHit.shape.content }),

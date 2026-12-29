@@ -68,7 +68,11 @@ test("one request carries scoped evidence and produces only advisory labels and 
       type: "text",
       text: JSON.stringify({
         speaker,
-        environment: { capabilities: ["public.read"], knowledge, work },
+        environment: {
+          capabilities: ["public.read"],
+          knowledge: knowledge.map(({ kind, content }) => ({ kind, content })),
+          work,
+        },
         evidence,
         current,
       }),

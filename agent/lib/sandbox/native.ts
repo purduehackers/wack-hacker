@@ -7,12 +7,7 @@ import { z } from "zod";
 import { recheckCapability, sessionCapability } from "../../../shared/access.ts";
 import { database } from "../../../shared/database.ts";
 import { channelPolicy, discordId } from "../../../shared/policy.ts";
-import {
-  approvedScripts,
-  nativeProgram,
-  nativeRequest,
-  type NativeTask,
-} from "./native-program.ts";
+import { nativeProgram, nativeRequest, type NativeTask } from "./native-program.ts";
 import { openNative, type NativeTarget } from "./native-provider.ts";
 import { bindComputer, reserveNative, settleNative, type NativeOperation } from "./native-store.ts";
 import { hash } from "./operation.ts";
@@ -64,7 +59,6 @@ interface Job {
   target: NativeTarget | undefined;
   task: NativeTask;
   operation: NativeOperation;
-  script: string | undefined;
   authorize: () => Promise<boolean>;
   signal: AbortSignal;
 }
@@ -83,7 +77,7 @@ async function execute(job: Job, session: string, services: Services) {
     if (!(await settleNative(db, operation, result))) return unknownOutcome;
     return result;
   };
-  const program = await nativeProgram(task, session, new WorkspaceStore(db), job.script);
+  const program = await nativeProgram(task, session, new WorkspaceStore(db));
   if (Result.isError(program) || signal.aborted) return finish(denied);
   const computer = target && (await bindComputer(db, operation, target));
   if (computer && Result.isError(computer)) return finish(unavailable);
@@ -123,16 +117,13 @@ export async function runNative(
   )
     return denied;
   const target = task.kind === "run" ? undefined : organizerComputer(auth);
-  const script = task.kind === "script" ? approvedScripts()[task.script] : undefined;
-  if (task.kind === "script" && !script) return denied;
-  const signal = AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(45_000)]);
+  const signal = AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(target ? 270_000 : 45_000)]);
   const authorize = async () =>
     !signal.aborted &&
     permitted(task, auth, target) &&
     (await services.recheck(auth.current, "workspace.native")) &&
     !signal.aborted &&
-    permitted(task, auth, target) &&
-    (task.kind !== "script" || approvedScripts()[task.script] === script);
+    permitted(task, auth, target);
   if (!(await authorize())) return denied;
   const key = hash(JSON.stringify(["native-v1", session.id, session.turn.id, callId]));
   const fingerprint = hash(
@@ -142,15 +133,14 @@ export async function runNative(
       auth.current.attributes.threadId,
       target,
       task,
-      script,
     ]),
   );
   const operation = {
     key,
     fingerprint,
     effect:
-      task.kind === "script" || task.kind === "import"
-        ? hash(JSON.stringify(["native-write-v1", target, task, script]))
+      task.kind === "work" || task.kind === "import"
+        ? hash(JSON.stringify(["native-write-v1", target, task]))
         : key,
     workspace: target ? "organizer:" + target.name : "scratch:" + key,
   };
@@ -160,7 +150,6 @@ export async function runNative(
         task,
         operation,
         target,
-        script,
         signal,
         authorize,
       },

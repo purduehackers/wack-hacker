@@ -6,6 +6,9 @@ import { assign, initialTransition, setup, transition } from "xstate";
 const project = { scope: "parent", linked: true, verified: true };
 const read = ["Read"] as const;
 const scenarios = [
+  { ...project, scope: "organization", events: ["Read", "Send"] },
+  { ...project, scope: "organization", events: ["Read", "LoseSecond", "Send"] },
+  { ...project, scope: "organization", events: ["Read", "LoseRole", "Send"] },
   { ...project, events: ["Read", "Send"] },
   { ...project, scope: "thread", events: read },
   { ...project, scope: "personal", events: read },
@@ -25,7 +28,8 @@ const context = { ...project, shared: true, member: true, first: true, second: t
 const disclosure = setup({
   types: { context, input: project },
   guards: {
-    sharedRecord: ({ context }) => context.scope === "parent" && context.linked && context.verified,
+    sharedRecord: ({ context }) =>
+      ["parent", "organization"].includes(context.scope) && context.linked && context.verified,
     current: ({ context }) =>
       context.shared &&
       context.member &&

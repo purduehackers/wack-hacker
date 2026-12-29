@@ -1,7 +1,6 @@
 /** @fileoverview Keep human claims separate from provider receipts. A model summary cannot verify either. */
 import type { Client } from "@libsql/client";
 import { Result } from "better-result";
-import { calls, type SessionView, type TurnObservation } from "eve/events";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../../../shared/access.ts";
@@ -16,10 +15,9 @@ import {
 import { discordId } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
 import { deadlineEntry } from "./commitments.ts";
-import { captureReceipt } from "./receipts.ts";
 import { audience } from "./store.ts";
 
-const input = z.object({
+export const observationInput = z.object({
   request: z.string().trim().min(1).max(6000),
   outcome: z.string().trim().min(1),
   channel: discordId,
@@ -83,22 +81,29 @@ async function existing(db: Client, subject: Subject) {
 
 /** The first observation for a Discord event owns its admission key across retries and worker restarts. */
 async function admit(
-  subject: Subject,
-  raw: z.input<typeof input>,
+  origin: Subject,
+  raw: z.input<typeof observationInput>,
   db = database(),
 ): Promise<MemoryRef[]> {
-  const scope = audience(subject);
-  const data = input.safeParse(raw).data;
+  const scope = audience(origin);
+  const data = observationInput.safeParse(raw).data;
   if (
     scope === "off" ||
     !db ||
     !data ||
-    !discordId.safeParse(subject.source).success ||
-    (data.channel !== subject.parent && data.channel !== subject.thread)
+    !discordId.safeParse(origin.source).success ||
+    (data.channel !== origin.parent && data.channel !== origin.thread)
   )
     return [];
   const note = observation(data.request, data.proposedKind);
   if (note === "discard") return [];
+  // Work can move into a new thread while the decision itself came from the parent.
+  const subject =
+    scope.kind === "organizers" &&
+    data.channel === origin.parent &&
+    (note.kind === "decision" || note.kind === "procedure")
+      ? { ...origin, thread: origin.parent }
+      : origin;
   // A public project has no private review surface for member preferences.
   if (!subject.organizer && note.kind === "preference") return [];
   const now = Date.now();
@@ -154,50 +159,19 @@ async function admit(
   return Result.isOk(result) && result.value ? [result.value] : [];
 }
 
-/** No candidate is an ordinary result for social and ephemeral interactions. */
-export async function capture(subject: Subject, raw: z.input<typeof input>, db = database()) {
+/** Only a single observation can belong to a message. */
+export async function capture(
+  subject: Subject,
+  raw: z.input<typeof observationInput>,
+  db = database(),
+) {
   return (await admit(subject, raw, db)).at(0);
 }
 
-/** Grouped fragments lack a single source that can prove the claim or retract it after an edit. */
-export async function captureTurn(
-  op: Subject & { session: string },
-  task: TurnObservation,
-  outcome: string,
-  view: SessionView,
-  services?: { db: Client; recheck: typeof recheckCapability },
-) {
-  const note = input.safeParse({
-    request: task.metadata?.request,
-    channel: task.metadata?.channel,
-    outcome,
-  }).data;
-  if (
-    task.status !== "settled" ||
-    task.outcome !== "completed" ||
-    task.metadata?.source !== op.source ||
-    !discordId.safeParse(op.source).success ||
-    !note ||
-    (note.channel !== op.parent && note.channel !== op.thread) ||
-    audience(op) === "off"
-  )
-    return;
-  const explicit = observation(note.request) !== "discard";
-  const operations = op.organizer
-    ? calls(view, { turnId: task.turnId, kind: "tool" })
-        .filter(
-          (call) =>
-            call.state === "completed" &&
-            call.outcome === "completed" &&
-            !call.error &&
-            !call.parentCallId,
-        )
-        .slice(0, memoryLimits.items)
-    : [];
-  if (!explicit && !operations.length) return;
-  const db = services?.db ?? database();
-  const check = services?.recheck ?? recheckCapability;
-  if (!db || !(await check(discordAuth(op), "memory.propose"))) return;
-  if (explicit) await capture(op, note, db);
-  for (const call of operations) await captureReceipt(db, op, note.channel, call, note.request);
+/** Direct, single-message decisions and fixes also occur in conversations that never start Eve. */
+export async function captureReply(subject: Subject, request: string, outcome: string) {
+  const note = observation(request);
+  if (note === "discard" || audience(subject) === "off") return;
+  if (await recheckCapability(discordAuth(subject), "memory.propose"))
+    await capture(subject, { request, outcome, channel: subject.thread });
 }

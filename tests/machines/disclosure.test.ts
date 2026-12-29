@@ -7,8 +7,9 @@ import { panic } from "better-result";
 import { capture } from "../../agent/lib/memory/capture.ts";
 import { dream } from "../../agent/lib/memory/dream.ts";
 import { recall, stillVisible } from "../../agent/lib/memory/recall.ts";
-import { review, reviewProposal } from "../../agent/lib/memory/store.ts";
+import { review, reviewProposal, reviewQueue } from "../../agent/lib/memory/store.ts";
 import type { MemoryRef, SourceCheck } from "../../shared/memory.ts";
+import { channelPolicies } from "../../shared/policy.ts";
 import type { Subject } from "../../shared/wire.ts";
 import { configure, fixture } from "../memory/fixture.ts";
 import { disclosurePaths } from "./disclosure.ts";
@@ -31,6 +32,45 @@ async function propose(db: Client, subject: Subject, request: string) {
   );
   if (!candidate) return panic("No candidate");
   return candidate;
+}
+
+async function consolidate(db: Client, subject: Subject) {
+  const ids = [subject.parent, otherParent, sibling].join(",");
+  process.env.DISCORD_CHANNEL_IDS = ids;
+  process.env.ORGANIZER_CHANNEL_IDS = ids;
+  const policy = channelPolicies.parse(process.env.WACK_CHANNEL_POLICY)[subject.parent];
+  process.env.WACK_CHANNEL_POLICY = JSON.stringify({
+    [subject.parent]: policy,
+    [otherParent]: policy,
+    [sibling]: policy,
+  });
+  const first = await propose(db, subject, decision);
+  const next = await propose(
+    db,
+    { ...subject, parent: otherParent, thread: otherParent, owner: peer, source: second },
+    "We decided to bring all badge blanks on Friday.",
+  );
+  expect(
+    await dream(
+      async ({ candidates }) =>
+        candidates.length === 2
+          ? [
+              {
+                kind: "propose",
+                sourceIds: [first.id, next.id],
+                content: "Laser cut badges on Friday.",
+              },
+            ]
+          : [],
+      { daily: true, check: async () => true },
+      db,
+    ),
+  ).toBe(true);
+  const [pending] = await reviewQueue(subject, db);
+  if (!pending) return panic("Missing cross-room proposal");
+  expect(await recall(subject, "badges", async () => true, db)).toBeEmpty();
+  expect(await review(subject, pending, "approve", db)).toBe(true);
+  return { id: pending.id, revision: pending.revision + 1 };
 }
 
 /** Merge evidence from two source threads before a third thread requests the decision. */
@@ -58,31 +98,47 @@ async function seed(db: Client, subject: Subject, input: Scenario): Promise<Memo
   return { id: ref.id, revision: proposal.revision + 1 };
 }
 
+function sourceMatches(entry: Parameters<SourceCheck>[0], subject: Subject, organization: boolean) {
+  if (entry.source === second)
+    return (
+      entry.parent === (organization ? otherParent : subject.parent) &&
+      entry.channel === (organization ? otherParent : secondThread) &&
+      entry.owner === peer
+    );
+  return (
+    entry.source === subject.source &&
+    entry.parent === subject.parent &&
+    entry.channel === subject.thread &&
+    entry.owner === subject.owner
+  );
+}
+async function setupLookup(input: Scenario) {
+  const { db, subject } = await fixture();
+  const organization = input.scope === "organization";
+  if (organization) subject.thread = subject.parent;
+  const ref = organization ? await consolidate(db, subject) : await seed(db, subject, input);
+  const destination = {
+    ...subject,
+    parent: organization ? sibling : input.linked ? subject.parent : otherParent,
+    thread: sibling,
+    owner: input.scope === "personal" ? subject.owner : peer,
+    source: otherSource,
+  };
+  if (!organization) configure(destination.parent, false, true);
+  return { db, subject, organization, ref, destination };
+}
+
 for (const { input, steps } of disclosurePaths()) {
   const boundary = input.linked ? input.scope : "other parent";
   const name = input.verified ? boundary : "candidate";
   const events = steps.map(({ action }) => action).join(" → ");
   test("sibling lookup for " + name + " follows " + events, async () => {
-    const { db, subject } = await fixture();
-    const ref = await seed(db, subject, input);
-    const destination = {
-      ...subject,
-      parent: input.linked ? subject.parent : otherParent,
-      thread: sibling,
-      owner: input.scope === "personal" ? subject.owner : peer,
-      source: otherSource,
-    };
-    configure(destination.parent, false, true);
+    const { db, subject, organization, ref, destination } = await setupLookup(input);
     const hidden = new Set<string>();
     const checked = new Set<string>();
     const check: SourceCheck = async (entry) => {
       checked.add(entry.source);
-      return (
-        entry.parent === subject.parent &&
-        entry.channel === (entry.source === second ? secondThread : subject.thread) &&
-        entry.owner === (entry.source === second ? peer : subject.owner) &&
-        !hidden.has(entry.source)
-      );
+      return sourceMatches(entry, subject, organization) && !hidden.has(entry.source);
     };
     for (const { action, state } of steps) {
       switch (action) {

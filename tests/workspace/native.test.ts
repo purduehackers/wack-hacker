@@ -28,7 +28,6 @@ const name = "wack-shared";
 const settings = {
   WACK_ORGANIZER_SANDBOX_NAME: name,
   WACK_ORGANIZER_SANDBOX_CHANNEL_ID: pilot.parent,
-  WACK_NATIVE_SCRIPTS: "{}",
   TURSO_DATABASE_URL: "libsql://native.invalid",
   TURSO_AUTH_TOKEN: "fixture",
 };
@@ -92,6 +91,8 @@ async function fixture() {
     routes: [],
     networkPolicy: "deny-all",
     timeout: 60_000,
+    async update() {},
+    async writeFiles() {},
     async runCommand(spec) {
       calls.push(spec);
       return { exitCode: 0, stdout: async () => "success", stderr: async () => "" };
@@ -120,7 +121,7 @@ async function fixture() {
   const sdk: Provider = {
     async create(options) {
       creates.push(options);
-      if (options?.persistent) Object.assign(box, { tags: options.tags });
+      if (options?.persistent) Object.assign(box, { tags: options.tags, timeout: options.timeout });
       return options?.persistent ? box : { ...box, persistent: false };
     },
     async get(options) {
@@ -151,7 +152,7 @@ test("discovery requires storage with an allowed, unsteered principal", async ()
   expect(await discover(state)).toBe(wireNull);
 });
 
-test("arbitrary commands always start clean, offline VMs and cannot replay", async () => {
+test("disposable commands always start clean, offline VMs and cannot replay", async () => {
   const services = await fixture();
   const ctx = caller("call", actor);
   expect(await runNative(scratch, ctx, services)).toEqual({
@@ -362,21 +363,20 @@ test("provider failures, cancellation and too much output always close the VM", 
   expect(services.stops.map((signal) => signal.aborted)).toEqual([false, false, false]);
 });
 
-test("shared programs require deployment pins and never accept arbitrary arguments", async () => {
+test("organizers can create a project and run new programs without deployment settings", async () => {
   const services = await fixture();
-  const task = { kind: "script", project: "community", script: "report.sh" } as const;
-  expect(organizerRequest(false, []).safeParse({ task }).success).toBe(false);
-  expect(organizerRequest(false, ["report.sh"]).safeParse({ task }).success).toBe(true);
-  expect(organizerRequest(false, ["other.sh"]).safeParse({ task }).success).toBe(false);
-  expect(nativeRequest.safeParse({ task: { ...task, command: "echo injected" } }).success).toBe(
-    false,
-  );
-  expect(await runNative({ task }, caller(), services)).toEqual({ status: "denied" });
-  const digest = hash("reviewed");
-  process.env.WACK_NATIVE_SCRIPTS = JSON.stringify({ "report.sh": digest });
-  expect((await runNative({ task }, caller("allowed"), services)).status).toBe("completed");
-  expect(services.calls[1]?.args.slice(-2)).toEqual(["report.sh", digest]);
-  expect(services.calls[1]?.args[3]).toContain("sha256sum -c");
+  const task = {
+    kind: "work",
+    project: "hack-night.web",
+    command: "bun install && bun run build",
+  } as const;
+  expect(organizerRequest(false, false).safeParse({ task }).success).toBe(false);
+  expect(organizerRequest(true, false).safeParse({ task }).success).toBe(true);
+  expect(nativeRequest.safeParse({ task: { ...task, project: "../other" } }).success).toBe(false);
+  expect((await runNative({ task }, caller("public", actor), services)).status).toBe("denied");
+  expect((await runNative({ task }, caller(), services)).status).toBe("completed");
+  expect(services.calls[1]).toMatchObject({ cwd: "/wack/projects/hack-night.web", sudo: false });
+  expect(services.calls[1]?.args.at(-1)).toBe(task.command);
 });
 
 async function storedOperation(db: Client) {
@@ -397,8 +397,7 @@ async function storedOperation(db: Client) {
 
 test("a fresh call ID cannot repeat an uncertain shared mutation", async () => {
   const services = await fixture();
-  const task = { kind: "script", project: "hack-night", script: "update.sh" } as const;
-  process.env.WACK_NATIVE_SCRIPTS = JSON.stringify({ "update.sh": hash("reviewed") });
+  const task = { kind: "work", project: "hack-night", command: "./update.sh" } as const;
   services.session.stop = async () => panic("lost acknowledgement");
   expect(await runNative({ task }, caller(), services)).toEqual({ status: "unknown" });
   await services.db.execute("UPDATE native_operations SET expires_at = 0");
@@ -426,8 +425,7 @@ test("a fresh call ID cannot repeat an uncertain shared mutation", async () => {
 
 test("proof of an absent write can only release the effect after its lease expires", async () => {
   const services = await fixture();
-  const task = { kind: "script", project: "hack-night", script: "update.sh" } as const;
-  process.env.WACK_NATIVE_SCRIPTS = JSON.stringify({ "update.sh": hash("reviewed") });
+  const task = { kind: "work", project: "hack-night", command: "./update.sh" } as const;
   const stop = services.session.stop.bind(services.session);
   services.session.stop = async () => panic("lost acknowledgement");
   expect(await runNative({ task }, caller(), services)).toEqual({ status: "unknown" });
@@ -444,7 +442,7 @@ test("proof of an absent write can only release the effect after its lease expir
   expect(services.calls).toHaveLength(4);
 });
 
-test("imports pin bounded non-executable text in the same session and cannot overwrite", async () => {
+test("imports pin binary and text data in the same session and cannot overwrite", async () => {
   const services = await fixture();
   const text = "Report $(example) with $HOME as ordinary data.";
   const task = {
@@ -454,7 +452,7 @@ test("imports pin bounded non-executable text in the same session and cannot ove
     filename: "notes.txt",
     sha256: hash(text),
   } as const;
-  for (const filename of ["../bad.txt", "notes.sh", ".env", "bad$.txt", "/wack/notes.txt"]) {
+  for (const filename of ["../bad.txt", ".env", "bad$.txt", "/wack/notes.txt"]) {
     expect(nativeRequest.safeParse({ task: { ...task, filename } }).success).toBe(false);
   }
   const store = new WorkspaceStore(services.db);
@@ -484,14 +482,20 @@ test("imports pin bounded non-executable text in the same session and cannot ove
     (await runNative({ task: { ...task, sha256: hash("changed") } }, caller("changed"), services))
       .status,
   ).toBe("denied");
+  expect(services.gets).toBeEmpty();
+  const stage = mock(services.session.writeFiles);
+  services.session.writeFiles = stage;
   for (const { name, content } of entries.slice(1)) {
     const input = { ...task, source: "/workspace/" + name + ".md", sha256: hash(content) };
-    expect((await runNative({ task: input }, caller(name), services)).status).toBe("denied");
+    expect((await runNative({ task: input }, caller(name), services)).status).toBe("completed");
   }
-  expect(services.gets).toBeEmpty();
   expect((await runNative({ task }, caller(), services)).status).toBe("completed");
-  const args = services.calls[1]?.args;
-  expect(args?.slice(-3)).toEqual(["notes.txt", Buffer.from(text).toString("base64"), task.sha256]);
+  const args = services.calls.at(-1)?.args;
+  expect(args?.slice(-3)).toEqual([
+    "notes.txt",
+    stage.mock.calls.at(-1)?.[0][0]?.path ?? panic("missing staged file"),
+    task.sha256,
+  ]);
   expect(args?.[3]).toContain("ln -T");
   expect(args?.[3]).not.toContain(text);
 });

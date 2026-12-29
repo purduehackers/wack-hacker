@@ -18,6 +18,7 @@ import type { Subject } from "../../../shared/wire.ts";
 export const row = z.object({
   ...memoryHit.shape,
   guild_id: z.literal(guildId),
+  created_at: z.int(),
   parent_id: discordId,
   thread_id: discordId,
   owner_id: discordId,
@@ -33,14 +34,16 @@ export const row = z.object({
 export type MemoryRow = z.output<typeof row>;
 
 /** A derived record loses visibility if even one of its original evidence sources becomes inaccessible. */
+export const organizationNote =
+  "(m.organizer=1 AND m.scope_type='organizers' AND m.thread_id=m.parent_id AND m.kind IN ('procedure','decision','observation'))";
 export const backed = `(expires_at IS NULL OR expires_at > ?)
   AND (m.admission_key NOT LIKE 'receipt:%' OR EXISTS
     (SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id AND e.source_type='receipt'))
   AND EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id = m.id
     AND (e.revoked_at IS NOT NULL OR (e.channel_id NOT IN (m.parent_id, m.thread_id)
-      AND NOT (m.scope_type='project' AND m.scope_id='parent:' || m.parent_id))
-      OR (e.source_type='receipt' AND (e.channel_id<>m.thread_id OR e.author_id<>m.owner_id))
+      AND NOT (m.scope_type='project' AND m.scope_id='parent:' || m.parent_id) AND NOT ${organizationNote})
+      OR (e.source_type='receipt' AND NOT ${organizationNote} AND (e.channel_id<>m.thread_id OR e.author_id<>m.owner_id))
       OR e.source_scope <> m.scope_type OR e.scope_id <> m.scope_id))`;
 
 /** Use a distinct scope key so a policy change cannot widen old thread records. */
@@ -55,6 +58,17 @@ export function parentProject(parent: string) {
 /** An explicit project grant must still match this parent at recall and delivery. */
 export function sharedProject(item: MemoryRow) {
   return item.scope_type === "project" && item.scope_id === parentProject(item.parent_id);
+}
+
+/** Only organization-level decisions, procedures and observations may connect different rooms. */
+export function organizational(item: MemoryRow) {
+  return (
+    item.organizer === 1 &&
+    item.scope_type === "organizers" &&
+    item.scope_id === guildId &&
+    item.thread_id === item.parent_id &&
+    ["procedure", "decision", "observation"].includes(item.kind)
+  );
 }
 
 /** A schedule has no speaker. Keep the original scope of each source. */
@@ -101,6 +115,7 @@ export function inScope(subject: Subject, item: MemoryRow) {
   )
     return false;
   if (sharedProject(item)) return true;
+  if (scope.kind === "organizers" && organizational(item)) return true;
   if (item.thread_id !== subject.thread) return false;
   if (item.scope_type === "member")
     return item.owner_id === subject.owner && item.scope_id === subject.owner;
@@ -127,6 +142,7 @@ export function project(item: MemoryRow): MemoryHit {
 function card(item: MemoryRow) {
   const hit = project(item);
   if (sharedProject(item)) hit.shared = true;
+  if (organizational(item)) hit.organization = true;
   return hit;
 }
 
@@ -168,7 +184,7 @@ export async function readReviewQueue(
     const query = await Result.tryPromise(() =>
       db.execute({
         sql: `SELECT * FROM memories m WHERE guild_id = ? AND parent_id = ?
-          AND (thread_id = ? OR (scope_type='project' AND scope_id=?))
+          AND (thread_id = ? OR (scope_type='project' AND scope_id=?) OR ${organizationNote})
           AND status IN (?,?) AND organizer=? AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
           ORDER BY created_at DESC, id LIMIT ?`,
         args: [

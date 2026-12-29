@@ -1,10 +1,11 @@
 /** @fileoverview Provider history describes a past effect. It can never grant permission to repeat it. */
 import type { Client, InStatement } from "@libsql/client";
 import { Result } from "better-result";
-import type { CallObservation } from "eve/events";
+import { calls, type CallObservation, type SessionView, type TurnObservation } from "eve/events";
 import { json as jsonType } from "zod";
 
-import { guildId } from "../../../shared/access.ts";
+import { discordAuth, guildId, recheckCapability } from "../../../shared/access.ts";
+import { database } from "../../../shared/database.ts";
 import { effect, effectRequest, type Effect } from "../../../shared/effects.ts";
 import { memoryLimits } from "../../../shared/memory.ts";
 import { channelPolicy, discordId } from "../../../shared/policy.ts";
@@ -15,6 +16,7 @@ import { operationRequest } from "../providers/authorization.ts";
 import { operations } from "../providers/catalog.ts";
 import { redactProviderText } from "../providers/lib/policy/provider-redaction.ts";
 import { remote } from "../providers/policy.ts";
+import { capture, observation, observationInput } from "./capture.ts";
 import { receiptId } from "./evidence.ts";
 import { atomic, audience } from "./store.ts";
 
@@ -127,15 +129,21 @@ function reviewable(intent: string) {
     )
   )
     return "";
-  return /\b(?:because|instead of|so (?:we|that)|to (?:avoid|fix|prevent|reduce|resolve)|from now on|every (?:week|month|friday)|for future)\b/iu.test(
+  return /\b(?:prepare|publish|onboard|synchronize|deploy|migrate|configure|restore|fix|automate|release|because|instead of|so (?:we|that)|to (?:avoid|fix|prevent|reduce|resolve)|from now on|every (?:week|month|friday)|for future)\b/iu.test(
     text,
   )
     ? text
     : "";
 }
 
+function procedureOrigin(scope: Subject, channel: string) {
+  return channel === scope.parent && channelPolicy(scope.parent).memory === "review"
+    ? { ...scope, thread: scope.parent }
+    : scope;
+}
+
 /** The Eve call and durable action must agree. A repeated poll can neither replace nor renew a record. */
-export async function captureReceipt(
+async function captureReceipt(
   db: Client,
   scope: Subject & { session: string },
   channel: string,
@@ -189,7 +197,8 @@ export async function captureReceipt(
         goal,
       ].join(" ");
       if (note.length > memoryLimits.content) return false;
-      await tx.batch(statements(scope, channel, item, "procedure", note));
+      const origin = procedureOrigin(scope, channel);
+      await tx.batch(statements(origin, channel, item, "procedure", note));
       return true;
     });
     return;
@@ -221,8 +230,57 @@ export async function captureReceipt(
     const dated = fact + " on " + local.format(record.updatedAt) + " Indianapolis time.";
     await tx.batch([
       ...statements(scope, channel, record, "fact", dated),
-      ...statements(scope, channel, record, "procedure", procedure),
+      ...statements(
+        scope,
+        channel,
+        record,
+        "procedure",
+        [procedure, reviewable(intent)].filter(Boolean).join(" ").slice(0, memoryLimits.content),
+      ),
     ]);
     return true;
   });
+}
+
+/** Grouped fragments lack a single source that can prove the claim or retract it after an edit. */
+export async function captureTurn(
+  op: Subject & { session: string },
+  task: TurnObservation,
+  outcome: string,
+  view: SessionView,
+  services?: { db: Client; recheck: typeof recheckCapability },
+) {
+  const note = observationInput.safeParse({
+    request: task.metadata?.request,
+    channel: task.metadata?.channel,
+    outcome,
+  }).data;
+  if (
+    task.status !== "settled" ||
+    task.outcome !== "completed" ||
+    task.metadata?.source !== op.source ||
+    !discordId.safeParse(op.source).success ||
+    !note ||
+    (note.channel !== op.parent && note.channel !== op.thread) ||
+    audience(op) === "off"
+  )
+    return;
+  const explicit = observation(note.request) !== "discard";
+  const operations = op.organizer
+    ? calls(view, { turnId: task.turnId, kind: "tool" })
+        .filter(
+          (call) =>
+            call.state === "completed" &&
+            call.outcome === "completed" &&
+            !call.error &&
+            !call.parentCallId,
+        )
+        .slice(0, memoryLimits.items)
+    : [];
+  if (!explicit && !operations.length) return;
+  const db = services?.db ?? database();
+  const check = services?.recheck ?? recheckCapability;
+  if (!db || !(await check(discordAuth(op), "memory.propose"))) return;
+  if (explicit) await capture(op, note, db);
+  for (const call of operations) await captureReceipt(db, op, note.channel, call, note.request);
 }

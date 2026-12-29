@@ -12,6 +12,7 @@ import { auditEvent } from "./event-audit.ts";
 
 export interface Evidence {
   research?: string;
+  discussion?: string;
   prompt?: boolean | undefined;
   text: string;
   channel: string;

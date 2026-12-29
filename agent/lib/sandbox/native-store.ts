@@ -119,7 +119,7 @@ export async function reserveNative(db: Client, operation: NativeOperation) {
       {
         sql: `INSERT INTO native_operations
         (operation_key, fingerprint, effect_key, workspace, state, created_at, expires_at)
-        VALUES (?, ?, ?, ?, 'running', unixepoch(), unixepoch() + 120)
+        VALUES (?, ?, ?, ?, 'running', unixepoch(), unixepoch() + 600)
         ON CONFLICT DO NOTHING`,
         args: [key, fingerprint, effect, workspace],
       },

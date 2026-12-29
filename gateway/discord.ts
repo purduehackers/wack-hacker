@@ -11,6 +11,7 @@ import {
   type Message,
 } from "discord.js";
 
+import { captureReply } from "../agent/lib/memory/capture.ts";
 import { sourceCheck } from "../agent/lib/memory/discord.ts";
 import { recall, stillVisible } from "../agent/lib/memory/recall.ts";
 import {
@@ -422,6 +423,7 @@ export class Discord {
     const current = workContext(active, subject);
     const decision = await route(data.text, undefined, {
       origin,
+      destination: subject,
       environment: { capabilities: grants, knowledge, ...current },
       context,
       speaker: job.owner,
@@ -578,6 +580,8 @@ export class Discord {
       return "ignore" as const;
     }
     if (decision.kind !== "work") {
+      if (decision.kind === "reply" && !job.implicit && !job.fragments?.length)
+        void this.#track(captureReply(subject, text, decision.text));
       const reply = answer(
         job,
         decision.text,

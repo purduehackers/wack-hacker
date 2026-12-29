@@ -2,7 +2,7 @@
 EXTENDS Naturals
 CONSTANT Fault
 
-\* One sibling lookup. The source's capture scope stays fixed, even if
+\* A sibling or matching organizer-room lookup. The source's capture scope stays fixed, even if
 \* the project owner enables parent-wide knowledge after the fact.
 VARIABLES phase, scope, linked, verified, revision, member, shared, first, second
 inputs == <<scope, linked>>
@@ -11,7 +11,7 @@ vars == <<phase, inputs, checks>>
 
 Init ==
   /\ phase = "requested"
-  /\ scope \in {"parent", "thread", "personal"}
+  /\ scope \in {"parent", "organization", "thread", "personal"}
   /\ linked \in BOOLEAN
   /\ verified \in BOOLEAN
   /\ revision = 0
@@ -20,7 +20,7 @@ Init ==
 \* Check the access decision separately from the implementation guards.
 \* The two sources must both still be available to the current audience.
 Permitted ==
-  /\ scope = "parent" /\ linked
+  /\ scope \in {"parent","organization"} /\ linked
   /\ verified /\ member /\ shared /\ first /\ second
 
 Allow ==
@@ -93,7 +93,7 @@ Spec == Unfair /\ WF_vars(Advance)
 \* A queued response may go stale. We check successful retrieval at
 \* revision zero and recheck the exact revision for every delivery.
 Safe ==
-  /\ (phase = "queued" => scope = "parent" /\ linked /\ (verified \/ revision # 0))
+  /\ (phase = "queued" => scope \in {"parent","organization"} /\ linked /\ (verified \/ revision # 0))
   /\ (phase = "delivered" => Permitted /\ revision = 0)
 Progress == <>Terminal
 ====

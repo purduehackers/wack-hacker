@@ -15,8 +15,9 @@ import {
   recheckCapability,
   roles,
 } from "../../../shared/access.ts";
+import { includesChannel } from "../../../shared/discord-ids.ts";
 import type { SourceCheck } from "../../../shared/memory.ts";
-import { channelIds, discordId } from "../../../shared/policy.ts";
+import { channelIds, discordId, channelPolicy } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
 import { audience, parentProject } from "./store.ts";
 
@@ -32,12 +33,17 @@ async function sameOrganizers(subject: Subject, parent: string, read: DiscordRea
   )
     return false;
   if (!(await recheckCapability(discordAuth(source), "memory.propose", read))) return false;
+  return equivalent(subject.parent, parent, read);
+}
+
+async function equivalent(destination: string, parent: string, read: DiscordReader) {
+  if (parent === destination) return true;
   const [from, to] = await Promise.all(
-    [parent, subject.parent].map(
+    [parent, destination].map(
       async (id) => parentChannel.safeParse(await read("/channels/" + id)).data,
     ),
   );
-  if (!from || !to || from.id !== parent || to.id !== subject.parent) return false;
+  if (!from || !to || from.id !== parent || to.id !== destination) return false;
   const flags = (1n << 10n) | (1n << 16n);
   const viewers = (entries: typeof from.permission_overwrites) =>
     entries
@@ -119,7 +125,7 @@ export async function audienceCheck(parent: string, read: DiscordReader = discor
       ? [parent]
       : channelIds.safeParse(process.env.DISCORD_CHANNEL_IDS).data;
   const expected = discordId.safeParse(process.env.DISCORD_BOT_CLIENT_ID).data;
-  if (!expected || !restricted || !allowed?.includes(parent)) return false;
+  if (!expected || !restricted || !allowed || !includesChannel(allowed, parent)) return false;
   const [identity, room, permissions] = await Promise.all([
     read("/users/@me"),
     read("/channels/" + parent),
@@ -140,12 +146,25 @@ export async function audienceCheck(parent: string, read: DiscordReader = discor
 }
 
 /** A routine has no human principal. Check the source audience afresh for each pass. */
-export function scheduledSourceCheck(read: DiscordReader = discordRead): SourceCheck {
+export function scheduledSourceCheck(
+  read: DiscordReader = discordRead,
+  anchor?: string,
+): SourceCheck {
   const permissions = new Map<string, Promise<boolean>>();
   return async (ref) => {
     const parent = discordId.safeParse(ref.parent).data;
     if (!parent) return false;
-    const check = permissions.get(parent) ?? audienceCheck(parent, read);
+    const check =
+      permissions.get(parent) ??
+      (async () => {
+        if (!(await audienceCheck(parent, read))) return false;
+        return (
+          !anchor ||
+          parent === anchor ||
+          (channelPolicy(parent).environment === "organizer" &&
+            (await equivalent(anchor, parent, read)))
+        );
+      })();
     permissions.set(parent, check);
     const result = await Result.tryPromise(() => check);
     return Result.isOk(result) && result.value && originalMessage(ref, read);

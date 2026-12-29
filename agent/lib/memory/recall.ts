@@ -91,7 +91,7 @@ async function select(
       WHERE guild_id=? AND ((parent_id=? AND (thread_id IN (?,?) OR (scope_type='project' AND scope_id=?)))
         OR (?=1 AND thread_id=parent_id AND scope_type='organizers' AND kind IN ('procedure','decision') AND EXISTS
         (SELECT 1 FROM memory_reviews r WHERE r.memory_id=m.id AND r.revision=m.revision-1 AND r.decision IN ('approve','resolve')))) AND organizer=?
-        AND (thread_id=? OR NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id AND e.source_type='receipt'))
+        AND (thread_id=? OR (?=1 AND m.scope_type='organizers' AND m.thread_id=m.parent_id AND m.kind='procedure' AND EXISTS (SELECT 1 FROM memory_reviews r WHERE r.memory_id=m.id AND r.revision=m.revision-1 AND r.decision IN ('approve','resolve'))) OR NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id AND e.source_type='receipt'))
         AND status='verified' AND ${backed} AND relevance>0
         ${ids ? "AND m.id IN (" + ids + ")" : ""}
       ORDER BY relevance DESC, updated_at DESC, m.id LIMIT ?`,
@@ -105,6 +105,7 @@ async function select(
       Number(shared),
       Number(subject.organizer),
       subject.thread,
+      Number(shared),
       Date.now(),
       ...refs.map((entry) => entry.id),
       memoryLimits.existing,

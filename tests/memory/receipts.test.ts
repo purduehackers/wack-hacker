@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { emptySessionView, foldEvents, type Fact } from "eve/events";
 
 import { ActionStore, actionId } from "../../agent/lib/actions.ts";
-import { captureTurn } from "../../agent/lib/memory/capture.ts";
 import { dream } from "../../agent/lib/memory/dream.ts";
 import { checkEvidence } from "../../agent/lib/memory/evidence.ts";
 import { recall, stillVisible } from "../../agent/lib/memory/recall.ts";
+import { captureTurn } from "../../agent/lib/memory/receipts.ts";
 import { reviewQueue, revokeSource, row } from "../../agent/lib/memory/store.ts";
 import { effectRequest, type Effect } from "../../shared/effects.ts";
 import { memoryLimits } from "../../shared/memory.ts";

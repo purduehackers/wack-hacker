@@ -21,6 +21,8 @@ import {
   eligible,
   expire,
   project,
+  organizationNote,
+  organizational,
   row,
   sharedProject,
   type MemoryRow,
@@ -35,6 +37,7 @@ function sameRoom(anchor: MemoryRow, item: MemoryRow) {
     (anchor.kind !== item.kind || anchor.owner_id !== item.owner_id)
   )
     return false;
+  if (organizational(anchor) && organizational(item)) return true;
   return (
     anchor.parent_id === item.parent_id &&
     (anchor.thread_id === item.thread_id || sharedProject(anchor)) &&
@@ -98,13 +101,14 @@ async function choose(db: Client, daily: boolean, parents: string[]) {
   const first = pending[0];
   if (!ready || !first) return [];
   const related = await db.execute({
-    sql: `SELECT * FROM memories m WHERE guild_id=? AND parent_id=? AND (thread_id=? OR ?=1) AND scope_type=? AND scope_id=?
+    sql: `SELECT * FROM memories m WHERE guild_id=? AND ((parent_id=? AND (thread_id=? OR ?=1)) OR (?=1 AND ${organizationNote})) AND scope_type=? AND scope_id=?
       AND status='verified' AND ${backed} ORDER BY updated_at DESC,id LIMIT ?`,
     args: [
       guildId,
       first.parent_id,
       first.thread_id,
       Number(sharedProject(first)),
+      Number(organizational(first)),
       first.scope_type,
       first.scope_id,
       Date.now(),
@@ -129,14 +133,15 @@ function references(op: DreamOperation) {
   }
 }
 
-function compatible(records: MemoryRow[]) {
+function compatible(records: MemoryRow[], synthesis: boolean) {
   const anchor = records[0];
   if (!anchor || anchor.status !== "candidate") return false;
   return records.every(
     (item) =>
       sameRoom(anchor, item) &&
       eligible(item) &&
-      item.kind === anchor.kind &&
+      (item.kind === anchor.kind ||
+        (synthesis && organizational(anchor) && organizational(item))) &&
       (item.kind !== "commitment" || item.owner_id === anchor.owner_id),
   );
 }
@@ -163,6 +168,7 @@ async function pinned(tx: Transaction, prior: MemoryRow[], ids: string[]) {
           previous.thread_id === item.thread_id &&
           previous.expires_at === item.expires_at &&
           previous.expires_on === item.expires_on &&
+          previous.parent_id === item.parent_id &&
           sameRoom(previous, item),
       ),
     )
@@ -210,7 +216,7 @@ function synthesize(note: MemoryRow, content: string, sources: MemoryRow[]) {
         note.thread_id,
         note.owner_id,
         note.organizer,
-        note.kind,
+        sources.some((item) => item.kind === "procedure") ? "procedure" : note.kind,
         note.scope_type,
         note.scope_id,
         content,
@@ -233,7 +239,13 @@ function writes(op: DreamOperation, live: MemoryRow[]): InStatement[] {
   const records = ids.flatMap((id) => live.filter((item) => item.id === id));
   const first = records[0];
   const last = records.at(-1);
-  if (!first || !last || records.length !== ids.length || !compatible(records)) return [];
+  if (
+    !first ||
+    !last ||
+    records.length !== ids.length ||
+    !compatible(records, op.kind === "propose")
+  )
+    return [];
   const now = Date.now();
   const end = deadline(records);
   switch (op.kind) {
@@ -251,8 +263,8 @@ function writes(op: DreamOperation, live: MemoryRow[]): InStatement[] {
       return [
         {
           sql: `UPDATE memories SET status='review',replaces=?,replaces_revision=?,
-          revision=revision+1,updated_at=? WHERE id=?`,
-          args: [last.id, last.revision, now, first.id],
+          parent_id=?,thread_id=?,revision=revision+1,updated_at=? WHERE id=?`,
+          args: [last.id, last.revision, last.parent_id, last.thread_id, now, first.id],
         },
       ];
     case "propose":
@@ -288,7 +300,7 @@ async function apply(tx: Transaction, prior: MemoryRow[], plan: DreamOperation[]
     sql: `SELECT 1 FROM memory_evidence e JOIN memories m ON m.id=e.memory_id
       WHERE m.guild_id=? AND m.status IN ('review','candidate','verified')
       GROUP BY e.memory_id HAVING count(*)>? OR
-       max(e.source_type='receipt' AND (e.channel_id<>m.thread_id OR e.author_id<>m.owner_id))=1 LIMIT 1`,
+       max(e.source_type='receipt' AND NOT ${organizationNote} AND (e.channel_id<>m.thread_id OR e.author_id<>m.owner_id))=1 LIMIT 1`,
     args: [guildId, memoryLimits.sources],
   });
   return !overflow.rows.length;
@@ -297,7 +309,7 @@ async function apply(tx: Transaction, prior: MemoryRow[], plan: DreamOperation[]
 /** One bounded model call for one audience. Failure leaves all proposed changes unapplied. */
 export async function dream(
   plan: Planner,
-  { daily, check = scheduledSourceCheck() }: { daily: boolean; check?: SourceCheck },
+  { daily, check }: { daily: boolean; check?: SourceCheck },
   db = database(),
 ) {
   const parents = enabled();
@@ -308,13 +320,19 @@ export async function dream(
     const selected = await checkEvidence(
       db,
       pending,
-      check,
+      check ?? scheduledSourceCheck(undefined, pending[0]?.parent_id),
       memoryLimits.candidates + memoryLimits.existing,
     );
     if (!selected.some((item) => item.status === "candidate")) return false;
+    const rooms = [...new Set(selected.map((item) => item.thread_id))];
+    const observation = (item: MemoryRow) => ({
+      ...project(item),
+      room: rooms.indexOf(item.thread_id) + 1,
+      observed: new Date(item.created_at).toISOString().slice(0, 10),
+    });
     const output = await plan({
-      candidates: selected.filter((item) => item.status === "candidate").map(project),
-      existing: selected.filter((item) => item.status === "verified").map(project),
+      candidates: selected.filter((item) => item.status === "candidate").map(observation),
+      existing: selected.filter((item) => item.status === "verified").map(observation),
     });
     const parsed = operations.safeParse(output);
     if (!parsed.success) return false;

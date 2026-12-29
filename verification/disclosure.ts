@@ -3,6 +3,9 @@ import { disclosurePaths } from "../tests/machines/disclosure.ts";
 
 export const coverage = [
   "delivered",
+  "withheld",
+  "withheld",
+  "delivered",
   "rejected",
   "rejected",
   "rejected",

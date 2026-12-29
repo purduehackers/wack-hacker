@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { check, parseConfig, type CheckOptions, type CheckProgress, type CheckResult } from "tla";
 
 import * as disclosure from "../verification/disclosure.ts";
+import * as native from "../verification/native.ts";
 import * as ownership from "../verification/ownership.ts";
 import * as question from "../verification/question.ts";
 import { traces } from "../verification/traces.ts";
@@ -16,6 +17,7 @@ const directory = join(import.meta.dir, "../verification");
 const contract = 'SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Progress\nCONSTANT Fault = "none"';
 
 const coverage = new Map([
+  ["Native", [...native.coverage]],
   ["Question", question.coverage],
   ["Ownership", ownership.coverage],
   ["Disclosure", disclosure.coverage],
@@ -74,6 +76,7 @@ const coverage = new Map([
 
 // Two paths may end in the same phase while relying on different authorization checks.
 const requiredSteps = new Map([
+  ["Native", native.requiredSteps],
   ["Question", question.requiredSteps],
   ["Ownership", ownership.requiredSteps],
   ["Disclosure", disclosure.requiredSteps],
@@ -126,6 +129,7 @@ const requiredSteps = new Map([
 
 // A checker error or an unrelated violation cannot count as the expected counterexample.
 const witnesses = {
+  Native: native.witnesses,
   Question: question.witnesses,
   Ownership: ownership.witnesses,
   Disclosure: disclosure.witnesses,
@@ -311,7 +315,7 @@ function complete(result: CheckResult) {
 async function replay(name: string, source: string, config: string) {
   const expected = coverage.get(name);
   assert.ok(expected && new Set(expected).size >= 3, name + " needs three distinct outcomes");
-  const paths = traces(name);
+  const paths = name === "Native" ? await native.paths() : traces(name);
   assert.deepEqual(
     paths.map((trace) => trace.at(-1)?.state.phase),
     expected,
@@ -358,7 +362,7 @@ async function checkFairness(source: string, config: string) {
 
 test("TLA-ts explores all models and checks safety, liveness and counterexamples", async () => {
   const files = [...new Bun.Glob("*.{tla,cfg}").scanSync(directory)];
-  assert.equal(coverage.size, 10);
+  assert.equal(coverage.size, 11);
   assert.deepEqual([...requiredSteps.keys()].toSorted(), [...coverage.keys()].toSorted());
   assert.deepEqual(Object.keys(witnesses).toSorted(), [...coverage.keys()].toSorted());
   const expected = Object.keys(witnesses).flatMap((name) => [name + ".tla", name + ".cfg"]);

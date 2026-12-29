@@ -1,6 +1,4 @@
-/** @fileoverview Only disposable machines accept shell source. Shared imports cannot replace code. */
-import { isUtf8 } from "node:buffer";
-
+/** @fileoverview Disposable commands and explicitly selected organizer projects. */
 import { Result } from "better-result";
 import { z } from "zod";
 
@@ -8,14 +6,13 @@ import { InvalidInput } from "./failure.ts";
 import { hash, workspaceScope } from "./operation.ts";
 import { type WorkspaceStore } from "./store.ts";
 
-const project = z.enum(["hack-night", "commit-overflow", "community"]);
-const filename = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}\.txt$/u);
-const script = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}\.sh$/u);
+const project = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/u);
+const filename = z.string().regex(/^[\w][\w. -]{0,179}$/u);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const importPath = z
   .string()
-  .max(512)
-  .regex(/^\/workspace\/(?:[\w-]+\/)*[\w-]+\.(?:txt|md|csv)$/u);
+  .max(1024)
+  .regex(/^\/workspace\/(?:[\w][\w. -]*\/)*[\w][\w. -]*$/u);
 const scratch = z.strictObject({ kind: z.literal("run"), command: z.string().min(1).max(32_768) });
 const reads = [
   scratch,
@@ -29,34 +26,28 @@ const transfer = z.strictObject({
   source: importPath,
   sha256: digest,
 });
-const trusted = z.strictObject({ kind: z.literal("script"), project, script });
+const work = scratch.extend({ kind: z.literal("work"), project });
 export const scratchRequest = z.strictObject({ task: scratch });
-export const nativeRequest = z.strictObject({
-  task: z.union([...reads, transfer, trusted]),
-});
+export const nativeRequest = z.strictObject({ task: z.union([...reads, work, transfer]) });
 
-/** Discovery lists only the operations and pinned scripts the current caller can use. */
-export function organizerRequest(imports: boolean, scripts: string[]) {
-  const commands = scripts.length ? [trusted.extend({ script: z.enum(scripts) })] : [];
-  return z.strictObject({ task: z.union([...reads, ...(imports ? [transfer] : []), ...commands]) });
+/** Only show project commands the authenticated organizer can run. */
+export function organizerRequest(draft: boolean, imports: boolean) {
+  if (!draft) return z.strictObject({ task: z.union(reads) });
+  return imports ? nativeRequest : z.strictObject({ task: z.union([...reads, work]) });
 }
 export type NativeTask = z.output<typeof nativeRequest>["task"];
 export interface NativeProgram {
   cwd?: string;
   args: string[];
-}
-
-/** Only the deployment operator can pin scripts. */
-export function approvedScripts() {
-  const data = Result.try((): unknown => JSON.parse(process.env.WACK_NATIVE_SCRIPTS ?? "{}"));
-  return z.record(script, digest).safeParse(Result.isOk(data) ? data.value : {}).data ?? {};
+  input?: { path: string; content: Buffer };
+  work?: boolean;
 }
 
 function rejected() {
   return Result.err(
     new InvalidInput({
       subject: "native program",
-      issues: ["Invalid command, source file or script."],
+      issues: ["Invalid command or source file."],
     }),
   );
 }
@@ -72,62 +63,58 @@ async function artifact(
   const record = await store.read(scope, ref.value.generation);
   if (Result.isError(record)) return rejected();
   const file = record.value.snapshot.entries.find((item) => item.path === task.source);
-  if (file?.kind !== "file" || file.mode & 0o111) return rejected();
+  if (file?.kind !== "file") return rejected();
   const bytes = Buffer.from(file.data, "base64");
-  if (
-    !bytes.length ||
-    bytes.length > 16_384 ||
-    !isUtf8(bytes) ||
-    bytes.includes(0) ||
-    hash(bytes) !== task.sha256
-  )
-    return rejected();
-  return Result.ok(bytes.toString("base64"));
+  if (hash(bytes) !== task.sha256) return rejected();
+  return Result.ok(bytes);
 }
 
+// Keep noisy builds running. Limit only the text returned to Eve.
+const build = `set -eu
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+rc=0
+/bin/bash --noprofile --norc -c "$1" > "$out/log" 2> "$out/errors" || rc=$?
+tail -c 15000 "$out/log"
+tail -c 15000 "$out/errors" >&2
+exit "$rc"`;
+
 const createFile = `set -eu
-umask 077
-tmp=$(mktemp .import.XXXXXXXX)
-trap 'rm -f -- "$tmp"' EXIT
-printf %s "$2" | base64 -d > "$tmp"
-printf '%s  %s\\n' "$3" "$tmp" | sha256sum -c --status
-ln -T -- "$tmp" "$1"
+trap 'rm -f -- "$2"' EXIT
+printf '%s  %s\\n' "$3" "$2" | sha256sum -c --status
+chmod 600 "$2"
+ln -T -- "$2" "$1"
 printf '%s  %s\\n' "$3" "$1"`;
 
-const runScript = `set -eu
-file="/wack/scripts/$1"
-test -f "$file" && test ! -L "$file" || exit 1
-printf '%s  %s\\n' "$2" "$file" | sha256sum -c --status
-exec /bin/bash --noprofile --norc "$file"`;
-
-/** Pass file data and names as positional arguments to fixed programs, never as shell source. */
-export async function nativeProgram(
-  task: NativeTask,
-  session: string,
-  store: WorkspaceStore,
-  approved?: string,
-) {
-  const program = (cwd: string | undefined, code: string, ...args: string[]) =>
-    Result.ok({
-      ...(cwd && { cwd }),
-      args: ["--noprofile", "--norc", "-c", code, "wack", ...args],
-    });
-  if (task.kind === "run") {
-    if (task.command.includes("\0") || Buffer.byteLength(task.command) > 32_768) return rejected();
-    return program(undefined, task.command);
-  }
-  const cwd = "/wack/projects/" + task.project;
+/** Stage verified session files as data, including binary artifacts and source code. */
+export async function nativeProgram(task: NativeTask, session: string, store: WorkspaceStore) {
+  const cwd = task.kind === "run" ? undefined : "/wack/projects/" + task.project;
+  const program = (code: string, ...args: string[]): NativeProgram => ({
+    ...(cwd && { cwd }),
+    args: ["--noprofile", "--norc", "-c", code, "wack", ...args],
+  });
   switch (task.kind) {
+    case "run":
+    case "work":
+      if (task.command.includes("\0") || Buffer.byteLength(task.command) > 32_768)
+        return rejected();
+      return task.kind === "work"
+        ? Result.ok({ ...program(build, task.command), work: true })
+        : Result.ok(program(task.command));
     case "list":
-      return program(cwd, 'find . -maxdepth 1 -type f -name "*.txt" -print | head -n 100');
+      return Result.ok(program("ls -A | head -n 100"));
     case "read":
-      return program(cwd, 'test -f "$1" && test ! -L "$1" && head -c 16384 -- "$1"', task.filename);
-    case "script":
-      return approved ? program(cwd, runScript, task.script, approved) : rejected();
+      return Result.ok(
+        program('test -f "$1" && test ! -L "$1" && head -c 16384 -- "$1"', task.filename),
+      );
     case "import": {
       const data = await artifact(store, session, task);
       if (Result.isError(data)) return data;
-      return program(cwd, createFile, task.filename, data.value, task.sha256);
+      const path = "/wack/scratch/" + crypto.randomUUID();
+      return Result.ok({
+        ...program(createFile, task.filename, path, task.sha256),
+        input: { path, content: data.value },
+      });
     }
   }
 }

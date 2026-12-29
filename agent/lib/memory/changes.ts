@@ -74,14 +74,23 @@ export function prompt(hit: MemoryHit, decision: Mutation["decision"]) {
       ? "\nReplaces " + hit.replaces.id + " revision " + hit.replaces.revision + "."
       : "";
   const question = {
-    approve: "Verify this " + hit.kind + (hit.shared ? " for this project?" : " for this thread?"),
+    approve:
+      "Verify this " +
+      hit.kind +
+      (hit.organization
+        ? " for organizers?"
+        : hit.shared
+          ? " for this project?"
+          : " for this thread?"),
     dispute: "Dispute this " + hit.kind + " and pause its use?",
     resolve: "Resolve the dispute and restore this " + hit.kind + "?",
     revoke: "Revoke this " + hit.kind + " and remove its contents?",
   };
-  const audience = hit.shared
-    ? "\nThis applies across the parent channel and its public threads."
-    : "";
+  const audience = hit.organization
+    ? "\nDecisions and procedures can be recalled in organizer rooms with matching access."
+    : hit.shared
+      ? "\nThis applies across the parent channel and its public threads."
+      : "";
   return question[decision ?? "approve"] + audience + prior + "\n\n" + body;
 }
 

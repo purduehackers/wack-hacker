@@ -24,7 +24,7 @@ import { address, type Amendment, operation, type Subject } from "../../shared/w
 import { historySources } from "../lib/alexandria.ts";
 import { artifactReceipts } from "../lib/artifacts.ts";
 import { cancelApprovals, expireReview, pendingApproval, respond } from "../lib/interactions.ts";
-import { captureTurn } from "../lib/memory/capture.ts";
+import { captureTurn } from "../lib/memory/receipts.ts";
 import { project } from "../lib/progress.ts";
 import { reconcileTurn } from "../lib/providers/reconcile.ts";
 import { answerQuestion, pendingQuestion } from "../lib/question.ts";

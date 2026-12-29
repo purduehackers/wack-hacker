@@ -49,6 +49,7 @@ test("only bounded evidence reaches one structured model call without tools", as
   expect(request?.tools ?? []).toHaveLength(0);
   expect(request?.maxOutputTokens).toBe(4096);
   expect(request?.responseFormat?.type).toBe("json");
+  expect(JSON.stringify(request?.responseFormat)).not.toContain('"oneOf"');
   expect(request?.prompt[0]?.content).not.toContain(candidate.content);
   expect(request?.prompt.at(-1)).toMatchObject({
     role: "user",

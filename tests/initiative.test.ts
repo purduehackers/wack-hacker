@@ -256,6 +256,34 @@ async function privateFixture(cleanup: AsyncDisposableStack, kind: "provider-eve
   return box;
 }
 
+redisTest("an organizer draft depends on the discussion that prompted it", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  for (const removed of [false, true]) {
+    const box = await privateFixture(cleanup, "reminder");
+    box.config[destinationId]?.routines.push("unanswered-help");
+    const message = box.message(
+      "The welcome blurb is still missing and the doors open in ten minutes",
+    );
+    const previous = box.message(
+      "We are hosting a soldering workshop for beginners",
+      receipt,
+      "1592317181942000000",
+    );
+    box.recent.set(message.id, message);
+    box.recent.set(previous.id, previous);
+    box.state.onRead = (count) => {
+      if (removed && count === 2) box.recent.delete(previous.id);
+    };
+    await box.restart().observe(message);
+    box.clock.now += 90_000;
+    await box.restart().sweep();
+    const prompt = JSON.stringify(box.model.doGenerateCalls[0]?.prompt);
+    expect(prompt).toContain("soldering workshop");
+    expect(prompt).not.toContain(receipt);
+    expect(box.writes).toHaveLength(Number(!removed));
+  }
+});
+
 redisTest("a restart during the quiet period preserves one tool-free reply", async () => {
   await using cleanup = new AsyncDisposableStack();
   const box = await fixture(cleanup);

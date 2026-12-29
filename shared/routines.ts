@@ -182,7 +182,14 @@ export function authorized(job: Occurrence, config: Plan | undefined, channel: C
   if (!suffix || job.occurrenceId !== [job.routineId, job.destinationId, suffix].join(":"))
     return false;
   if (job.routineId === "unanswered-help")
-    return !!job.sourceId && !!job.speakerId && ["help", "project"].includes(channel.environment);
+    return (
+      !!job.sourceId &&
+      !!job.speakerId &&
+      (["help", "project"].includes(channel.environment) ||
+        (channel.environment === "organizer" &&
+          channel.capabilities.includes("organization.read") &&
+          channel.capabilities.includes("organization.draft")))
+    );
   return (
     channel.initiative === "assist" &&
     !job.sourceId &&
