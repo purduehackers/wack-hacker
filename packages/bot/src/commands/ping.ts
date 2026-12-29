@@ -32,10 +32,10 @@ export const ping = {
     const websocket = Math.round(interaction.client.ws.ping);
 
     const body = Result.match(latency, {
-      ok: (roundTripMs) => `pong — ${roundTripMs}ms round trip, ${websocket}ms gateway`,
+      ok: (roundTripMs) => `pong · ${roundTripMs}ms round trip, ${websocket}ms gateway`,
       // A snowflake we cannot parse is not worth failing the command over; the
       // gateway ping alone still answers "is the bot alive".
-      err: () => `pong — ${websocket}ms gateway`,
+      err: () => `pong · ${websocket}ms gateway`,
     });
 
     await interaction.reply(body);

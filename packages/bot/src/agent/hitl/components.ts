@@ -217,7 +217,7 @@ function publicInputNotice(request: RenderInputRequest): string {
     .split("\n")
     .map((line) => `> ${line}`)
     .join("\n");
-  return `<@${request.recipientUserId}> — needs your input\n${question}`;
+  return `<@${request.recipientUserId}>, I need your input.\n${question}`;
 }
 
 function authorizationName(authorization: RenderAuthorization): string {

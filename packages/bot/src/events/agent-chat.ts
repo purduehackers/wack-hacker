@@ -34,7 +34,7 @@ const MAX_THREAD_NAME_CHARS = 54;
 const THREAD_ARCHIVE_MINUTES = 60;
 
 /** What the bot says when mentioned with nothing else. */
-const EMPTY_MENTION_REPLY = "Hey! What can I help you with?";
+const EMPTY_MENTION_REPLY = "Hey, what's up?";
 
 /**
  * Identity as the bot observes it, for the agent to resolve into an access tier.
@@ -97,7 +97,7 @@ async function openThread(
   content: string,
 ): Promise<Message["channel"] | undefined> {
   const name =
-    `${message.member?.displayName ?? message.author.username} — ${content.slice(0, MAX_THREAD_NAME_CHARS)}`.trim();
+    `${message.member?.displayName ?? message.author.username} · ${content.slice(0, MAX_THREAD_NAME_CHARS)}`.trim();
 
   try {
     return await message.startThread({ name, autoArchiveDuration: THREAD_ARCHIVE_MINUTES });
