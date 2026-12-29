@@ -27,7 +27,7 @@ import {
 } from "./announcement-receipts.ts";
 
 type Authorize = () => Promise<boolean>;
-type Grant = Extract<Effect, { kind: "grant" }>;
+type Grant = Extract<Effect, { kind: "grant" | "revoke" }>;
 const failed = { status: "failed" } as const;
 const uncertain = { status: "unknown" } as const;
 const message = z.object({
@@ -117,7 +117,11 @@ function cosmetic({ bot, roles }: Destination, roleId: string) {
 }
 
 /** A role with no guild permissions can still unlock a private channel through an overwrite. */
-async function grantable(scope: Destination, { roleId, memberId }: Grant, authorize: Authorize) {
+async function grantable(
+  scope: Destination,
+  { roleId, memberId, kind }: Grant,
+  authorize: Authorize,
+) {
   if (!cosmetic(scope, roleId)) return false;
   const { room } = scope;
   const checked = await Result.tryPromise(() =>
@@ -135,7 +139,7 @@ async function grantable(scope: Destination, { roleId, memberId }: Grant, author
     !member.user.bot &&
     !member.pending &&
     member.manageable &&
-    !member.roles.cache.has(roleId) &&
+    member.roles.cache.has(roleId) === (kind === "revoke") &&
     channels.has(room.id) &&
     channels.every((channel) => !!channel && !channel.permissionOverwrites.cache.has(roleId))
   );
@@ -204,12 +208,12 @@ async function dispatch(room: TextChannel, action: Effect, id: string): Promise<
   }
   const { memberId, roleId } = action;
   const result = await runDiscord(
-    "assign_role",
+    action.kind === "grant" ? "assign_role" : "remove_role",
     { guild_id: guildId, user_id: memberId, role_id: roleId, reason },
     signal,
   );
   return Result.isOk(result) && z.literal(true).safeParse(result.value.success).success
-    ? confirmed("discord:grant:" + memberId + ":" + roleId + ":" + id)
+    ? confirmed("discord:" + action.kind + ":" + memberId + ":" + roleId + ":" + id)
     : uncertain;
 }
 
@@ -234,15 +238,13 @@ export async function perform(
     )
       return false;
     const allowed =
-      action.kind === "grant"
-        ? await grantable(destinationScope, action, authorize)
-        : await authorize();
+      "roleId" in action ? await grantable(destinationScope, action, authorize) : await authorize();
     if (!allowed || !enabled(client, parent) || !privateRoom(room, bot.id, roles)) return false;
     const permissions = room.permissionsFor(bot);
     if (!permissions.has(permission.ViewChannel)) return false;
     if (action.kind === "announce") return permissions.has(permission.SendMessages);
     return (
-      action.kind === "grant" ||
+      "roleId" in action ||
       (permissions.has(permission.ManageChannels) && (room.topic ?? "") === action.previous)
     );
   });
@@ -267,7 +269,9 @@ function recorded(entry: GuildAuditLogsEntry, action: Exclude<Effect, { kind: "a
         (change.old ?? "") === action.previous,
     );
   return entry.changes.some(
-    (change) => change.key === "$add" && change.new?.some((role) => role.id === action.roleId),
+    (change) =>
+      change.key === (action.kind === "grant" ? "$add" : "$remove") &&
+      change.new?.some((role) => role.id === action.roleId),
   );
 }
 

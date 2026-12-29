@@ -2,43 +2,43 @@
 
 import { DISCORD_IDS } from "../../../shared/core/discord/constants.ts";
 import { channelIds, includesChannel } from "../../../shared/discord-ids.ts";
+import * as buffer from "./buffer/index.ts";
+import * as cms from "./cms/index.ts";
+import * as commitOverflow from "./commit-overflow/index.ts";
+import * as figma from "./figma/index.ts";
+import * as finance from "./finance/index.ts";
+import * as github from "./github/index.ts";
 import { positionRole } from "./lib/discord/roles.ts";
 import type { DomainToolRegistry, DomainToolSpec } from "./lib/policy/domain-tools.ts";
+import * as linear from "./linear/index.ts";
 import { publishMedia } from "./media.ts";
-import { BUFFER_TOOLS } from "./subagents/buffer/lib/registry.ts";
-import { CLOUDFLARE_TOOLS } from "./subagents/cloudflare/lib/registry.ts";
-import { CMS_TOOLS } from "./subagents/cms/lib/registry.ts";
-import { COMMIT_OVERFLOW_TOOLS } from "./subagents/commit-overflow/lib/registry.ts";
-import { FIGMA_TOOLS } from "./subagents/figma/lib/registry.ts";
-import { FINANCE_TOOLS } from "./subagents/finance/lib/registry.ts";
-import { GITHUB_TOOLS } from "./subagents/github/lib/registry.ts";
-import { LINEAR_TOOLS } from "./subagents/linear/lib/registry.ts";
-import { NOTION_TOOLS } from "./subagents/notion/lib/registry.ts";
-import { OUTREACH_TOOLS } from "./subagents/outreach/lib/registry.ts";
-import { SENTRY_TOOLS } from "./subagents/sentry/lib/registry.ts";
-import { SHOPPING_TOOLS } from "./subagents/shopping/lib/registry.ts";
-import { VERCEL_TOOLS } from "./subagents/vercel/lib/registry.ts";
-
+import * as notion from "./notion/index.ts";
+import * as sentry from "./sentry/index.ts";
+import * as shopping from "./shopping/index.ts";
+import * as vercel from "./vercel/index.ts";
 const registry = {
-  buffer: BUFFER_TOOLS,
-  cloudflare: CLOUDFLARE_TOOLS,
-  cms: CMS_TOOLS,
-  "commit-overflow": COMMIT_OVERFLOW_TOOLS,
   discord: { position_role: positionRole },
-  figma: FIGMA_TOOLS,
-  finance: FINANCE_TOOLS,
-  github: GITHUB_TOOLS,
-  linear: LINEAR_TOOLS,
-  notion: NOTION_TOOLS,
-  outreach: OUTREACH_TOOLS,
-  sentry: SENTRY_TOOLS,
-  shopping: SHOPPING_TOOLS,
-  vercel: VERCEL_TOOLS,
+  buffer,
+  cms,
+  "commit-overflow": commitOverflow,
+  figma,
+  finance,
+  github,
+  linear,
+  notion,
+  sentry,
+  shopping,
+  vercel,
 } satisfies Record<string, DomainToolRegistry>;
 
 const credentials = new Map(
   Object.entries({
     cloudflare: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+    hunter: ["HUNTER_API_KEY"],
+    serpapi: ["SERPAPI_API_KEY"],
+    resend: ["RESEND_API_KEY"],
+    exa: ["EXA_API_KEY"],
+    buffer: ["BUFFER_API_KEY", "BUFFER_ORGANIZATION_IDS"],
     cms: ["PAYLOAD_CMS_API_KEY"],
     discord: ["DISCORD_BOT_TOKEN"],
     finance: ["HCB_ORG_SLUG"],
@@ -51,10 +51,13 @@ const credentials = new Map(
   }),
 );
 
-export interface Operation {
+export interface OperationInfo {
   domain: string;
   name: string;
   key: string;
+  spec: Pick<DomainToolSpec, "access" | "requires" | "input">;
+}
+export interface Operation extends OperationInfo {
   spec: DomainToolSpec;
 }
 
@@ -62,8 +65,7 @@ export const catalog = new Map<string, Operation>();
 for (const [domain, tools] of Object.entries(registry)) {
   for (const [name, spec] of Object.entries(tools)) {
     // Eve reserves the MCP connection prefixes for its remote tools.
-    const prefix = domain === "cms" ? domain + "_api" : domain;
-    const key = prefix + "__" + name;
+    const key = domain + "_" + name;
     catalog.set(key, { domain, name, key, spec });
   }
 }
@@ -79,7 +81,7 @@ operations.set("publish_media", {
 
 /** Provider secrets stay on the server. Missing credentials affect only dependent operations. */
 export function configured(
-  { domain, spec }: Operation,
+  { domain, spec }: OperationInfo,
   env: Record<string, string | undefined> = process.env,
 ) {
   if (domain === "commit-overflow" && spec.access.risk !== "read") {
@@ -104,7 +106,7 @@ export function configured(
 }
 
 /** Commit Overflow checks the project and post owner for each member operation. */
-export function permission({ domain, spec }: Operation) {
+export function permission({ domain, spec }: OperationInfo) {
   const read = spec.access.risk === "read";
   if (domain === "commit-overflow") return read ? "public.read" : "public.create";
   return read ? "organization.read" : "organization.write";

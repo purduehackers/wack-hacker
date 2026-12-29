@@ -434,6 +434,7 @@ test("an unavailable permission check blocks the virtual workspace before and af
 
 test("native Eve approval hooks bind the qualified name and reject extra arguments and stale authority", async () => {
   const ctx = context(organizer);
+  configure({ capabilities: ["public.read"] });
   const scheduled = { ...ctx, session: { ...ctx.session, schedule: { definition: "weekly" } } };
   expect(await dynamicEvaluate(cms)(scheduled)).toBe(wireNull);
   const publicRead = await dynamicEvaluate(cms)(ctx);

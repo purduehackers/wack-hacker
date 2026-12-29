@@ -2,7 +2,7 @@
 EXTENDS Naturals
 CONSTANT Fault
 
-\* One Discord write. The trusted adapter assigns the risk and approval rule.
+\* One gateway or provider write. The trusted adapter assigns the risk and approval rule.
 \* Revision 0 binds the original session, turn, interaction, call, provider,
 \* exact content, arguments and destination. Any change advances the revision.
 VARIABLES phase, risk, policy, grants, revision, expired, approver, sends, receipt, resume, access
@@ -16,7 +16,7 @@ vars == <<record, reader>>
 Init ==
   /\ phase = "proposed"
   /\ risk \in {"communication", "write", "high-impact"}
-  /\ policy = (IF risk = "high-impact" THEN "second-party" ELSE "requester")
+  /\ policy = (IF risk = "high-impact" /\ Fault # "role-bypass" THEN "second-party" ELSE "requester")
   /\ grants = {"owner", "peer", "provider", "audience", "turn"}
   /\ revision = 0
   /\ expired = FALSE
@@ -105,7 +105,9 @@ Commit(outcome) ==
 
 Settle ==
   /\ phase = "executing"
-  /\ \E outcome \in {"confirmed", "failed", "unknown"} : Commit(outcome)
+  /\ \/ \E outcome \in {"confirmed", "failed", "unknown"} : Commit(outcome)
+     \/ /\ Fault = "unverified"
+        /\ Move("confirmed")
 
 Reconcile ==
   /\ phase = "unknown"

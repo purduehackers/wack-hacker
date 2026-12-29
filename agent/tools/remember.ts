@@ -9,7 +9,6 @@ import { subject, wireNull } from "../../shared/wire.ts";
 import { capture } from "../lib/memory/capture.ts";
 
 const tool = defineTool({
-  availableInSubagents: false,
   description:
     "Propose a memory from the speaker's current message only when they explicitly ask to remember something, decide or commit. Supply the kind. The application uses the speaker's exact text. This returns a candidate for review, never verified knowledge.",
   inputSchema: z.strictObject({ kind: memoryKind }),

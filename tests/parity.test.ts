@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 
 import { catalog } from "../agent/lib/providers/catalog.ts";
-import { discordPolicy } from "../agent/lib/providers/discord.ts";
+import { remote } from "../agent/lib/providers/policy.ts";
 import { definitions } from "../community/register-commands.ts";
 import baseline from "../docs/production-features.json" with { type: "json" };
 import { wireNull } from "../shared/wire.ts";
@@ -20,7 +20,7 @@ const option = z.object({
   choices: z.array(z.looseObject({ name: z.string() })).optional(),
   options: z.array(z.looseObject({ name: z.string() })).optional(),
 });
-test("the live command shapes and production provider inventory remain available", () => {
+test("the live command shapes and retained production provider inventory match", () => {
   const choices = new Map<string, unknown[]>();
   function visit(prefix: string, entries: unknown[]) {
     for (const entry of entries) {
@@ -43,15 +43,19 @@ test("the live command shapes and production provider inventory remain available
     expect(choices.get(key), key).toEqual(signature);
   expect(choices.has("/commit-overflow/rehearse")).toBe(false);
 
-  const actual = Array.from(catalog.values(), (item) => item.domain + "/" + item.name).sort();
-  const original = Object.entries(baseline.providers)
-    .filter(([domain]) => domain !== "discord")
-    .flatMap(([provider, tools]) => tools.map((tool) => provider + "/" + tool));
-  expect(actual).toEqual([...original, "discord/position_role"].sort());
-  const migrated = new Map([
-    ["add_member_to_platform", "create_invite"],
-    ["remove_member_from_platform", "kick_member"],
-  ]);
-  for (const name of baseline.providers.discord)
-    expect(discordPolicy.has("discord__" + (migrated.get(name) ?? name)), name).toBe(true);
+  const replacements = new Map(Object.entries(baseline.mcpReplacements));
+  for (const [domain, names] of Object.entries(baseline.providers)) {
+    if (domain === "outreach") continue;
+    for (const name of names) {
+      const key = domain + "/" + name;
+      if (domain === "discord" && ["assign_role", "remove_role", "send_message"].includes(name)) {
+        expect(remote.has("discord__" + name)).toBe(false);
+        continue;
+      }
+      const mcp = replacements.get(key) ?? domain + "__" + name;
+      const local = catalog.has(domain + "_" + name);
+      expect([remote.has(mcp), local].filter(Boolean), key).toHaveLength(1);
+    }
+  }
+  for (const key of replacements.values()) expect(remote.has(key), key).toBe(true);
 });

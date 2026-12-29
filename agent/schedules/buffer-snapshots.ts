@@ -2,7 +2,7 @@
 import { Result } from "better-result";
 import { defineSchedule } from "eve/schedules";
 
-import { collectBufferSnapshots } from "../lib/providers/subagents/buffer/lib/snapshots.ts";
+import { collectBufferSnapshots } from "../lib/providers/buffer/snapshots.ts";
 export default defineSchedule({
   cron: "0 9 * * *",
   run({ waitUntil }) {

@@ -27,7 +27,7 @@ import { cancelApprovals, expireReview, pendingApproval, respond } from "../lib/
 import { captureTurn } from "../lib/memory/capture.ts";
 import { project } from "../lib/progress.ts";
 import { answerQuestion, pendingQuestion } from "../lib/question.ts";
-import { changes, memorySources, updateKind } from "../lib/updates.ts";
+import { changes, answerMemory, updateKind } from "../lib/updates.ts";
 import { prepareUploads } from "../lib/uploads.ts";
 import { auditTurn } from "../tools/list_audit_log.ts";
 
@@ -99,11 +99,10 @@ async function completed(
     .map((p) => z.string().safeParse(p.value).data ?? "")
     .join("");
   const history = historySources(view);
-  const memory = memorySources(view);
+  const memory = answerMemory(view);
   const files = artifactReceipts(view, op.session, task.turnId);
   if (Result.isError(files)) return Response.json({ kind: "lost" });
-  if (!text.trim() || (history && !history.length) || (memory && !memory.length))
-    return Response.json({ kind: "lost" });
+  if (!text.trim() || (history && !history.length)) return Response.json({ kind: "lost" });
   await Result.tryPromise(() => captureTurn(op, task, text, view));
   return Response.json({ kind: "answer", text, progress, history, memory, artifacts: files.value });
 }

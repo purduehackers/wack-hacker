@@ -22,7 +22,8 @@ import { canResumeWithAccess, type PendingProposal } from "./interaction-policy.
 import { memoryCheck, memoryProposal, decideMemory } from "./memory-interaction.ts";
 import { providerProposal } from "./providers/authorization.ts";
 import { operations } from "./providers/catalog.ts";
-import { discordPolicy } from "./providers/discord.ts";
+import { mediaTools } from "./providers/discord.ts";
+import { remote } from "./providers/policy.ts";
 import { reminderProposal } from "./reminder-interaction.ts";
 const closed = "closed";
 const unavailable = "unavailable";
@@ -35,7 +36,8 @@ function reviewCall(view: SessionView, turn: string) {
       !!item.call &&
       (["review_memory", "organizer_action", "reminder"].includes(item.call.name) ||
         operations.has(item.call.name) ||
-        discordPolicy.has(item.call.name)),
+        remote.has(item.call.name) ||
+        (item.call.name.startsWith("discord_") && mediaTools.has(item.call.name.slice(8)))),
   );
 }
 
@@ -85,7 +87,14 @@ async function settle(session: Session, scope: Subject, record: ActionRecord, ch
   const optionId = record.status === "denied" ? "deny" : "approve";
   await session.respond([{ interactionId, optionId }], {
     idempotencyKey: "review:" + record.id,
-    auth: { ...auth, attributes: { ...auth.attributes, approvalInteraction: interactionId } },
+    auth: {
+      ...auth,
+      attributes: {
+        ...auth.attributes,
+        approvalInteraction: interactionId,
+        approvalAction: record.id,
+      },
+    },
   });
   return true;
 }
@@ -113,8 +122,20 @@ export async function expireReview(
 }
 
 /** The replacement writer reconstructs the immutable payload to look for provider evidence. */
-function pendingCard({ record, payload, text }: Proposal): Approval | "unavailable" | "closed" {
+function pendingCard({
+  record,
+  payload,
+  text,
+  input,
+}: Proposal): Approval | "unavailable" | "closed" {
   const { status, expiresAt, id } = record;
+  const local = operations.get(
+    z.object({ operation: z.string() }).safeParse(input.args).data?.operation ?? "",
+  );
+  const capability =
+    local?.domain === "commit-overflow"
+      ? ("public.create" as const)
+      : ("organization.write" as const);
   const now = Date.now();
   if (
     status === "executing" &&
@@ -128,7 +149,7 @@ function pendingCard({ record, payload, text }: Proposal): Approval | "unavailab
     text,
     expiresAt,
     review: record.risk === "high-impact" ? "second-party" : "requester",
-    ...(record.provider !== "memory" && { capability: "organization.write" as const }),
+    ...(record.provider !== "memory" && { capability }),
     ...(deliver && { dispatch: payload }),
   };
 }

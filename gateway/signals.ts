@@ -11,6 +11,7 @@ import { quietMs, triggerKey, triggerMatches, type Occurrence } from "../shared/
 import { auditEvent } from "./event-audit.ts";
 
 export interface Evidence {
+  prompt?: boolean | undefined;
   text: string;
   channel: string;
 }
@@ -141,5 +142,9 @@ export async function currentSignal(
   }
   const reminder = await reminderContent(db, bot, key, now);
   if (!reminder || !triggerMatches(job, reminder)) return empty;
-  return { text: reminder.text, channel: reminder.destinationId };
+  return {
+    text: reminder.text,
+    channel: reminder.destinationId,
+    ...(reminder.prompt && { prompt: true }),
+  };
 }

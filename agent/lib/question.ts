@@ -15,7 +15,7 @@ import { discordAuth, recheckAudience } from "../../shared/access.ts";
 import type { Question, QuestionAnswer } from "../../shared/wire.ts";
 import { historySources } from "./alexandria.ts";
 import { interactionExpiry } from "./interactions.ts";
-import { memorySources } from "./updates.ts";
+import { answerMemory } from "./updates.ts";
 
 /** The entry is rebuilt from Eve on every poll. Never interpret approval choices as questions. */
 function current(
@@ -69,8 +69,8 @@ export async function pendingQuestion(
   }
   if (item.source !== source) return "closed";
   const history = historySources(view);
-  const memory = memorySources(view);
-  if ((history && !history.length) || (memory && !memory.length)) return "closed";
+  const memory = answerMemory(view);
+  if (history && !history.length) return "closed";
   const choices = item.request.options?.map((option, i) => {
     const text = [option.label, option.description].filter(Boolean).join(" — ");
     return String(i + 1) + ". " + text.slice(0, 320);

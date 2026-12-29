@@ -52,7 +52,7 @@ export const approval = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/u),
   text: z.string().min(1).max(5000),
   review: z.enum(["requester", "second-party"]),
-  capability: z.literal("organization.write").optional(),
+  capability: z.enum(["organization.write", "public.create"]).optional(),
   dispatch: effect.optional(),
   expiresAt: z.int().positive(),
 });
@@ -90,7 +90,7 @@ export type Audit = z.output<typeof audit>;
 export const audited = z.strictObject({
   kind: z.literal("audit"),
   source: snowflake,
-  effect: z.enum(["announce", "topic", "grant"]),
+  effect: z.enum(["announce", "topic", "grant", "revoke"]),
 });
 export type Audited = z.output<typeof audited>;
 

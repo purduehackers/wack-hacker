@@ -207,7 +207,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     at,
     branch,
     objective,
-    memory: result.kind === "answer" && result.memory?.length ? result.memory : job.memory,
+    memory: result.kind === "answer" ? (result.memory ?? job.memory) : job.memory,
     progress: state,
   };
   if (result.kind === "pending") return pending(job, target, result);

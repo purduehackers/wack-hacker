@@ -21,7 +21,7 @@ A public thread keeps work in one place. Everyone who can read it can see the re
 
 ## Where the design came from
 
-- [Wack Stack](https://github.com/purduehackers/wack-stack/tree/4221c4c8db4394dc03241ad83fbc7acdc7dc451b) puts PH context and remote MCP connections around an existing harness. Keep that division of labor. Its desktop login helpers and hooks stay on the desktop. The old Wack tree had 14 provider specialists, 726 TypeScript tool definitions and 118 procedure files. The branch has zero specialists, two read-only connections and two optional workspace tools.
+- [Wack Stack](https://github.com/purduehackers/wack-stack/tree/4221c4c8db4394dc03241ad83fbc7acdc7dc451b) puts PH context and remote MCP connections around an existing harness. Keep that division of labor. Its desktop login helpers and hooks stay on the desktop. The old Wack tree had 14 provider specialists, 726 TypeScript tool definitions and 118 procedure files. The [provider map](../feature-parity.md) tracks native connections and remaining local operations.
 - The opening voice discussion and [the accepted change in #232](https://github.com/purduehackers/wack-hacker/pull/232) settled the name and tone. Wack Hacker, or Wack, sounds like someone sitting next to you at Hack Night. The early April Fool's experiment was superseded. Drop the character, sarcasm, canned praise, habitual em dashes and automatic agreement. Keep curiosity, practical opinions and the willingness to own a mistake.
 - The later five-phase brief applied [Coey's Layers](https://coey.dev/layers) to a shared server. Take the single decision and reply from layer 03, shared verified state from 05 and responsiveness during work from 06. A tool-free call in the gateway can produce an inline answer. Only Eve runs a tool loop. There is no second model rewriting a finished answer.
 - The companion `codex/wack-multiplayer` worktree was interrupted before its final validation. It contains work on attention, relationships, the task journal, cooperative updates and behavior tests based on `b6f7f7f7`. The gateway adapts those behaviors and fixtures to a single writer. Preserve [#236's stronger delivery guarantees](https://github.com/purduehackers/wack-hacker/blob/c2fc2816/docs/system/conversation-engine.md) when adding mutable cards. Keep that checkout intact.
@@ -80,7 +80,7 @@ Three questions stay independent throughout. Did someone address Wack? Which con
 
 ### 1. Answer inline or start work
 
-The [router](../../gateway/route.ts) handles a ping, thanks, a resolved question and simple clarification locally. [Published facts](../../gateway/facts.ts) carry source links and a June 1, 2027 review deadline. Questions about live event details go to Eve for the Discord and CMS comparison. The Discord comparison requires organizer access. Each provider requires its own credentials.
+The [router](../../gateway/route.ts) handles a ping, thanks, a resolved question and simple clarification locally. [Published facts](../../gateway/facts.ts) carry source links and a June 1, 2027 review deadline. Questions about live event details go to Eve for the Discord and CMS comparison. The public comparison uses the filtered Discord calendar. Each provider requires its own credentials.
 
 A single tool-free call can both classify and answer an inline question. The gateway validates the title and chooses the destination. If the caller asks to stay inline and a tool is necessary, Wack explains how to continue. Existing public threads stay in place. Both paths use the [same voice](../../agent/instructions/soul.md). The [offline cases](../../tests/route.test.ts) cover the original voice examples, including the seven-minute video and five-minute slot. The revised ten-minute slot leaves three minutes for questions.
 
@@ -100,7 +100,7 @@ The [gateway](../../gateway/discord.ts) queues independent work per thread. Each
 
 The [Eve channel](../../agent/channels/discord.ts) writes a correction as a separate event with its actor, source, original request, turn and expected revision. The first accepted correction for each revision wins. Replaying the same source returns its receipt. The [request hook](../../agent/lib/updates.ts) reads these events before the next model step, including changes that arrived during a tool call. The limit is 12 changes of up to 2,000 characters per turn. A correction arriving during the final model call might have no remaining step. The acknowledgement confirms receipt only. Wack never starts another turn to force a change.
 
-Other participants can suggest changes. A suggestion grants no control. Pending interactions block corrections. Approval, connection and reset phrases cannot authorize actions. Collaborator grants and provider writes remain disconnected.
+Other participants can suggest changes. A suggestion grants no control. Pending interactions block corrections. Approval, connection and reset phrases cannot authorize actions. Provider writes require a bound approval and a fresh access check.
 
 ### 4. Talk about verified work while it runs
 

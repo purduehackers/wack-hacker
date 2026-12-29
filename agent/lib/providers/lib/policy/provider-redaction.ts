@@ -8,7 +8,7 @@ import { env } from "../../env.ts";
 import { assertToolOutput, isString, type JsonValue } from "../serialization.ts";
 
 const SENSITIVE_KEY =
-  /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|dsn)/i;
+  /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|dsn|^hash$|^salt$|^sessions$)/i;
 const VALUE_SECRET_TOOLS = new Set([
   "create_or_update_repo_secret",
   "create_or_update_org_secret",
@@ -56,7 +56,11 @@ export function redactProviderText(value: string): string {
     env.COMMIT_OVERFLOW_READER_SECRET,
     env.NOTION_TOKEN,
     env.HUNTER_API_KEY,
+    env.CMS_MCP_TOKEN,
+    env.RESEND_API_KEY,
+    env.EXA_API_KEY,
     env.FIGMA_ACCESS_TOKEN,
+    env.FIGMA_MCP_TOKEN,
     env.SERPAPI_API_KEY,
     env.ALEXANDRIA_API_TOKEN,
     env.AGENT_INGRESS_SECRET,

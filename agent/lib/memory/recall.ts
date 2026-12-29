@@ -46,13 +46,19 @@ function allowed(subject: Subject, item: MemoryRow) {
   return inScope({ ...subject, thread: subject.parent }, item);
 }
 
+/** Estimate token use without loading a model tokenizer on the gateway. Count non-ASCII text conservatively. */
+function cost(hits: MemoryHit[]) {
+  const text = JSON.stringify(hits);
+  const ascii = text.replaceAll(/\P{ASCII}/gu, "").length;
+  return Math.ceil(ascii / 3) + (text.length - ascii) * 2;
+}
 function bounded(records: MemoryRow[]) {
   const hits: MemoryHit[] = [];
   for (const item of records) {
     const entry = project(item);
     if (hits.length === memoryLimits.items) break;
     if (hits.some((prior) => prior.content === entry.content)) continue;
-    if (Buffer.byteLength(JSON.stringify([...hits, entry])) <= memoryLimits.bytes) hits.push(entry);
+    if (cost([...hits, entry]) <= memoryLimits.tokens) hits.push(entry);
   }
   return hits;
 }
@@ -149,6 +155,16 @@ export async function recall(
   return lookup(subject, terms(text), [], check, db);
 }
 
+/** During reconstruction select the surviving evidence. Delivery still requires the entire set. */
+export function availableMemories(
+  subject: Subject,
+  refs: readonly MemoryRef[],
+  check: SourceCheck,
+  db?: Client,
+) {
+  return lookup(subject, [], refs, check, db);
+}
+
 /** Never let an edited or missing source silently change the meaning of an already prepared answer. */
 export async function readMemories(
   subject: Subject,
@@ -156,7 +172,7 @@ export async function readMemories(
   check: SourceCheck,
   db?: Client,
 ) {
-  const hits = await lookup(subject, [], refs, check, db);
+  const hits = await availableMemories(subject, refs, check, db);
   return hits.length === refs.length ? hits : [];
 }
 

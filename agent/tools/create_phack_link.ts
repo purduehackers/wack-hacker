@@ -72,7 +72,6 @@ async function randomSlug(token: string, callKey: string, attempt: number): Prom
 }
 
 const link = defineTool({
-  availableInSubagents: false,
   description:
     "Create a phack.rs short link for an organizer who explicitly requested it. Existing slugs are never overwritten.",
   inputSchema: createPhackLinkInputSchema,

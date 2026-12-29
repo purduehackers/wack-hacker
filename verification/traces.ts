@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 
 import { initialTransition, transition, type AnyStateMachine } from "xstate";
 
+import { remote } from "../agent/lib/providers/policy.ts";
+import { receipt as providerReceipt } from "../agent/lib/providers/receipt.ts";
 import { pendingCard, repaint, type PaintEvent } from "../gateway/paint.ts";
+import { effectRequest } from "../shared/effects.ts";
 import { action, resume } from "../tests/machines/action.ts";
 import { communityPaths } from "../tests/machines/community.ts";
 import { memory } from "../tests/machines/memory.ts";
@@ -233,7 +236,55 @@ function lostAudience() {
 }
 
 /** Role loss invalidates the operation while the turn stays active. Cancellation removes the turn. */
+function providerPaths() {
+  const op = remote.get("resend__send-email");
+  assert.ok(op);
+  return [
+    { id: "test", sent: false },
+    { id: "test", sent: true },
+  ].map((body) => {
+    const result = providerReceipt(op, body);
+    assert.equal(result.status, body.sent ? "confirmed" : "unknown");
+    const path = phases(
+      action,
+      "submit",
+      "approve",
+      "dispatch",
+      result.status === "confirmed" ? "confirm" : "timeout",
+    );
+    return via(
+      path.map((state, index) => ({
+        ...state,
+        receipt: index === 4 && result.status === "confirmed",
+      })),
+      "Evaluate",
+      "Approve",
+      "Dispatch",
+      "Settle",
+    );
+  });
+}
+function verifyRolePolicy() {
+  for (const kind of ["grant", "revoke"] as const) {
+    const scope = {
+      organizer: true,
+      parent: "100000000000000001",
+      thread: "100000000000000002",
+      owner: "100000000000000003",
+      source: "100000000000000004",
+    };
+    const ids = { sessionId: "s", turnId: "t", callId: "c", interactionId: "i", expiresAt: 1 };
+    const op = effectRequest(
+      scope,
+      { kind, roleId: "100000000000000005", memberId: "100000000000000006" },
+      ids,
+    );
+    assert.equal(op.risk, "high-impact");
+    assert.ok(!remote.has("discord__" + (kind === "grant" ? "assign_role" : "remove_role")));
+  }
+}
 function effectPaths() {
+  verifyRolePolicy();
   const revoked = interleave(phases(action, "submit", "approve", "revoke"), {
     grants: new Set(["peer", "provider", "audience", "turn"]),
   });
@@ -320,6 +371,7 @@ function effectPaths() {
       "Reconcile",
     ),
     lostAudience(),
+    ...providerPaths(),
   ];
 }
 

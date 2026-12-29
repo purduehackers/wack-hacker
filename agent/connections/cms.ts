@@ -6,6 +6,7 @@ import { z } from "zod";
 import { isConnectionUrl, sessionCapability } from "../../shared/access.ts";
 import { published } from "../../shared/event-feed.ts";
 import { wireNull } from "../../shared/wire.ts";
+import { connection } from "../lib/providers/connection.ts";
 
 export { published };
 
@@ -32,7 +33,8 @@ export function cmsConfigured() {
   return credentials.safeParse(process.env).success;
 }
 
-export default defineDynamic(({ session, now }) => {
+export default defineDynamic((ctx) => {
+  const { session, now } = ctx;
   const provider = credentials.safeParse(process.env).data;
   if (
     session.schedule ||
@@ -42,6 +44,12 @@ export default defineDynamic(({ session, now }) => {
   )
     return wireNull;
   const { CMS_MCP_URL: url, CMS_MCP_TOKEN: token } = provider;
+  if (sessionCapability(session.auth, "organization.read"))
+    return connection(ctx, "cms", {
+      url,
+      token,
+      description: "Purdue Hackers CMS. Use the document ID to change one record.",
+    });
   return defineMcpClientConnection({
     url,
     description: "Read the next published Hack Night on the Purdue Hackers events website.",

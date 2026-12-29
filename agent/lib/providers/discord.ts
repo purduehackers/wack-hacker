@@ -6,41 +6,10 @@ import { z, json as jsonType } from "zod";
 import { guildId } from "../../../shared/access.ts";
 import { discordId } from "../../../shared/discord-ids.ts";
 import { discordCall, unconfirmed, withDiscord } from "../../../shared/discord-mcp.ts";
+import type { Subject } from "../../../shared/wire.ts";
 import type { Operation } from "./catalog.ts";
 import { readMediaBody } from "./lib/discord/media.ts";
-import type { DomainAccessDescriptor } from "./lib/policy/domain-tools.ts";
-
-// The server owns schemas and descriptions. Wack owns who can use each operation.
-export const discordPolicy = new Map<string, DomainAccessDescriptor>();
-function allow(access: DomainAccessDescriptor, list: string) {
-  for (const name of list.split(/\s+/u)) discordPolicy.set("discord__" + name, access);
-}
-allow(
-  { risk: "read" },
-  `fetch_messages get_audit_log get_auto_mod_rule get_channel get_guild_preview
-get_member get_message get_server_info get_vanity_url list_auto_mod_rules list_channels list_emojis
-list_events list_roles list_stickers list_threads list_archived_threads list_webhooks list_guild_webhooks
-list_members search_members search_messages`,
-);
-allow({ risk: "read", minRole: "admin" }, "list_bans list_invites");
-allow(
-  { risk: "write" },
-  `add_reaction create_channel create_emoji create_event create_role create_sticker
-create_thread create_thread_from_message edit_channel edit_emoji edit_event edit_sticker edit_thread
-pin_message set_nickname unpin_message`,
-);
-allow(
-  { risk: "destructive" },
-  `assign_role bulk_delete_messages create_auto_mod_rule create_webhook
-crosspost_message delete_auto_mod_rule delete_channel delete_emoji delete_event delete_message delete_role
-delete_sticker delete_thread delete_webhook edit_message edit_role edit_webhook follow_announcement_channel
-remove_all_reactions remove_reaction remove_role send_message update_auto_mod_rule`,
-);
-allow(
-  { risk: "destructive", minRole: "admin" },
-  "clear_timeout create_invite delete_invite timeout_member unban_member update_guild",
-);
-allow({ risk: "destructive", minRole: "admin", confirm: "second-party" }, "ban_member kick_member");
+import { remote } from "./policy.ts";
 
 const argumentsSchema = z.record(z.string(), jsonType());
 type Args = z.output<typeof argumentsSchema>;
@@ -127,37 +96,19 @@ async function prepareImage(args: Args, key: string, signal: AbortSignal) {
 }
 
 async function invoke(client: MCPClient, name: string, args: Args, signal: AbortSignal) {
-  if (name === "get_channel") {
-    const output = await discordCall(client, name, args, signal);
-    if (
-      Result.isError(output) ||
-      channel.safeParse(output.value.channel).data?.id !== args.channel_id
-    )
-      return Result.err(unconfirmed());
-    return output;
-  }
   if (!(await inGuild(client, args, signal))) return Result.err(unconfirmed());
   for (const field of ["image", "avatar", "icon", "file"]) {
     if (args[field] && !(await prepareImage(args, field, signal))) return Result.err(unconfirmed());
   }
-  if (!Array.isArray(args.user_id)) return discordCall(client, name, args, signal);
-
-  // MCP changes one membership per call. Stop at the first unconfirmed write.
-  const members = new Set(args.user_id);
-  for (const id of members) {
-    const result = await discordCall(client, name, { ...args, user_id: id }, signal);
-    if (Result.isError(result) || !z.literal(true).safeParse(result.value.success).success)
-      return Result.err(unconfirmed());
-  }
-  return Result.ok({ success: true, members: members.size });
+  return discordCall(client, name, args, signal);
 }
 
 function register(
   catalog: Map<string, Operation>,
   { name, description, inputSchema, annotations }: Tool,
 ) {
-  const key = "discord__" + name;
-  const access = discordPolicy.get(key);
+  const key = "discord_" + name;
+  const access = remote.get("discord__" + name)?.spec.access;
   if (!access || !description || (access.risk === "read") !== annotations?.readOnlyHint) return;
   const fields = z.record(z.string(), argumentsSchema).safeParse(inputSchema.properties).data;
   if (!fields) return;
@@ -169,8 +120,6 @@ function register(
     if (field === "guild_id" || field === "permissions" || field === "permission_overwrites")
       continue;
     let schema = z.fromJSONSchema(value);
-    if (field === "user_id" && (name === "assign_role" || name === "remove_role"))
-      schema = z.union([discordId, z.array(discordId).min(1).max(500)]);
     if (["image", "avatar", "icon", "file"].includes(field))
       schema = required.includes(field) ? imageUrl : imageUrl.nullable();
     shape[field] = required.includes(field) ? schema : schema.optional();
@@ -186,7 +135,17 @@ function register(
       input,
       async execute(raw, ctx) {
         const args = argumentsSchema.safeParse(input.safeParse(raw).data).data;
-        if (!args) return Result.err(unconfirmed());
+        if (
+          !args ||
+          !discordDestination(
+            {
+              parent: String(ctx.session.auth.current?.attributes.channelId),
+              thread: String(ctx.session.auth.current?.attributes.threadId),
+            },
+            args,
+          )
+        )
+          return Result.err(unconfirmed());
         if (fields.guild_id) args.guild_id = guildId;
         return withDiscord(ctx.abortSignal, (client) =>
           invoke(client, name, args, ctx.abortSignal),
@@ -202,7 +161,7 @@ function discover() {
   return withDiscord(signal, async (client) => {
     const { tools } = await client.listTools({ options: { signal } });
     const resolved = new Map<string, Operation>();
-    for (const tool of tools) register(resolved, tool);
+    for (const tool of tools) if (mediaTools.has(tool.name)) register(resolved, tool);
     return Result.ok(resolved);
   });
 }
@@ -213,4 +172,38 @@ export async function discordOperations() {
   const result = await discovery;
   if (Result.isError(result)) discovery = undefined;
   return result.unwrapOr(new Map<string, Operation>());
+}
+
+/** Check channel, webhook and invite ownership before calling the MCP. */
+export async function inServer(input: Args, signal: AbortSignal) {
+  if (
+    !["channel_id", "thread_id", "webhook_channel_id", "parent_id", "webhook_id", "code"].some(
+      (key) => input[key] !== undefined,
+    )
+  )
+    return true;
+  const result = await withDiscord(signal, async (client) =>
+    Result.ok(await inGuild(client, input, signal)),
+  );
+  return result.unwrapOr(false);
+}
+export const mediaTools = new Set([
+  "create_emoji",
+  "create_sticker",
+  "create_event",
+  "edit_event",
+  "create_role",
+  "edit_role",
+  "create_webhook",
+  "edit_webhook",
+  "update_guild",
+]);
+
+/** Topic and announcement changes use the gateway's compare-and-set and nonce handling. */
+export function discordDestination(scope: Pick<Subject, "parent" | "thread">, input: Args) {
+  if (Object.hasOwn(input, "topic")) return false;
+  return ["channel_id", "thread_id", "webhook_channel_id", "parent_id"].every((key) => {
+    const id = input[key];
+    return id === undefined || id === scope.parent || id === scope.thread;
+  });
 }

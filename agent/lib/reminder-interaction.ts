@@ -75,7 +75,13 @@ function check(scope: Subject, target: ReminderScope) {
 function details(schedule: Parameters<typeof nextReminder>[0], text: string) {
   const when =
     schedule.type === "once" ? schedule.runAt : schedule.cron + " (" + schedule.timezone + ")";
-  return when + "\n\n" + text;
+  return (
+    when +
+    (schedule.mode === "prompt"
+      ? "\nGenerate a new message from this prompt at each run\n\n"
+      : "\n\n") +
+    text
+  );
 }
 
 /** Only display an existing post from the requester's own latest, matching revision. */

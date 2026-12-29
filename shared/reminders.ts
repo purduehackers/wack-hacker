@@ -11,8 +11,14 @@ const grace = 15 * 60_000;
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const identifier = z.string().regex(/^[a-f0-9]{32}$/u);
 const revision = z.int().positive().max(2_147_483_647);
-const once = z.strictObject({ type: z.literal("once"), runAt: z.iso.datetime({ offset: true }) });
+const mode = z.enum(["literal", "prompt"]).exactOptional();
+const once = z.strictObject({
+  mode,
+  type: z.literal("once"),
+  runAt: z.iso.datetime({ offset: true }),
+});
 const recurring = z.strictObject({
+  mode,
   type: z.literal("recurring"),
   cron: z
     .string()
@@ -313,5 +319,12 @@ export async function reminderContent(db: Client, bot: string, key: string, now:
     }));
   const version = stored.safeParse(result && result.rows[0]).data;
   const job = version && due(bot, version, now).find((item) => item.key === key);
-  return job && version && { ...job, text: version.message };
+  return (
+    job &&
+    version && {
+      ...job,
+      text: version.message,
+      ...(decode(version.schedule)?.mode === "prompt" && { prompt: true }),
+    }
+  );
 }

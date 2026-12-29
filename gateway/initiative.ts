@@ -34,7 +34,7 @@ import {
 import { auditEvent } from "./event-audit.ts";
 import type { Ledger } from "./ledger.ts";
 import { paint } from "./paint.ts";
-import { needsWork, retry, route } from "./route.ts";
+import { needsWork, retry, route, scheduledText } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import { ambientCandidate, calendarQuestion, currentSignal, type Evidence } from "./signals.ts";
 
@@ -52,7 +52,7 @@ const permissions = [
   PermissionFlagsBits.SendMessages,
 ];
 const technical =
-  /\b(?:git|github|vs code|typescript|javascript|react|node|bun|npm|python|rust|java|css|api|code|compiler|error|debug|build|deploy|esp32|arduino|pcb|cad|blender|figma|3d print)\b/iu;
+  /\b(?:git|github|vs code|typescript|javascript|react|node|bun|npm|python|rust|java|css|api|code|compiler|error|debug|build|deploy|esp32|arduino|pcb|cad|blender|figma|3d print|fusion 360|kicad|raspberry pi|circuit|soldering|latex|swift|xcode|docker|linux|wifi|server|database)\b/iu;
 const question = /^(?:how|why|what|where|does|can|could|anyone|has anyone|is there)\b.+\?$/iu;
 interface Options {
   now?: () => number;
@@ -68,8 +68,11 @@ function ambient(message: Message, bot: string) {
   const prompt = message.content.trim();
   return (
     ambientCandidate(message, bot) &&
-    question.test(prompt) &&
-    technical.test(prompt) &&
+    ((question.test(prompt) && technical.test(prompt)) ||
+      (/\b(?:any ideas|anyone know|could use (?:some )?help|stuck (?:on|with)|can someone help|how (?:can|do) i fix)\b/iu.test(
+        prompt,
+      ) &&
+        technical.test(prompt))) &&
     !needsWork(prompt)
   );
 }
@@ -442,7 +445,10 @@ export class Initiative {
     const evidence = await this.#evidence(room, job);
     if (!evidence.text) return store.advance(job, "skipped", this.#now(), "no longer needed");
     if (!this.#current(job)) return store.advance(job, "cancelled", this.#now(), "policy changed");
-    const content = await prepare(job, evidence.text, policy, this.#model);
+    const content =
+      evidence.prompt && job.routineId === "reminder" && policy.environment === "organizer"
+        ? await scheduledText(evidence.text, job.scheduledAt, this.#model)
+        : await prepare(job, evidence.text, policy, this.#model);
     if (!content) return store.advance(job, "skipped", this.#now(), "no useful reply");
     if (!(await store.advance(job, "prepared", this.#now()))) return false;
     return this.#submit(store, job, evidence, content);
@@ -455,7 +461,11 @@ export class Initiative {
     if (room === "unavailable" || !(await this.#ledger.renew()))
       return store.advance(job, "cancelled", this.#now(), "access revoked");
     const fresh = await this.#evidence(room, job);
-    if (fresh.text !== evidence.text || fresh.channel !== evidence.channel)
+    if (
+      fresh.prompt !== evidence.prompt ||
+      fresh.text !== evidence.text ||
+      fresh.channel !== evidence.channel
+    )
       return store.advance(job, "skipped", this.#now(), "evidence changed");
     if (!this.#current(job)) return store.advance(job, "cancelled", this.#now(), "policy changed");
     if (!(await budget(this.#ledger, job, this.#policy(job.destinationId), this.#now(), true)))
@@ -490,7 +500,12 @@ export class Initiative {
     const parent = triggerKey(job) ? await destination(this.#client, job, internal) : room;
     if (parent === "unavailable") return false;
     const current = await this.#evidence(parent, job);
-    if (current.text !== evidence.text || current.channel !== evidence.channel) return false;
+    if (
+      current.prompt !== evidence.prompt ||
+      current.text !== evidence.text ||
+      current.channel !== evidence.channel
+    )
+      return false;
     if (current.channel === parent.id) return parent;
     if (job.routineId !== "commitment-due" || !job.speakerId) return false;
     const fetched = await Result.tryPromise(() =>

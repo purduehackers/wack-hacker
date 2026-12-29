@@ -1,0 +1,181 @@
+/** @fileoverview Enforce organization boundaries that a provider's schema alone cannot express. */
+import { Result } from "better-result";
+import { z, json as jsonType } from "zod";
+
+import { guildId } from "../../../shared/access.ts";
+import { mcpFailure } from "../../../shared/mcp.ts";
+import type { Subject } from "../../../shared/wire.ts";
+import { assertAccountScope } from "./buffer/client.ts";
+import type { OperationInfo } from "./catalog.ts";
+import { inServer, discordDestination } from "./discord.ts";
+import { projectProviderOutput } from "./lib/policy/provider-redaction.ts";
+import { isString } from "./lib/serialization.ts";
+import { TEAM } from "./vercel/constants.ts";
+import {
+  serializeEnvMetadata,
+  serializeProjects,
+  serializeTokenMetadata,
+} from "./vercel/redaction.ts";
+
+type Input = Record<string, z.JSONType>;
+const object = z.record(z.string(), jsonType());
+function github(name: string, input: Input) {
+  const org = process.env.GITHUB_ORG;
+  if (
+    !org ||
+    ["owner", "organization", "item_owner"].some((k) => input[k] !== undefined && input[k] !== org)
+  )
+    return false;
+  if (name === "create_repository") return input.organization === org;
+  if (name.startsWith("search_")) {
+    const query = z.string().safeParse(input.query).data;
+    if (!query || /\bOR\b/iu.test(query)) return false;
+    const filters = query.split(/\s+/u).filter((term) => /^(?:repo|org|user):/iu.test(term));
+    return (
+      filters.length === 1 &&
+      (filters[0] === "org:" + org || !!filters[0]?.startsWith("repo:" + org + "/"))
+    );
+  }
+  if (
+    name === "projects_write" &&
+    input.method !== "add_project_item" &&
+    input.method !== "update_project_item" &&
+    input.method !== "delete_project_item"
+  )
+    return false;
+  if (name.startsWith("projects_") && input.owner_type !== "org") return false;
+  return input.owner === org;
+}
+const cloudRequest = z.strictObject({
+  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+  path: z.string().regex(/^\/(?:accounts|zones)(?:\/[a-zA-Z0-9_-]+)*$/u),
+  body: jsonType().optional(),
+  query: object.optional(),
+});
+/** Code Mode must describe exactly one reviewable API request. Never evaluate JS locally. */
+function cloudflare(name: string, input: Input) {
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (input.account_id !== undefined && input.account_id !== account) return false;
+  if (name !== "execute") return true;
+  if (!isString(input.code) || !account) return false;
+  const source = /^async\s*\(\s*\)\s*=>\s*cloudflare\.request\((\{[\s\S]*\})\)\s*$/u.exec(
+    input.code,
+  )?.[1];
+  if (!source || source.includes("__proto__")) return false;
+  const parsed = Result.try((): unknown => JSON.parse(source));
+  const call = Result.isOk(parsed) ? cloudRequest.safeParse(parsed.value).data : undefined;
+  if (!call || (call.query?.["account.id"] !== undefined && call.query["account.id"] !== account))
+    return false;
+  const [, group, id, api] = call.path.split("/");
+  if (group === "accounts") return id === account && api === "email";
+  return id === undefined
+    ? call.method === "GET"
+    : api === undefined
+      ? call.method === "GET"
+      : api === "dns_records" || api === "email" || api === "email_security";
+}
+const unspecific = new Set([
+  "search_vercel_documentation",
+  "git_namespaces",
+  "list_teams",
+  "get_auth_user",
+]);
+const internal =
+  /^(?:password|apiKey|apiKeyIndex|enableAPIKey|salt|hash|resetPasswordToken|resetPasswordExpiration|sessions|lockUntil|loginAttempts|filePath|overrideLock|overwriteExistingFiles)$/iu;
+/** Retain the originating Discord destination and provider account at dispatch. */
+export async function validScope(
+  { domain, name, spec }: OperationInfo,
+  input: Input,
+  scope: Subject,
+  signal: AbortSignal,
+) {
+  if (signal.aborted) return false;
+  switch (domain) {
+    case "discord":
+      if (spec.access.risk !== "read" && !discordDestination(scope, input)) return false;
+      return (
+        (input.guild_id === undefined || input.guild_id === guildId) &&
+        !Object.hasOwn(input, "permissions") &&
+        !Object.hasOwn(input, "permission_overwrites") &&
+        inServer(input, signal)
+      );
+    case "github":
+      return github(name, input);
+    case "cloudflare":
+      return cloudflare(name, input);
+    case "vercel":
+      return (
+        (unspecific.has(name) || input.teamId === TEAM.teamId) &&
+        (!input.slug || input.slug === TEAM.slug) &&
+        !input.decrypt
+      );
+    case "buffer":
+      return Result.isOk(await assertAccountScope(signal));
+    case "cms":
+      return (
+        !Object.keys(input).some((key) => internal.test(key)) &&
+        (!/^(?:update|delete)/u.test(name) || (!!input.id && input.where === undefined))
+      );
+    case "serpapi":
+      return object.safeParse(input.params).data?.engine === "amazon";
+    default:
+      return true;
+  }
+}
+
+const failure = /^\s*(?:error\b|failed\b|❌|# Error\b)/iu;
+const negative = z.union([
+  z.object({ success: z.literal(false) }),
+  z.object({ ok: z.literal(false) }),
+  z.object({ sent: z.literal(false) }),
+]);
+function cmsText(value: string) {
+  const invalid = Result.err(mcpFailure("cms"));
+  if (
+    !/^(?:Collection: |Resource from collection |(?:Resource created|Document (?:deleted|updated)) successfully )/u.test(
+      value,
+    )
+  )
+    return invalid;
+  const json = /\x60{3}json\s+([\s\S]*?)\s*\x60{3}/u.exec(value)?.[1];
+  if (!json)
+    return /"(?:apiKey|password|salt|hash|sessions|resetPasswordToken)"/iu.test(value)
+      ? invalid
+      : Result.ok(value);
+  const data = Result.try((): unknown => JSON.parse(json));
+  return Result.isError(data) ? invalid : Result.ok(projectProviderOutput(data.value, "cms"));
+}
+/** Eve unwraps MCP content before projection. Reject provider errors inside successful HTTP replies. */
+export function providerOutput(
+  { domain, name }: Pick<OperationInfo, "domain" | "name">,
+  output: unknown,
+) {
+  const parsed = jsonType().safeParse(output);
+  const invalid = Result.err(mcpFailure(domain));
+  if (!parsed.success || parsed.data == undefined) return invalid;
+  let value = parsed.data;
+  const body = object.safeParse(value).data;
+  if (
+    body?.error ||
+    body?.isError ||
+    body?.object === "error" ||
+    negative.safeParse(value).success ||
+    (isString(value) && (!value.trim() || failure.test(value)))
+  )
+    return invalid;
+  if (domain === "vercel") {
+    const result = body?.result;
+    if (result == undefined || object.safeParse(result).data?.error) return invalid;
+    if (name.includes("project_env")) value = serializeEnvMetadata(result);
+    else if (name.includes("global_config_token") || name === "create_sdk_key")
+      value = serializeTokenMetadata(result);
+    else value = result;
+  }
+  if (domain === "cms" && isString(value)) return cmsText(value);
+  const safe = projectProviderOutput(value, name);
+  return Result.ok(
+    domain === "vercel" && (name === "get_project" || name === "list_projects")
+      ? serializeProjects(safe)
+      : safe,
+  );
+}

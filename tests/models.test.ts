@@ -56,6 +56,8 @@ const coverage = new Map([
       "invalidated",
       "failed",
       "confirmed",
+      "unknown",
+      "confirmed",
     ],
   ],
   ["Paint", ["retired", "uncertain", "applied", "uncertain", "applied", "applied"]],
@@ -153,6 +155,8 @@ const witnesses = {
     "stop-turn": "Pin ReplaceTask Stop",
   },
   Effect: {
+    "role-bypass": "Approve Dispatch",
+    unverified: "Approve Dispatch Settle",
     revision: "Approve Edit Dispatch",
     permission: "Approve Revoke Dispatch",
     requester: "Approve Dispatch",

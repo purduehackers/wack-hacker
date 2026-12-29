@@ -7,7 +7,6 @@ import { wireNull } from "../../shared/wire.ts";
 import { artifactSession, prepareArtifact, publication, workspaceFiles } from "../lib/artifacts.ts";
 
 const tool = defineTool({
-  availableInSubagents: false,
   description:
     "Stage a specifically requested file from this session’s /workspace for attachment to the final Discord reply. Get its exact SHA-256 with bash first. Use a simple filename. Never include credentials or private inputs. No public URL is created. A staged file is still awaiting Discord delivery.",
   inputSchema: publication,

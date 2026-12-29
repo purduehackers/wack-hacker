@@ -14,6 +14,7 @@ export const effect = z.discriminatedUnion("kind", [
     previous: text.max(1024),
     topic: text.trim().min(1).max(1024),
   }),
+  z.strictObject({ kind: z.literal("revoke"), memberId: discordId, roleId: discordId }),
   z.strictObject({ kind: z.literal("grant"), memberId: discordId, roleId: discordId }),
 ]);
 export type Effect = z.output<typeof effect>;
@@ -31,7 +32,7 @@ export function allowedRole(roleId: string) {
 export function permittedEffect(scope: Subject, input: Effect, actor: string) {
   return (
     scope.organizer &&
-    (input.kind !== "grant" ||
+    (!("roleId" in input) ||
       (input.memberId !== scope.owner && actor !== input.memberId && allowedRole(input.roleId)))
   );
 }
@@ -49,12 +50,7 @@ export function effectRequest(scope: Subject, input: Effect, ids: Bound): Action
     provider: "discord",
     tool: "organizer_action",
     revision: 1,
-    risk:
-      input.kind === "grant"
-        ? "high-impact"
-        : input.kind === "announce"
-          ? "communication"
-          : "write",
+    risk: "roleId" in input ? "high-impact" : input.kind === "announce" ? "communication" : "write",
     args: input,
   };
 }
@@ -73,11 +69,12 @@ export function effectPrompt(parent: string, input: Effect) {
         "\n\nNew topic\n" +
         JSON.stringify(input.topic)
       );
+    case "revoke":
     case "grant":
       return (
-        "Grant role " +
+        (input.kind === "grant" ? "Grant role " : "Revoke role ") +
         input.roleId +
-        " to member " +
+        (input.kind === "grant" ? " to member " : " from member ") +
         input.memberId +
         " in Purdue Hackers. This requires another organizer."
       );

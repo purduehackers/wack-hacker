@@ -62,4 +62,6 @@ export async function discoverSearch(ctx: DynamicContext, read: DiscordReader = 
   return eligible && allowed(ctx, parent) ? search : wireNull;
 }
 
-export default defineDynamic((ctx) => discoverSearch(ctx));
+export default defineDynamic((ctx) =>
+  process.env.EXA_API_KEY?.trim() ? wireNull : discoverSearch(ctx),
+);

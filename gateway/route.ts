@@ -251,3 +251,33 @@ export async function route(
   if (Result.isOk(attempt)) return project(attempt.value, required, options, prompt);
   return required ? work : retry;
 }
+
+/** Run a reviewed scheduled prompt without granting the routine a member identity or any tools. */
+export async function scheduledText(
+  prompt: string,
+  at: number,
+  model: LanguageModel = "meta/muse-ember-1.1",
+) {
+  const generated = await Result.tryPromise(() =>
+    generateText({
+      model,
+      system:
+        voice.trim() +
+        "\nWrite the requested Discord post for Purdue Hackers. Return only its text, no mentions. You have no access to private data, live lookups or tools. Return SKIP if the request needs them. Never claim an external action.\n" +
+        publicFacts(at),
+      prompt: JSON.stringify({
+        prompt,
+        localTime: new Date(at).toLocaleString("en-US", {
+          timeZone: "America/Indiana/Indianapolis",
+        }),
+      }),
+      maxRetries: 0,
+      maxOutputTokens: 540,
+      abortSignal: AbortSignal.timeout(6500),
+    }),
+  );
+  const text = Result.isOk(generated) ? generated.value.text.trim() : "";
+  return !text || text.length > 1800 || /^(?:SKIP\b)|<@|@(?:here|everyone)\b/iu.test(text)
+    ? ""
+    : text;
+}

@@ -5,7 +5,7 @@ export const memoryLimits = {
   candidates: 50,
   existing: 20,
   items: 8,
-  bytes: 2000,
+  tokens: 2000,
   content: 500,
   sources: 12,
   observationMs: 7 * 86_400_000,

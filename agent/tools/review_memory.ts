@@ -13,7 +13,6 @@ import { validReviewRefs } from "../lib/memory/recall.ts";
 import { readReviewQueue } from "../lib/memory/store.ts";
 
 const tool = defineTool({
-  availableInSubagents: false,
   description:
     "Use {} to list pending references or list=verified or disputed to find current references. Supply the exact ID and revision to request verification. Include decision=dispute to pause a verified memory, resolve to restore a disputed one, or revoke to remove a verified or disputed one. Ask when the target is ambiguous. The requesting organizer must confirm the specific change on its Discord card. Never claim a change without a confirmed receipt.",
   inputSchema: reviewInput,

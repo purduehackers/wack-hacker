@@ -10,7 +10,6 @@ import { discordRest } from "../lib/providers/lib/discord/client.ts";
 import { getRedis } from "../lib/providers/shared/redis/client.ts";
 
 const avatar = defineTool({
-  availableInSubagents: false,
   description:
     "Overflowify a member's Discord profile picture. Attach a green dithered PNG and optionally add or adjust a Santa hat. This does not change the account.",
   inputSchema: pfpInputSchema,

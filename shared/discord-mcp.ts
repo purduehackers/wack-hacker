@@ -1,17 +1,14 @@
 /** @fileoverview One authenticated MCP session per request. Never retry an uncertain change. */
-import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
+import type { MCPClient } from "@ai-sdk/mcp";
 import { Result } from "better-result";
 import { z, json as jsonType } from "zod";
 
-import { UpstreamError } from "./core/errors.ts";
+import type { UpstreamError } from "./core/errors.ts";
+import { mcpFailure, withMcp } from "./mcp.ts";
 
 /** Keep transport errors and headers out of the agent history. */
 export function unconfirmed() {
-  return new UpstreamError({
-    service: "Discord MCP",
-    status: 502,
-    detail: "Discord did not confirm this operation.",
-  });
+  return mcpFailure("Discord MCP");
 }
 
 /** Bind authentication only when executing a call, and close the client before returning. */
@@ -21,28 +18,17 @@ export async function withDiscord<T>(
 ) {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
   if (!token || signal.aborted) return Result.err(unconfirmed());
-  const result = await Result.tryPromise({
-    try: async () => {
-      const client = await createMCPClient({
-        transport: {
-          type: "http",
-          url: "https://discord.purduehackers.com/mcp",
-          headers: { "X-Discord-Token": token },
-          redirect: "error",
-        },
-        initializationOptions: { signal, timeout: 5000 },
-        protocolVersionDiscovery: false,
-        maxRetries: 0,
-      });
-      try {
-        return await run(client);
-      } finally {
-        await client.close();
-      }
-    },
-    catch: unconfirmed,
-  });
-  return Result.flatten(result);
+  return withMcp(
+    "Discord MCP",
+    signal,
+    async () => ({
+      type: "http",
+      url: "https://discord.purduehackers.com/mcp",
+      headers: { "X-Discord-Token": token },
+      redirect: "error",
+    }),
+    run,
+  );
 }
 
 const receipt = z.object({
@@ -69,7 +55,7 @@ export async function discordCall(
 
 /** Fixed workflows already know the exact tool, guild and approved destination. */
 export function runDiscord(
-  name: "list_events" | "edit_channel" | "assign_role",
+  name: "list_events" | "edit_channel" | "assign_role" | "remove_role",
   args: Record<string, z.JSONType>,
   signal: AbortSignal,
 ) {

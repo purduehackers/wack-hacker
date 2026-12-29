@@ -16,9 +16,8 @@ import { effectScope } from "../lib/effect-interaction.ts";
 import { applyReminder, reminderDecision } from "../lib/reminder-interaction.ts";
 
 const tool = defineTool({
-  availableInSubagents: false,
   description:
-    "Manage the requesting organizer's scheduled posts in this private parent channel. List before editing or cancelling and use the exact revision. Create or edit with the literal text, no pings, and either an ISO runAt with offset or a five-field cron and IANA timezone (default Purdue local America/Indiana/Indianapolis). The requester must approve each change in Discord. Confirmed means the schedule was saved. Only a completed delivery receipt means it posted. Never repeat an unknown outcome.",
+    "Manage the requesting organizer's scheduled posts in this private parent channel. List before editing or cancelling and use the exact revision. The default posts literal text. Set schedule.mode to prompt only when asked to generate a fresh post each run. Prompts cannot use organizer tools. Use no pings and either an ISO runAt with offset or a five-field cron and IANA timezone (default Purdue local America/Indiana/Indianapolis). The requester must approve each change in Discord. Confirmed means the schedule was saved. Only a completed delivery receipt means it posted. Never repeat an unknown outcome.",
   inputSchema: reminderInput,
   approval: {
     async request({ session, toolInput, abortSignal }) {

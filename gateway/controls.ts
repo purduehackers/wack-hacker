@@ -77,6 +77,8 @@ function requestedEffect(question: string) {
     )
   )
     return "grant";
+  if (/^(?:did you (?:revoke|remove)|have you (?:removed|revoked)) the role$/iu.test(text))
+    return "revoke";
   return "unknown";
 }
 
@@ -114,6 +116,7 @@ export function auditCommand(
 const confirmation = {
   announce: "Discord confirmed that I posted the announcement.",
   topic: "Discord confirmed that I updated the channel topic.",
+  revoke: "Discord confirmed that I removed the role.",
   grant: "Discord confirmed that I granted the role.",
 };
 

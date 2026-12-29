@@ -12,7 +12,7 @@ import {
   type DreamOperation,
   type SourceCheck,
 } from "../../../shared/memory.ts";
-import { channelIds, channelPolicy } from "../../../shared/policy.ts";
+import { policySettings, channelPolicy } from "../../../shared/policy.ts";
 import { scheduledSourceCheck } from "./discord.ts";
 import { checkEvidence } from "./evidence.ts";
 import {
@@ -45,9 +45,13 @@ function sameRoom(anchor: MemoryRow, item: MemoryRow) {
 }
 
 function enabled() {
-  const ids = channelIds.safeParse(process.env.DISCORD_CHANNEL_IDS).data ?? [];
+  const config = policySettings.safeParse(process.env).data;
+  if (!config) return [];
+  const ids = config.DISCORD_CHANNEL_IDS.includes("*")
+    ? Object.keys(config.WACK_CHANNEL_POLICY ?? {})
+    : config.DISCORD_CHANNEL_IDS;
   return ids.filter((id) => {
-    const policy = channelPolicy(id);
+    const policy = channelPolicy(id, config);
     return policy.memory !== "ephemeral" && policy.capabilities.includes("memory.propose");
   });
 }

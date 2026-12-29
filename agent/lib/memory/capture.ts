@@ -34,7 +34,7 @@ const unsuitable =
 
 function category(text: string, requested: boolean, hint?: MemoryKind): MemoryKind | "discard" {
   if (
-    /^(?:we (?:have )?(?:decided|agreed|voted)|(?:project )?decision:|we['’]re going with)\s/iu.test(
+    /^(?:we (?:have )?(?:decided|agreed|voted)|(?:final |project )?decision:|(?:we|the team) (?:approved|settled on|committed to)|(?:final plan|agreed next step):|we['’]re going with)\s/iu.test(
       text,
     )
   )
@@ -178,8 +178,14 @@ export async function captureTurn(
     return;
   const explicit = observation(note.request) !== "discard";
   const operations = op.organizer
-    ? calls(view, { turnId: task.turnId, kind: "tool", name: "organizer_action" })
-        .filter((call) => call.state === "completed" && call.outcome === "completed" && !call.error)
+    ? calls(view, { turnId: task.turnId, kind: "tool" })
+        .filter(
+          (call) =>
+            call.state === "completed" &&
+            call.outcome === "completed" &&
+            !call.error &&
+            !call.parentCallId,
+        )
         .slice(0, memoryLimits.items)
     : [];
   if (!explicit && !operations.length) return;

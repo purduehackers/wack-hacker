@@ -5,8 +5,8 @@ import { panic } from "better-result";
 import { emptySessionView } from "eve/events";
 import type { DynamicContext } from "eve/tools";
 
+import discordEvents from "../agent/connections/discord.ts";
 import { publicCalendar, discordEventReceipt } from "../agent/lib/calendar.ts";
-import discordEvents from "../agent/tools/discord_events.ts";
 import publicEvents from "../agent/tools/public_events.ts";
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
 import { discordAuth, guildId } from "../shared/access.ts";
@@ -57,8 +57,7 @@ test("website and Discord listings use independent credentials", async () => {
   const website = dynamicEvaluate(publicEvents);
   const ctx = context();
   expect(await discover(ctx)).toMatchObject({
-    availableInSubagents: false,
-    annotations: { readOnlyHint: true },
+    tools: { allow: ["list_events"] },
   });
   expect(await website(ctx)).toBe(wireNull);
   delete process.env.CMS_MCP_TOKEN;

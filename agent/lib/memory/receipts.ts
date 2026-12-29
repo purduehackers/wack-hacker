@@ -10,6 +10,8 @@ import { channelPolicy, discordId } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
 import { ActionStore, type ActionRecord } from "../actions.ts";
 import { mayDecide, request, settlement } from "../approvals.ts";
+import { operations } from "../providers/catalog.ts";
+import { remote } from "../providers/policy.ts";
 import { receiptId } from "./evidence.ts";
 import { atomic, audience } from "./store.ts";
 
@@ -34,11 +36,15 @@ function description(kind: Effect["kind"]) {
         procedure:
           "For a channel topic change, compare the old and proposed topics, obtain approval for that revision and verify the new topic on Discord.",
       };
+    case "revoke":
     case "grant":
       return {
-        fact: "Wack granted an approved Discord role",
+        fact:
+          kind === "grant"
+            ? "Wack granted an approved Discord role"
+            : "Wack revoked a configured Discord role",
         procedure:
-          "For a Discord role grant, check the eligible role and recipient, obtain a separate organizer's approval and confirm the operation with Discord.",
+          "For a Discord role change, check the eligible role and recipient, obtain a separate organizer's approval and confirm the operation with Discord.",
       };
   }
 }
@@ -58,7 +64,9 @@ function attested(record: ActionRecord, payload: Effect, scope: Subject) {
   if (payload.kind === "announce") return false;
   if (payload.kind === "topic")
     return receipt === ["discord", "topic", scope.parent, record.id].join(":");
-  return receipt === ["discord", "grant", payload.memberId, payload.roleId, record.id].join(":");
+  return (
+    receipt === ["discord", payload.kind, payload.memberId, payload.roleId, record.id].join(":")
+  );
 }
 
 function statements(
@@ -112,6 +120,46 @@ export async function captureReceipt(
   channel: string,
   call: CallObservation,
 ) {
+  if (call.name !== "organizer_action") {
+    const provider = remote.get(call.name) ?? operations.get(call.name);
+    if (
+      !provider ||
+      provider.spec.access.risk === "read" ||
+      !scope.organizer ||
+      !call.turnId ||
+      call.parentCallId
+    )
+      return;
+    const ids = { sessionId: scope.session, turnId: call.turnId, callId: call.callId };
+    await atomic(db, async (tx) => {
+      const stored = await new ActionStore(tx).read(ids);
+      if (Result.isError(stored) || audience(scope) === "off") return false;
+      const item = stored.value;
+      if (
+        item.status !== "confirmed" ||
+        item.provider !== "integration" ||
+        item.tool !== "integrations" ||
+        !item.approverId ||
+        !mayDecide(item, item.approverId) ||
+        item.principalId !== scope.owner ||
+        item.destination !== scope.parent ||
+        !item.providerReceipt?.startsWith(provider.domain + ":") ||
+        item.updatedAt + memoryLimits.reviewMs <= Date.now()
+      )
+        return false;
+      const note =
+        "For " +
+        provider.domain +
+        " " +
+        provider.name.replaceAll("_", " ") +
+        ", check the target and current permissions, request " +
+        (item.risk === "high-impact" ? "a second organizer's" : "the requester's") +
+        " approval and verify the provider response.";
+      await tx.batch(statements(scope, channel, item, "procedure", note));
+      return true;
+    });
+    return;
+  }
   const payload = effect.safeParse(call.input).data;
   const result = settlement.safeParse(call.output).data;
   if (
@@ -119,7 +167,6 @@ export async function captureReceipt(
     !payload ||
     !call.turnId ||
     call.parentCallId ||
-    call.name !== "organizer_action" ||
     result?.status !== "confirmed"
   )
     return;

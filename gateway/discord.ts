@@ -801,7 +801,8 @@ export class Discord {
   async #delivery(job: Work) {
     if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return "retire";
     if (
-      Date.now() - job.at > 30 * 60_000 ||
+      Date.now() - job.at >
+        (job.phase === "running" || job.phase === "paint" ? 150 : 30) * 60_000 ||
       (job.phase === "paint" && job.attempt && !retryable(job.attempt, Date.now()))
     ) {
       console.warn("Expired Discord delivery needs review", job.source);

@@ -265,3 +265,17 @@ for (const phase of ["completed", "unknown"] as const)
       expect(await store.due(at + 1)).toEqual([]);
     },
   );
+
+test.serial("a prompt needs its own approval and remains a prompt after recovery", async () => {
+  using cleanup = new DisposableStack();
+  const { db, scope } = await fixture(cleanup);
+  const task = { ...create, schedule: { ...once, mode: "prompt" as const } };
+  expect(await saveReminder(db, scope, task, actionId, now)).toBeDefined();
+  expect(await saveReminder(db, scope, create, actionId, now)).toBeUndefined();
+  const [job] = await dueReminders(db, bot, at);
+  if (!job) return panic("Missing prompt");
+  expect(await reminderContent(db, bot, job.key, at)).toMatchObject({
+    prompt: true,
+    text: create.text,
+  });
+});

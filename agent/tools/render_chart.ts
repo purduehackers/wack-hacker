@@ -7,7 +7,6 @@ import { chartFiles, chartInput } from "../lib/artifact-chart.ts";
 import { artifactSession, prepareArtifact } from "../lib/artifacts.ts";
 
 const tool = defineTool({
-  availableInSubagents: false,
   description:
     "Create one chart from supplied data and stage its PNG, SVG and CSV for this reply. Cite the source and period accurately. Include meaningful alt text. Do not guess data. Revisions replace earlier chart files for this reply. Staging does not confirm Discord delivery.",
   inputSchema: chartInput,

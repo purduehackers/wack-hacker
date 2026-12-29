@@ -167,11 +167,11 @@ function effect(record: ActionRecord): Audited["effect"] | "unknown" {
     return "topic";
   const grant =
     parts.length === 5 &&
-    parts[1] === "grant" &&
+    (parts[1] === "grant" || parts[1] === "revoke") &&
     discordId.safeParse(parts[2]).success &&
     discordId.safeParse(parts[3]).success &&
     parts[4] === id;
-  if (risk === "high-impact" && (audit || grant)) return "grant";
+  if (risk === "high-impact" && (audit || grant)) return parts[1] === "revoke" ? "revoke" : "grant";
   return "unknown";
 }
 
@@ -216,7 +216,6 @@ export async function auditTurn(
 }
 
 const audit = defineTool({
-  availableInSubagents: false,
   annotations: { readOnlyHint: true },
   description:
     "Read the requesting organizer's own action decisions in this private thread, newest update first. Only confirmed records have receipts. A confirmed reminder means the schedule changed. It does not prove a post went out. Never repeat an unknown action.",

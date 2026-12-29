@@ -359,7 +359,6 @@ test("only an authorized private thread can discover the audit reader", async ()
   process.env.DISCORD_BOT_TOKEN = "fixture";
   const evaluate = dynamicEvaluate(audit);
   expect(await evaluate(ctx)).toMatchObject({
-    availableInSubagents: false,
     annotations: { readOnlyHint: true },
   });
   for (const current of [

@@ -143,7 +143,7 @@ test("malformed and cross-audience evidence cannot grant access", async () => {
   expect(await stillVisible(subject, [ref], visible, db)).toBe(false);
 });
 
-test("the item cap and UTF-8 budget independently bound the evidence envelope", async () => {
+test("the item cap and estimated token budget independently bound the evidence envelope", async () => {
   const { db, subject } = await fixture();
   for (let i = 0; i < 12; i++) {
     const source = "8100000000000010" + String(i).padStart(2, "0");
@@ -157,8 +157,8 @@ test("the item cap and UTF-8 budget independently bound the evidence envelope", 
   }
   expect(await recall(subject, "workshop", visible, db)).toHaveLength(8);
   const labels = await recall(subject, "signage", visible, db);
-  expect(labels).toHaveLength(1);
-  expect(Buffer.byteLength(JSON.stringify(labels))).toBeLessThanOrEqual(2000);
+  expect(labels).toHaveLength(2);
+  expect(labels.every((item) => item.content.includes("焊"))).toBe(true);
 });
 
 test("storage failure skips recall and withholds answers that depended on memory", async () => {

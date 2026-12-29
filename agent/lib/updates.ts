@@ -18,7 +18,7 @@ import { memoryLimits, memoryRef, type MemoryRef } from "../../shared/memory.ts"
 import { amendment, type Amendment, subject } from "../../shared/wire.ts";
 import { guardHistory } from "./alexandria.ts";
 import { restSourceCheck } from "./memory/discord.ts";
-import { readMemories } from "./memory/recall.ts";
+import { availableMemories } from "./memory/recall.ts";
 
 export const updateKind = "discord.amendment";
 export const stepKind = "discord.amendment.step";
@@ -40,6 +40,19 @@ function decodeMemory(raw: unknown) {
   if (!metadata.success) return refs.safeParse(false);
   const parsed = Result.try((): unknown => JSON.parse(metadata.data));
   return refs.safeParse(Result.isOk(parsed) ? parsed.value : false);
+}
+
+const projectionKind = "discord.memory.projection";
+const projection = z.object({ turn: z.string(), memory: refs });
+
+/** Use only references that the final model input could contain after reconstruction. */
+export function answerMemory(view: SessionView) {
+  const turn = turns(view).at(-1)?.turnId;
+  for (const entry of data(view, { kind: projectionKind }).toReversed()) {
+    const result = projection.safeParse(entry.value);
+    if (result.success && result.data.turn === turn) return result.data.memory;
+  }
+  return memorySources(view);
 }
 
 /** Older replies and summaries can quote memories. Invalid or conflicting revisions fail closed. */
@@ -153,6 +166,32 @@ async function includeChanges(ctx: HarnessRequestContext) {
   return selected.map(({ correction, text }) => ({ correction, text }));
 }
 
+async function background(ctx: HarnessRequestContext) {
+  const { session, turn } = ctx;
+  const auth = session.auth.current;
+  const sources = memorySources(ctx.view);
+  const scope = subject.safeParse({
+    owner: auth?.principalId,
+    parent: auth?.attributes.channelId,
+    thread: auth?.attributes.threadId,
+    organizer: auth?.attributes.organizer === "true",
+    source: turn?.metadata?.source ?? turns(ctx.view).at(-1)?.metadata?.source,
+  }).data;
+  const selected = decodeMemory(turn?.metadata?.memory ?? "[]").data ?? [];
+  const candidates = sources?.length ? sources : selected;
+  const knowledge =
+    candidates.length &&
+    scope &&
+    !session.parent &&
+    !session.schedule &&
+    !session.auth.steeredBy?.length
+      ? await availableMemories(scope, candidates, restSourceCheck(scope))
+      : [];
+
+  const stale = sources !== undefined && (!sources.length || knowledge.length !== sources.length);
+  return { stale, knowledge, selected };
+}
+
 /** Project the owner's current instructions once into each model context without editing history. */
 export const updates = defineHarness({
   turnContext(ctx, below) {
@@ -170,34 +209,10 @@ export const updates = defineHarness({
     const request = await guardHistory(ctx, await below());
     const { session, turn } = ctx;
     const auth = session.auth.current;
-    const sources = memorySources(ctx.view);
-    const scope = subject.safeParse({
-      owner: auth?.principalId,
-      parent: auth?.attributes.channelId,
-      thread: auth?.attributes.threadId,
-      organizer: auth?.attributes.organizer === "true",
-      source: turn?.metadata?.source ?? turns(ctx.view).at(-1)?.metadata?.source,
-    }).data;
-    const knowledge =
-      sources?.length &&
-      scope &&
-      !session.parent &&
-      !session.schedule &&
-      !session.auth.steeredBy?.length
-        ? await readMemories(scope, sources, restSourceCheck(scope))
-        : [];
-    if (sources && (!knowledge.length || knowledge.length !== sources.length))
-      return {
-        ...request,
-        tools: {},
-        toolChoice: "none",
-        messages: [
-          {
-            role: "user",
-            content: "I can't verify the earlier sources. Ask for a fresh request in a new thread.",
-          },
-        ],
-      };
+    const { stale, knowledge, selected } = await background(ctx);
+    // An earlier summary or tool call may quote a revoked fact. Keep the current request and its fresh Discord context.
+    const start = request.messages.findLastIndex((part) => part.role === "user");
+    const messages = stale ? request.messages.slice(Math.max(0, start)) : [...request.messages];
     if (
       ctx.purpose !== "turn" ||
       session.parent ||
@@ -207,14 +222,22 @@ export const updates = defineHarness({
       auth.attributes.guildId !== guildId ||
       session.auth.steeredBy?.length
     )
-      return request;
-    const messages = [...request.messages];
+      return stale ? { ...request, messages } : request;
     const origin = z.string().max(2400).safeParse(turn.metadata?.origin).data;
     const evidence = z.string().max(6000).safeParse(turn.metadata?.evidence).data;
-    const selected = decodeMemory(turn.metadata?.memory ?? "[]").data;
-    const hits = knowledge
-      .filter((item) => selected?.some((ref) => ref.id === item.id))
-      .map(({ kind, content }) => ({ kind, content }));
+    const relevant = knowledge.filter((item) =>
+      selected.some((ref) => ref.id === item.id && ref.revision === item.revision),
+    );
+    if (stale) {
+      const memory = relevant.map(({ id, revision }) => ({ id, revision }));
+      await sessions.emitData(
+        session.id,
+        projectionKind,
+        { turn: turn.id, memory },
+        { id: "projection-" + turn.id },
+      );
+    }
+    const hits = relevant.map(({ kind, content }) => ({ kind, content }));
     const current = messages.findLastIndex((part) => part.role === "user");
     if ((origin || evidence || hits.length) && current >= 0)
       messages.splice(current, 0, {

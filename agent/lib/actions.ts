@@ -207,7 +207,7 @@ export class ActionStore {
   }
 
   /** Only a successful compare-and-set authorizes a send. A read of 'executing' never does. */
-  async dispatch(input: ActionRequest, check: Recheck, provider: Provider): Promise<Outcome> {
+  async claim(input: ActionRequest, check: Recheck): Promise<Outcome | { reserved: string }> {
     const parsed = request.safeParse(input);
     if (!parsed.success) return fail("invalid");
     const proposal = parsed.data;
@@ -253,9 +253,20 @@ export class ActionStore {
       request.safeParse(input).data?.fingerprint !== proposal.fingerprint
     )
       return this.settle(proposal.id, "executing", { status: "failed" });
-    const response = await Result.tryPromise(() => provider(proposal.id));
+    return { reserved: proposal.id };
+  }
+
+  async dispatch(input: ActionRequest, check: Recheck, provider: Provider): Promise<Outcome> {
+    const claim = await this.claim(input, check);
+    if (!("reserved" in claim)) return claim;
+    const response = await Result.tryPromise(() => provider(claim.reserved));
     const confirmed = Result.isOk(response) ? settlement.safeParse(response.value).data : undefined;
-    return this.settle(proposal.id, "executing", confirmed);
+    return this.settle(claim.reserved, "executing", confirmed);
+  }
+
+  /** Only a previously claimed MCP call may record a provider result. */
+  async finishConnection(call: Call, outcome: unknown) {
+    return this.settle(actionId(call), "executing", settlement.safeParse(outcome).data);
   }
 
   /** Terminal receipts are immutable. Unconfirmed writes require a provider lookup. */

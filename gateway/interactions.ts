@@ -94,6 +94,10 @@ export class Interactions {
 
   #enabled(job: Running, capability?: Approval["capability"]) {
     if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return false;
+    if (capability === "public.create")
+      return channelPolicy(job.parent, this.#config, job.organizer).capabilities.includes(
+        capability,
+      );
     if (capability === "organization.write")
       return (
         job.organizer &&

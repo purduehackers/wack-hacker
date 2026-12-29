@@ -51,7 +51,6 @@ test("Eve offers exactly one public events source and prefers the scoped CMS con
   const discover = dynamicEvaluate(publicEvents);
   const ctx = context();
   expect(await discover(ctx)).toMatchObject({
-    availableInSubagents: false,
     annotations: { readOnlyHint: true },
   });
   expect(await dynamicEvaluate(cms)(ctx)).toBe(wireNull);
