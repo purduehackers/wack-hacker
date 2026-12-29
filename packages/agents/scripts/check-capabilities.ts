@@ -10,6 +10,7 @@ import { InvariantViolated, messageOf } from "@repo/shared/errors";
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { proposalSchema } from "../agent/lib/policy/approval-copy.ts";
 import { capabilityPaths, compareCapabilities } from "./lib/capability-baseline.ts";
 import { readRegistry, subagentsRoot, type Registry } from "./lib/capability-registry.ts";
 import { catalogPrincipal, compareCatalog } from "./lib/catalog-parity.ts";
@@ -30,7 +31,7 @@ function checkInputs({ tools }: Registry) {
   const problems: string[] = [];
   for (const [name, spec] of Object.entries(tools)) {
     const schema = Result.try({
-      try: () => z.toJSONSchema(spec.input, { io: "input", cycles: "throw" }),
+      try: () => z.toJSONSchema(proposalSchema(spec), { io: "input", cycles: "throw" }),
       catch: (cause) => failure(`Cannot serialize ${name} for the model`, cause),
     });
     if (Result.isError(schema)) problems.push(schema.error.message);

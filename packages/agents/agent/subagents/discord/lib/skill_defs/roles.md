@@ -30,7 +30,9 @@ Use when the user wants to create, edit, or delete a role, or assign/remove a ro
 </deleting>
 
 <assigning>
-- Resolve both the member and role before assigning.
+- Resolve the role and all eligible member IDs before calling assign_role or remove_role.
+- Make one call per role and operation with the full deduplicated member_id array (up to 500 per call). Never loop over single-member approvals. Do not extrapolate missing IDs from a count.
+- Name the role and exact audience in approval_action. Put material selection criteria or coverage gaps in approval_subtext. Report actual successes and failures after execution.
 - If the target is the requesting user, use their ID from execution context directly.
 - For other users, use search_members to find the member ID.
 - A member can have multiple roles simultaneously.

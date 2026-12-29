@@ -3,6 +3,7 @@ import { Result } from "better-result";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import { approvalFields } from "../lib/policy/approval-copy.ts";
 import { coreToolFailure } from "../lib/policy/core-tools.ts";
 import { requireScheduleMutationOwner, scheduleMutationApproval } from "../lib/schedule/owner.ts";
 import { getScheduleStore } from "../lib/schedule/store.ts";
@@ -31,6 +32,12 @@ export default defineTool({
     description: z.string().trim().min(1).max(256),
     prompt: z.string().trim().min(1).max(8_000),
     schedule,
+    approval_subtext: approvalFields.approval_subtext.describe(
+      "If useful, describe the message or future work in one short sentence. Never repeat the timing or place. Omit when redundant.",
+    ),
+    approval_action: approvalFields.approval_action.describe(
+      "The action to take when this fires, starting with a lowercase verb. Bold the key object only. Omit location, date, time and recurrence. Discord adds these from the actual schedule.",
+    ),
   }),
   approval: scheduleMutationApproval("schedule_task"),
   async execute({ description, prompt, schedule }, ctx) {

@@ -23,6 +23,7 @@ import { z } from "zod";
 
 import { qualifiedName } from "../catalog/names.ts";
 import { assertToolOutput, type JsonValue } from "../serialization.ts";
+import { providerInput } from "./approval-copy.ts";
 import { authorizeApproval, expectedApproverRole, type ExecutionAuthority } from "./approval.ts";
 import type { DomainToolName, DomainToolRegistry, DomainToolSpec } from "./domain-tools.ts";
 import { decideCapability } from "./engine.ts";
@@ -197,7 +198,13 @@ async function requestSecondPartyApproval<R extends DomainToolRegistry>(
     tool: descriptor.name,
     risk: descriptor.risk,
   });
-  const entry = { adapter, principal, name, input: ctx.toolInput, decidedBy: undefined };
+  const entry = {
+    adapter,
+    principal,
+    name,
+    input: providerInput(ctx.toolInput),
+    decidedBy: undefined,
+  };
   if (Result.isError(stored)) {
     await recordAudit({ ...entry, decision: AuditDecision.Denied });
     return { type: "denied", reason: "Second-party approval policy could not be persisted." };
@@ -223,7 +230,7 @@ async function approvalFor<R extends DomainToolRegistry>(
     adapter,
     principal: principal.value,
     name,
-    input: ctx.toolInput,
+    input: providerInput(ctx.toolInput),
     decidedBy: undefined,
   };
   if (Result.isError(decision) || !decision.value.execute || decision.value.approve === "deny") {
@@ -431,7 +438,7 @@ function bindTools<R extends DomainToolRegistry>(
     approvalResponseForTool: (name: Name, ctx: ApprovalResponseContext) =>
       approvalResponseFor(adapter, capability(name), ctx),
     executeTool: (name: Name, input: unknown, ctx: ToolContext) =>
-      executeToolFor(adapter, name, capability(name), input, ctx),
+      executeToolFor(adapter, name, capability(name), providerInput(input), ctx),
   };
 }
 

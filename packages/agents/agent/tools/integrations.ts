@@ -4,6 +4,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 
 import { INTEGRATION_DOMAINS } from "../lib/catalog/domains.ts";
 import { qualifiedName } from "../lib/catalog/names.ts";
+import { proposalSchema } from "../lib/policy/approval-copy.ts";
 import { guardToolExecution } from "../lib/serialization.ts";
 
 /** Derive permissions on each call. Eve checks the same runtime again when a deferred operation resumes. */
@@ -20,7 +21,7 @@ export async function integrationTools(current: SessionAuthContext | null | unde
             availableInSubagents: false,
             deferred: true,
             description: spec.description,
-            inputSchema: spec.input,
+            inputSchema: proposalSchema(spec),
             approval: {
               request: async (ctx) => await domain.approval(name, ctx),
               response: async (ctx) => await domain.approvalResponse(name, ctx),
