@@ -257,16 +257,18 @@ export async function scheduledText(
   prompt: string,
   at: number,
   model: LanguageModel = "meta/muse-ember-1.1",
+  research?: string,
 ) {
   const generated = await Result.tryPromise(() =>
     generateText({
       model,
       system:
         voice.trim() +
-        "\nWrite the requested Discord post for Purdue Hackers. Return only its text, no mentions. You have no access to private data, live lookups or tools. Return SKIP if the request needs them. Never claim an external action.\n" +
+        "\nWrite the requested Discord post for Purdue Hackers. Return only its text, no mentions. Use only supplied facts and checked calendar evidence for specifics. You have no access to private data, further lookups or tools. Return SKIP if the request needs them. Never claim an external action.\n" +
         publicFacts(at),
       prompt: JSON.stringify({
         prompt,
+        research,
         localTime: new Date(at).toLocaleString("en-US", {
           timeZone: "America/Indiana/Indianapolis",
         }),

@@ -11,6 +11,7 @@ import { quietMs, triggerKey, triggerMatches, type Occurrence } from "../shared/
 import { auditEvent } from "./event-audit.ts";
 
 export interface Evidence {
+  research?: string;
   prompt?: boolean | undefined;
   text: string;
   channel: string;

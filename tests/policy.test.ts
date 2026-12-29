@@ -76,7 +76,7 @@ test("invalid, unknown or unscoped pilot settings fail closed", () => {
     DISCORD_BOT_TOKEN: "fake",
     DISCORD_CHANNEL_IDS: parent,
     ORGANIZER_CHANNEL_IDS: parent,
-    AGENT_URL: "https://example.org",
+    EVE_SERVICE_URL: "https://example.org",
     AGENT_INGRESS_SECRET: "s".repeat(32),
     REDIS_URL: "redis://127.0.0.1",
     WACK_CHANNEL_POLICY: JSON.stringify({ [parent]: policy }),

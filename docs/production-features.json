@@ -872,6 +872,15 @@
     "linear/remove_member_from_platform": ["list_invites", "delete_invite", "suspend_user"]
   },
   "mcpReplacements": {
+    "github/download_artifact": "github__actions_get",
+    "vercel/artifact_exists": "vercel__artifact_query",
+    "vercel/list_custom_environments": "vercel__list_project_custom_environments",
+    "vercel/get_integration_billing_plans": "vercel__list_integration_billing_plans",
+    "vercel/get_integration_configuration_products": "vercel__list_integration_configuration_products",
+    "vercel/get_webhook": "vercel__get_webhooks",
+    "sentry/list_release_commits": "sentry__get_release_details",
+    "sentry/list_release_deploys": "sentry__get_release_details",
+    "sentry/get_metric_alert_rule": "sentry__get_alert_rule",
     "github/get_directory_tree": "github__get_repository_tree",
     "github/get_file_content": "github__get_file_contents",
     "github/list_collaborators": "github__list_repository_collaborators",
@@ -1085,7 +1094,6 @@
     "buffer/idea_groups": "buffer__list_idea_groups",
     "buffer/post_templates": "buffer__list_post_templates",
     "buffer/post_template": "buffer__get_post_template",
-    "shopping/search_products": "serpapi__search",
     "cloudflare/create_destination_address": "cloudflare__execute",
     "cloudflare/create_dns_record": "cloudflare__execute",
     "cloudflare/create_routing_rule": "cloudflare__execute",

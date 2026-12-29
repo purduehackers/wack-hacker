@@ -26,20 +26,34 @@ The baseline is [main at c2fc2816](https://github.com/purduehackers/wack-hacker/
 
 [One Eve agent](../agent/agent.ts) discovers tools through [native connections](../agent/connections/). [The feature inventory](production-features.json) maps old names to provider operations. It records coverage at the interface level. A successful write still requires credentials, a valid destination, approval and a provider receipt.
 
-| Provider                 | Integration                                                        | Local responsibilities                                                                                                 |
-| ------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| Vercel, GitHub, Linear   | Official hosted MCPs                                               | Provider gaps including team and repository administration, environment and domain removal, and cycle dates            |
-| Cloudflare               | Official hosted MCP                                                | Validate Code Mode requests for DNS and email                                                                          |
-| CMS                      | Purdue Hackers CMS MCP                                             | Project the public calendar and upload multipart images                                                                |
-| Discord                  | [Purdue Hackers MCP](https://github.com/purduehackers/discord-mcp) | Prepare media, verify destinations and place roles. The gateway owns announcements, topics and role grants or removals |
-| Notion, Sentry           | Official packaged MCPs with integration credentials                | Database and comment operations, legacy project alert endpoints and organization management                            |
-| Buffer                   | Official hosted MCP                                                | Account checks, analytics, queue management and content planning                                                       |
-| Figma                    | Official hosted MCP with an OAuth access token                     | The REST credential supports file, comment, export and team operations                                                 |
-| Hunter, Resend           | Official hosted MCPs                                               | Independent providers. The 23 custom outreach operations are retired                                                   |
-| Exa, SerpApi             | Official hosted MCPs                                               | Private query checks, gateway search fallback and shopping cart persistence                                            |
-| Finance, Commit Overflow | HCB and Purdue Hackers clients                                     | Treasury queries, profiles, forum ownership and publication                                                            |
+| Provider               | Integration                                                        | Local responsibilities                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| Vercel, GitHub, Linear | Official hosted MCPs                                               | Provider gaps including team and repository administration, environment and domain removal, and cycle dates            |
+| Cloudflare             | Official hosted MCP                                                | Validate Code Mode requests for DNS and email                                                                          |
+| CMS                    | Purdue Hackers CMS MCP                                             | Project the public calendar and upload multipart images                                                                |
+| Discord                | [Purdue Hackers MCP](https://github.com/purduehackers/discord-mcp) | Prepare media, verify destinations and place roles. The gateway owns announcements, topics and role grants or removals |
+| Notion, Sentry         | Official packaged MCPs with integration credentials                | Database and comment operations, legacy project alert endpoints and organization management                            |
+| Buffer                 | Official hosted MCP                                                | Account checks, analytics, queue management and content planning                                                       |
+| Figma                  | Official hosted MCP with an OAuth access token                     | The REST credential supports file, comment, export and team operations                                                 |
+| Hunter, Resend         | Official hosted MCPs                                               | Independent providers. The 23 custom outreach operations are retired                                                   |
+| Exa                    | Official hosted MCP                                                | Private query checks and gateway search fallback                                                                       |
+| Commit Overflow        | Purdue Hackers client                                              | Profiles, forum ownership and publication                                                                              |
 
-The [access map](../agent/lib/providers/policy.ts) assigns privileges to server tool names. The [local operations](../agent/lib/providers/catalog.ts) cover gaps. Neither establishes another agent or session. The hosted servers omit tools when their own scopes do not permit them.
+The [access map](../agent/lib/providers/policy.ts) and [approval policy](../agent/lib/providers/authorization.ts) use the operation and validated arguments. Editing an event with `send` set requires a second organizer. A saved event alone cannot confirm that email went out. The gateway scopes Discord history to the current channel or thread. Eve and the action record can recover a lost acknowledgement from the original call. An unknown result without provider evidence stays quarantined.
+
+### Local operations
+
+The [catalog](../agent/lib/providers/catalog.ts) contains 260 local operations. Short links and media publication use the same approval path. HCB finance, shopping, Amazon product search and custom outreach are retired. Existing account data stays in place.
+
+| Provider | Local | What the MCP covers and where the API is still used                                                                                                                                                           |
+| -------- | ----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub   |    71 | Actions handles artifact downloads. Organization membership, secrets, branch protection, releases, packages and repository settings use the GitHub App.                                                       |
+| Vercel   |    58 | Use the MCP to query artifact hashes and list custom environments, billing plans, configuration products and webhooks. API calls cover removals, checks, logs and network administration.                     |
+| Sentry   |    40 | Release details include recent commits and deploys. Alert details can select metric rules. Organization membership, profiling, metric queries and legacy alert endpoints still use the API.                   |
+| Buffer   |    34 | The MCP covers posts, ideas, templates and channels. Content planning, notes, analytics, queue order, snippets, tags and Instagram audio use GraphQL.                                                         |
+| Figma    |    33 | The OAuth connection covers design context, screenshots and comments. The REST token supports file and team inventory, exports, webhooks and writes. Comment listing falls back to REST when OAuth is absent. |
+
+The remaining 24 cover Linear, Commit Overflow, Notion, CMS uploads and Discord role positioning. An inventory match records a route to a capability. It cannot establish live account access, identical pagination or a successful write.
 
 | Production root capability                  | Devver and remaining differences                                                                                                                                                                              |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

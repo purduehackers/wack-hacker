@@ -31,7 +31,7 @@ import {
   triggered,
   type Occurrence,
 } from "../shared/routines.ts";
-import { auditEvent } from "./event-audit.ts";
+import { auditEvent, checkedNight } from "./event-audit.ts";
 import type { Ledger } from "./ledger.ts";
 import { paint } from "./paint.ts";
 import { needsWork, retry, route, scheduledText } from "./route.ts";
@@ -64,16 +64,19 @@ interface Options {
   audit?: typeof auditEvent;
 }
 
+const nightQuestion =
+  /^(?:when|where|what (?:time|room|day)) (?:is |does )?(?:the )?(?:next |this )?hack\s*night(?: (?:start|happen))?\s*\??$/iu;
 function ambient(message: Message, bot: string) {
   const prompt = message.content.trim();
+  if (!ambientCandidate(message, bot)) return false;
   return (
-    ambientCandidate(message, bot) &&
-    ((question.test(prompt) && technical.test(prompt)) ||
+    nightQuestion.test(prompt) ||
+    (((question.test(prompt) && technical.test(prompt)) ||
       (/\b(?:any ideas|anyone know|could use (?:some )?help|stuck (?:on|with)|can someone help|how (?:can|do) i fix)\b/iu.test(
         prompt,
       ) &&
         technical.test(prompt))) &&
-    !needsWork(prompt)
+      !needsWork(prompt))
   );
 }
 
@@ -365,15 +368,24 @@ export class Initiative {
   }
 
   async #evidence(room: TextChannel, job: Claim): Promise<Evidence> {
-    if (triggerKey(job))
-      return this.#signal(
+    if (triggerKey(job)) {
+      const signal = await this.#signal(
         room,
         { ...job, optOuts: this.#plans()[job.destinationId]?.optOuts ?? [] },
         this.#now(),
         this.#client.user.id,
         this.#audit,
       );
+      if (!signal.prompt || job.routineId !== "reminder" || !/\bhack\s*night\b/iu.test(signal.text))
+        return signal;
+      const research = await checkedNight(room, this.#now());
+      return research ? { ...signal, research } : { text: "", channel: room.id };
+    }
     const text = await investigate(room, job, this.#now(), this.#client.user.id);
+    if (job.routineId === "unanswered-help" && nightQuestion.test(text)) {
+      const research = await checkedNight(room, this.#now());
+      return research ? { text, channel: room.id, research } : { text: "", channel: room.id };
+    }
     return { text, channel: room.id };
   }
 
@@ -447,8 +459,8 @@ export class Initiative {
     if (!this.#current(job)) return store.advance(job, "cancelled", this.#now(), "policy changed");
     const content =
       evidence.prompt && job.routineId === "reminder" && policy.environment === "organizer"
-        ? await scheduledText(evidence.text, job.scheduledAt, this.#model)
-        : await prepare(job, evidence.text, policy, this.#model);
+        ? await scheduledText(evidence.text, job.scheduledAt, this.#model, evidence.research)
+        : (evidence.research ?? (await prepare(job, evidence.text, policy, this.#model)));
     if (!content) return store.advance(job, "skipped", this.#now(), "no useful reply");
     if (!(await store.advance(job, "prepared", this.#now()))) return false;
     return this.#submit(store, job, evidence, content);
@@ -462,6 +474,7 @@ export class Initiative {
       return store.advance(job, "cancelled", this.#now(), "access revoked");
     const fresh = await this.#evidence(room, job);
     if (
+      fresh.research !== evidence.research ||
       fresh.prompt !== evidence.prompt ||
       fresh.text !== evidence.text ||
       fresh.channel !== evidence.channel
@@ -501,6 +514,7 @@ export class Initiative {
     if (parent === "unavailable") return false;
     const current = await this.#evidence(parent, job);
     if (
+      current.research !== evidence.research ||
       current.prompt !== evidence.prompt ||
       current.text !== evidence.text ||
       current.channel !== evidence.channel

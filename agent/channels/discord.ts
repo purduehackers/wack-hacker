@@ -26,6 +26,7 @@ import { artifactReceipts } from "../lib/artifacts.ts";
 import { cancelApprovals, expireReview, pendingApproval, respond } from "../lib/interactions.ts";
 import { captureTurn } from "../lib/memory/capture.ts";
 import { project } from "../lib/progress.ts";
+import { reconcileTurn } from "../lib/providers/reconcile.ts";
 import { answerQuestion, pendingQuestion } from "../lib/question.ts";
 import { changes, answerMemory, updateKind } from "../lib/updates.ts";
 import { prepareUploads } from "../lib/uploads.ts";
@@ -91,6 +92,7 @@ async function completed(
   op: Subject & { session: string },
   progress: Progress,
 ) {
+  await Result.tryPromise(() => reconcileTurn(view, op, task.turnId));
   if (task.outcome === "cancelled")
     return Response.json({ kind: "answer", text: "Stopped.", progress });
   if (task.outcome !== "completed") return Response.json({ kind: "lost" });

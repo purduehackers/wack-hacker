@@ -24,7 +24,6 @@ export { delete_repo_secret } from "./delete_repo_secret.ts";
 export { delete_repo_variable } from "./delete_repo_variable.ts";
 export { delete_repository } from "./delete_repository.ts";
 export { delete_webhook } from "./delete_webhook.ts";
-export { download_artifact } from "./download_artifact.ts";
 export { get_branch_protection } from "./get_branch_protection.ts";
 export { get_environment } from "./get_environment.ts";
 export { get_org_member } from "./get_org_member.ts";

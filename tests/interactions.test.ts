@@ -133,7 +133,7 @@ async function fixture(organizer = true, grant = "memory.review") {
     DISCORD_CHANNEL_IDS: [subject.parent],
     ORGANIZER_CHANNEL_IDS: [subject.parent],
     REDIS_URL: target.href,
-    AGENT_URL: service.server.url.href,
+    EVE_SERVICE_URL: service.server.url.href,
     AGENT_INGRESS_SECRET: service.secret,
   };
   const job: Running = {

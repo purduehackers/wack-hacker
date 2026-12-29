@@ -40,6 +40,12 @@ function category(text: string, requested: boolean, hint?: MemoryKind): MemoryKi
   )
     return "decision";
   if (/^i(?: will|['’]ll| commit to)\s/iu.test(text)) return "commitment";
+  if (
+    /^(?:we (?:fixed|resolved|unblocked|restored) .+ by |the fix (?:was|is) |(?:for|when) .{3,80}, (?:always |first |use |run ))/iu.test(
+      text,
+    )
+  )
+    return "procedure";
   if (!requested) return "discard";
   if (/^i (?:prefer|want my|like my)\s/iu.test(text)) return "preference";
   if (/^(?:i|he|she|they|you|\w+ (?:is a|is an))\s/iu.test(text)) return "discard";
@@ -193,5 +199,5 @@ export async function captureTurn(
   const check = services?.recheck ?? recheckCapability;
   if (!db || !(await check(discordAuth(op), "memory.propose"))) return;
   if (explicit) await capture(op, note, db);
-  for (const call of operations) await captureReceipt(db, op, note.channel, call);
+  for (const call of operations) await captureReceipt(db, op, note.channel, call, note.request);
 }

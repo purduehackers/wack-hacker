@@ -1,13 +1,12 @@
 /** @fileoverview Reuse the slash command's claim and receipt across Eve retries. */
 import { Result } from "better-result";
-import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { recheckCapability, sessionCapability } from "../../shared/access.ts";
-import { createPhackLinkWriter } from "../../shared/core/phack-links.ts";
-import { PHACK_RESERVED_SLUGS, PHACK_SLUG_PATTERN } from "../../shared/core/phack.ts";
-import { wireNull } from "../../shared/wire.ts";
-import { getRedis } from "../lib/providers/shared/redis/client.ts";
+import { recheckCapability, sessionCapability } from "../../../shared/access.ts";
+import { createPhackLinkWriter } from "../../../shared/core/phack-links.ts";
+import { PHACK_RESERVED_SLUGS, PHACK_SLUG_PATTERN } from "../../../shared/core/phack.ts";
+import { defineDomainTool } from "./lib/policy/domain-tools.ts";
+import { getRedis } from "./shared/redis/client.ts";
 const RANDOM_SLUG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const RANDOM_SLUG_LENGTH = 8;
 const RANDOM_SLUG_ATTEMPTS = 5;
@@ -71,10 +70,12 @@ async function randomSlug(token: string, callKey: string, attempt: number): Prom
   return slug;
 }
 
-const link = defineTool({
+export const link = defineDomainTool({
+  access: { risk: "write" },
+  requires: ["PHACK_TOKEN", "REDIS_URL"],
   description:
     "Create a phack.rs short link for an organizer who explicitly requested it. Existing slugs are never overwritten.",
-  inputSchema: createPhackLinkInputSchema,
+  input: createPhackLinkInputSchema,
   async execute(input, ctx) {
     const { session, abortSignal } = ctx;
     const auth = session.auth.current;
@@ -102,12 +103,3 @@ const link = defineTool({
     return { error: "Choose a different slug." };
   },
 });
-export default defineDynamic(({ session }) =>
-  !session.parent &&
-  !session.schedule &&
-  process.env.PHACK_TOKEN &&
-  process.env.REDIS_URL &&
-  sessionCapability(session.auth, "organization.write")
-    ? link
-    : wireNull,
-);

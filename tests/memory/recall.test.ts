@@ -7,6 +7,7 @@ import { panic } from "better-result";
 import { capture } from "../../agent/lib/memory/capture.ts";
 import { readMemories, recall, stillVisible } from "../../agent/lib/memory/recall.ts";
 import { expire, review, reviewProposal, revokeSource } from "../../agent/lib/memory/store.ts";
+import { channelPolicies } from "../../shared/policy.ts";
 import type { Subject } from "../../shared/wire.ts";
 import { configure, fixture } from "./fixture.ts";
 
@@ -71,6 +72,28 @@ test("organizational decisions can flow into a thread but never out of it or to 
   configure(subject.parent, true);
   expect(await recall(downgraded, "soldering", visible, db)).toEqual([]);
   expect(await stillVisible(subject, [common, local], visible, db)).toBe(false);
+});
+
+test("reviewed decisions travel between matching organizer rooms only while source access holds", async () => {
+  const { db, subject } = await fixture();
+  const origin = { ...subject, thread: subject.parent };
+  const ref = await approved(db, origin);
+  const destination = { ...subject, parent: sibling, thread: sibling };
+  const ids = [subject.parent, sibling].join(",");
+  process.env.DISCORD_CHANNEL_IDS = ids;
+  process.env.ORGANIZER_CHANNEL_IDS = ids;
+  const settings = channelPolicies.parse(process.env.WACK_CHANNEL_POLICY);
+  process.env.WACK_CHANNEL_POLICY = JSON.stringify({
+    ...settings,
+    [sibling]: settings[subject.parent],
+  });
+  const check = async (source: { parent?: string | undefined; channel: string }) =>
+    source.parent === origin.parent && source.channel === origin.parent;
+  expect((await recall(destination, "soldering", check, db)).map((hit) => hit.id)).toEqual([
+    ref.id,
+  ]);
+  expect(await stillVisible(destination, [ref], async () => false, db)).toBe(false);
+  expect(await recall({ ...destination, organizer: false }, "soldering", visible, db)).toEqual([]);
 });
 
 test("a member preference belongs to one speaker and conversation", async () => {

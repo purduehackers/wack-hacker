@@ -212,7 +212,7 @@ async function fixture(cleanup: AsyncDisposableStack) {
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_CHANNEL_IDS: [destinationId],
     ORGANIZER_CHANNEL_IDS: [],
-    AGENT_URL: "http://127.0.0.1",
+    EVE_SERVICE_URL: "http://127.0.0.1",
     AGENT_INGRESS_SECRET: crypto.randomUUID(),
     REDIS_URL: target.href,
   };

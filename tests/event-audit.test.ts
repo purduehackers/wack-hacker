@@ -9,7 +9,7 @@ import {
   GuildScheduledEventStatus,
 } from "discord.js";
 
-import { auditEvent } from "../gateway/event-audit.ts";
+import { auditEvent, checkedNight } from "../gateway/event-audit.ts";
 import { guildId } from "../shared/access.ts";
 import { wireNull } from "../shared/wire.ts";
 
@@ -94,6 +94,8 @@ test("equivalent times and room spellings never generate a discrepancy", async (
   const current = { ...listing, entityMetadata: { location: " hive " } };
   const us = async () => Response.json({ docs: [{ ...page, start: "2027-01-15T20:00:00-05:00" }] });
   expect(await auditEvent(room(current), now, us)).toBeUndefined();
+  expect(await checkedNight(room(current), now, us)).toContain("8:00 PM EST in `HIVE`");
+  expect(await checkedNight(room(listing), now, us)).toBeUndefined();
   const wrongDay = {
     ...current,
     scheduledStartTimestamp: listing.scheduledStartTimestamp + 86_400_000,

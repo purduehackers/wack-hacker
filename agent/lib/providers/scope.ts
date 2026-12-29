@@ -80,11 +80,18 @@ const unspecific = new Set([
   "list_teams",
   "get_auth_user",
 ]);
+function credentialField(input: z.JSONType): boolean {
+  if (Array.isArray(input)) return input.some(credentialField);
+  return (
+    input instanceof Object &&
+    Object.entries(input).some(([k, v]) => internal.test(k) || credentialField(v))
+  );
+}
 const internal =
   /^(?:password|apiKey|apiKeyIndex|enableAPIKey|salt|hash|resetPasswordToken|resetPasswordExpiration|sessions|lockUntil|loginAttempts|filePath|overrideLock|overwriteExistingFiles)$/iu;
 /** Retain the originating Discord destination and provider account at dispatch. */
 export async function validScope(
-  { domain, name, spec }: OperationInfo,
+  { domain, name }: OperationInfo,
   input: Input,
   scope: Subject,
   signal: AbortSignal,
@@ -96,7 +103,10 @@ export async function validScope(
         (input.guild_id === undefined || input.guild_id === guildId) &&
         !Object.hasOwn(input, "permissions") &&
         !Object.hasOwn(input, "permission_overwrites") &&
-        inServer(input, signal, spec.access.risk === "read" ? undefined : scope)
+        (name !== "search_messages" ||
+          (Array.isArray(input.channel_id) && input.channel_id.length > 0)) &&
+        (name !== "list_archived_threads" || !input.visibility || input.visibility === "public") &&
+        inServer(input, signal, scope)
       );
     case "github":
       return github(name, input);
@@ -112,11 +122,9 @@ export async function validScope(
       return Result.isOk(await assertAccountScope(signal));
     case "cms":
       return (
-        !Object.keys(input).some((key) => internal.test(key)) &&
+        !credentialField(input) &&
         (!/^(?:update|delete)/u.test(name) || (!!input.id && input.where === undefined))
       );
-    case "serpapi":
-      return object.safeParse(input.params).data?.engine === "amazon";
     default:
       return true;
   }

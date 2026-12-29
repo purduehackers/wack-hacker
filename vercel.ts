@@ -18,7 +18,7 @@ const vercel = await withEve({
       resources: { requests: { memory: "1Gi" } },
       terminationGracePeriodSeconds: 30,
       livenessProbe: { httpGet: { port: 8080, path: "/live" }, initialDelaySeconds: 20 },
-      bindings: [{ type: "service", service: "eve", format: "url", env: "AGENT_URL" }],
+      bindings: [{ type: "service", service: "eve", format: "url", env: "EVE_SERVICE_URL" }],
     },
   },
 });

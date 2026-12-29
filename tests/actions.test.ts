@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { createClient, type Client } from "@libsql/client";
 import { panic, Result } from "better-result";
+import { emptySessionView, foldEvents, type Fact } from "eve/events";
 
 import {
   actionId,
@@ -14,6 +15,10 @@ import {
   type ActionRule,
 } from "../agent/lib/actions.ts";
 import { approvalLifetimeMs } from "../agent/lib/approvals.ts";
+import { operationRequest } from "../agent/lib/providers/authorization.ts";
+import { remote } from "../agent/lib/providers/policy.ts";
+import { reconcileTurn } from "../agent/lib/providers/reconcile.ts";
+import { wireNull } from "../shared/wire.ts";
 
 const principalId = "100000000000000001";
 const other = "100000000000000002";
@@ -380,4 +385,67 @@ test("a new tool call cannot bypass an unknown identical write, even after appro
   expect(value(await store.reconcile(actionId(first), receipt))).toMatchObject(receipt);
   expect(value(await store.dispatch(second, allow, send)).status).toBe("invalidated");
   expect(send).not.toHaveBeenCalled();
+});
+
+test("recovery can settle only the approved CMS send, with no second dispatch", async () => {
+  const { store } = await fixture();
+  const name = "cms__updateEvents";
+  const op = remote.get(name);
+  if (!op) return panic("Missing CMS connection");
+  const { sessionId, turnId, callId, interactionId, expiresAt, destination } = input;
+  const scope = {
+    session: sessionId,
+    organizer: true,
+    owner: principalId,
+    parent: destination,
+    thread: destination,
+    source: other,
+  };
+  const args = { id: "123", send: true };
+  const request = operationRequest(op, scope, args, {
+    sessionId,
+    turnId,
+    callId,
+    interactionId,
+    expiresAt,
+  });
+  expect(value(await store.propose(request, allow)).risk).toBe("high-impact");
+  expect(Result.isError(await store.decide(request, principalId, true, allow))).toBe(true);
+  expect(value(await store.decide(request, other, true, allow)).status).toBe("authorized");
+  const run = mock(async () => ({ status: "unknown" as const }));
+  expect(value(await store.dispatch(request, allow, run)).status).toBe("unknown");
+  async function replay(target: string) {
+    const facts: Fact[] = [
+      {
+        type: "turn.started",
+        data: { turnId, cause: { deliveryId: "message" }, follows: wireNull },
+      },
+      {
+        type: "call.requested",
+        data: {
+          callId,
+          owner: { turnId },
+          capability: { kind: "tool", name },
+          input: { ...args, id: target },
+        },
+      },
+      {
+        type: "call.settled",
+        data: { callId, outcome: "completed", output: { id: target, delivery: { sent: true } } },
+      },
+    ];
+    const view = foldEvents(
+      emptySessionView(),
+      facts.map((item, line) => ({
+        ...item,
+        meta: { at: new Date(line).toISOString(), position: { line, index: 0 } },
+      })),
+    );
+    await reconcileTurn(view, scope, turnId, store);
+    return value(await store.read(request));
+  }
+  expect((await replay("124")).status).toBe("unknown");
+  expect((await replay("123")).providerReceipt).toStartWith("cms:accepted:");
+  expect(value(await store.dispatch(request, allow, run)).status).toBe("confirmed");
+  expect(run).toHaveBeenCalledTimes(1);
 });

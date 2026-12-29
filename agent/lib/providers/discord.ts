@@ -24,8 +24,8 @@ function matches(scope: Destination, channelId: unknown) {
 }
 
 /** Channel, webhook and invite endpoints accept global identifiers without a guild argument. */
-async function inGuild(client: MCPClient, args: Args, signal: AbortSignal, scope?: Destination) {
-  if (scope && !discordDestination(scope, args)) return false;
+async function inGuild(client: MCPClient, args: Args, signal: AbortSignal, scope: Destination) {
+  if (!discordDestination(scope, args)) return false;
   const call = (name: string, input: Args) => discordCall(client, name, input, signal);
   for (const field of ["channel_id", "thread_id", "webhook_channel_id", "parent_id"]) {
     const value = args[field];
@@ -43,7 +43,7 @@ async function inGuild(client: MCPClient, args: Args, signal: AbortSignal, scope
       !z
         .array(webhook)
         .safeParse(result.value.webhooks)
-        .data?.some((h) => h.id === args.webhook_id && (!scope || matches(scope, h.channel_id)))
+        .data?.some((h) => h.id === args.webhook_id && matches(scope, h.channel_id))
     )
       return false;
   }
@@ -54,7 +54,7 @@ async function inGuild(client: MCPClient, args: Args, signal: AbortSignal, scope
       !z
         .array(invite)
         .safeParse(result.value.invites)
-        .data?.some((i) => i.code === args.code && (!scope || matches(scope, i.channel?.id)))
+        .data?.some((i) => i.code === args.code && matches(scope, i.channel?.id))
     )
       return false;
   }
@@ -183,13 +183,13 @@ export async function discordOperations() {
 }
 
 /** Check channel, webhook and invite ownership before calling the MCP. */
-export async function inServer(input: Args, signal: AbortSignal, scope?: Destination) {
+export async function inServer(input: Args, signal: AbortSignal, scope: Destination) {
   if (
     !["channel_id", "thread_id", "webhook_channel_id", "parent_id", "webhook_id", "code"].some(
       (key) => input[key] !== undefined,
     )
   )
-    return !scope || discordDestination(scope, input);
+    return discordDestination(scope, input);
   const result = await withDiscord(signal, async (client) =>
     Result.ok(await inGuild(client, input, signal, scope)),
   );
@@ -219,8 +219,66 @@ export function discordDestination(scope: Destination, input: Args) {
     })
   )
     return false;
-  return ["channel_id", "thread_id", "webhook_channel_id", "parent_id"].every((key) => {
+  return [
+    "channel_id",
+    "thread_id",
+    "webhook_channel_id",
+    "parent_id",
+    "afk_channel_id",
+    "system_channel_id",
+    "rules_channel_id",
+    "public_updates_channel_id",
+    "exempt_channels",
+  ].every((key) => {
     const id = input[key];
-    return id === undefined || matches(scope, id);
+    return (
+      id === undefined ||
+      (Array.isArray(id) ? id.every((value) => matches(scope, value)) : matches(scope, id))
+    );
   });
+}
+
+/** A guild-wide list can contain private channels even when its request has no channel argument. */
+export function visibleDiscord(scope: Destination, output: unknown) {
+  const body = argumentsSchema.safeParse(output).data;
+  if (!body) return Result.err(unconfirmed());
+  const local = (item: unknown) => {
+    const entry = argumentsSchema.safeParse(item).data;
+    return (
+      entry && (matches(scope, entry.id) || (entry.type === 11 && entry.parent_id === scope.parent))
+    );
+  };
+  const message = (item: unknown) =>
+    matches(scope, argumentsSchema.safeParse(item).data?.channel_id);
+  const localRule = (row: unknown) => {
+    const rule = argumentsSchema.safeParse(row).data;
+    return rule && discordDestination(scope, rule);
+  };
+  if (body.rule && !localRule(body.rule)) return Result.err(unconfirmed());
+  if (Array.isArray(body.rules)) body.rules = body.rules.filter(localRule);
+  if (Array.isArray(body.events))
+    body.events = body.events.filter((row) => {
+      const event = argumentsSchema.safeParse(row).data;
+      return event && (event.channel_id == undefined || matches(scope, event.channel_id));
+    });
+  if (body.message && !message(body.message)) return Result.err(unconfirmed());
+  if (Array.isArray(body.messages) && !body.messages.flat().every(message))
+    return Result.err(unconfirmed());
+  if (Array.isArray(body.channels)) body.channels = body.channels.filter(local);
+  if (Array.isArray(body.threads)) {
+    body.threads = body.threads.filter(local);
+    delete body.members;
+  }
+  if (Array.isArray(body.webhooks)) body.webhooks = body.webhooks.filter(message);
+  if (Array.isArray(body.invites))
+    body.invites = body.invites.filter((item) =>
+      local(argumentsSchema.safeParse(item).data?.channel),
+    );
+  if (Array.isArray(body.audit_log_entries)) {
+    body.audit_log_entries = body.audit_log_entries.filter((item) =>
+      matches(scope, argumentsSchema.safeParse(item).data?.target_id),
+    );
+    delete body.users;
+  }
+  return Result.ok(body);
 }

@@ -138,7 +138,7 @@ function transport(inline: boolean) {
           DISCORD_CHANNEL_IDS: event === "retire" ? [] : [parent],
           ORGANIZER_CHANNEL_IDS: [],
           REDIS_URL: url,
-          AGENT_URL: endpoint.url.href,
+          EVE_SERVICE_URL: endpoint.url.href,
           AGENT_INGRESS_SECRET: secret,
         },
         writer,

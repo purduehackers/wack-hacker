@@ -5,6 +5,7 @@ import {
   type DynamicContext,
   type McpClientConnectionDefinition,
 } from "eve/connections";
+import { calls } from "eve/events";
 import { z, json as jsonType } from "zod";
 
 import { sessionCapability } from "../../../shared/access.ts";
@@ -18,7 +19,7 @@ import {
   requester,
 } from "./authorization.ts";
 import { configured, permission } from "./catalog.ts";
-import { mediaTools } from "./discord.ts";
+import { mediaTools, visibleDiscord } from "./discord.ts";
 import { remote } from "./policy.ts";
 import { receipt } from "./receipt.ts";
 import { providerOutput, validScope } from "./scope.ts";
@@ -34,7 +35,11 @@ type Server = Pick<McpClientConnectionDefinition, "url" | "description" | "auth"
 const args = z.record(z.string(), jsonType());
 
 /** Only publish tools this Discord session can actually use. */
-export function connection({ session, turn }: DynamicContext, domain: string, server: Server) {
+export function connection(
+  { session, turn, view }: DynamicContext,
+  domain: string,
+  server: Server,
+) {
   if (session.schedule || session.parent || !sessionCapability(session.auth, "organization.read"))
     return wireNull;
   const allow = methods(session, domain);
@@ -111,27 +116,62 @@ export function connection({ session, turn }: DynamicContext, domain: string, se
         return "reserved" in id ? { status: "allowed" } : rejected;
       },
     },
-    toolCall: {
-      async toModelOutput(output, ctx) {
-        const key = ctx.toolName.includes("__") ? ctx.toolName : domain + "__" + ctx.toolName;
-        const op = remote.get(key);
-
-        if (!op || op.domain !== domain) return failure;
-        const value = providerOutput(op, output);
-        if (permission(op) === "organization.write") {
-          const result =
-            turn &&
-            (await actionStore()?.finishConnection(
-              { sessionId: session.id, turnId: turn.id, callId: ctx.callId },
-              Result.isOk(value) ? receipt(op, domain === "cms" ? value.value : output) : undefined,
-            ));
-          if (!result || Result.isError(result) || result.value.status !== "confirmed")
-            return failure;
-        }
-        return Result.isError(value) ? failure : ctx.defaultModelOutput(value.value);
-      },
-    },
+    toolCall: projection({ session, turn, view }, domain),
   });
+}
+
+function projection(
+  { session, turn, view }: Pick<DynamicContext, "session" | "turn" | "view">,
+  domain: string,
+): NonNullable<McpClientConnectionDefinition["toolCall"]> {
+  return {
+    async toModelOutput(output, ctx) {
+      const key = ctx.toolName.includes("__") ? ctx.toolName : domain + "__" + ctx.toolName;
+      const op = remote.get(key);
+
+      if (!op || op.domain !== domain) return failure;
+      const auth = session.auth.current;
+      const scoped =
+        domain === "discord"
+          ? visibleDiscord(
+              {
+                parent: String(auth?.attributes.channelId),
+                thread: String(auth?.attributes.threadId),
+              },
+              output,
+            ).unwrapOr({ isError: true })
+          : output;
+      const value = providerOutput(op, scoped);
+      if (permission(op) === "organization.write") {
+        const input =
+          turn &&
+          calls(view, { turnId: turn.id }).find(
+            (call) => call.callId === ctx.callId && call.name === op.key,
+          )?.input;
+        const result =
+          turn &&
+          (await actionStore()?.finishConnection(
+            { sessionId: session.id, turnId: turn.id, callId: ctx.callId },
+            Result.isOk(value)
+              ? receipt(op, domain === "cms" ? value.value : output, input)
+              : undefined,
+          ));
+        if (result && Result.isOk(result) && result.value.status === "failed")
+          return {
+            type: "error-text",
+            value: "The provider rejected or cancelled this operation.",
+          };
+        if (!result || Result.isError(result) || result.value.status !== "confirmed")
+          return failure;
+        if (Result.isOk(value))
+          return ctx.defaultModelOutput({
+            evidence: result.value.providerReceipt?.split(":")[1],
+            result: value.value,
+          });
+      }
+      return Result.isError(value) ? failure : ctx.defaultModelOutput(value.value);
+    },
+  };
 }
 
 function methods(session: DynamicContext["session"], domain: string) {

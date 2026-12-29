@@ -20,7 +20,7 @@ import type { PendingProposal } from "../interaction-policy.ts";
 import { operations, configured, permission, type OperationInfo } from "./catalog.ts";
 import { discordOperations, mediaTools } from "./discord.ts";
 import { redactProviderSecrets } from "./lib/policy/provider-redaction.ts";
-import { remote } from "./policy.ts";
+import { blast, remote } from "./policy.ts";
 
 const roles = z.object({ user: z.object({ id: z.string() }), roles: z.array(z.string()) });
 /** Redis and session history cannot establish fresh administrator access. */
@@ -30,9 +30,17 @@ export async function operatorAllowed(
   actor: string,
   read = discordRead,
 ) {
+  const readsMessages =
+    op.domain === "discord" &&
+    ["fetch_messages", "get_message", "search_messages"].includes(op.name);
   if (
     !configured(op) ||
-    !(await recheckCapability(discordAuth({ ...scope, owner: actor }), permission(op), read))
+    !(await recheckCapability(
+      discordAuth({ ...scope, owner: actor }),
+      permission(op),
+      read,
+      readsMessages,
+    ))
   )
     return false;
   if (op.spec.access.minRole !== "admin") return true;
@@ -58,7 +66,12 @@ export function operationRequest(
     tool: "integrations",
     destination: scope.parent,
     revision: 1,
-    risk: op.spec.access.confirm === "second-party" ? "high-impact" : "write",
+    risk:
+      blast(op, input) ||
+      op.spec.access.risk === "destructive" ||
+      op.spec.access.confirm === "second-party"
+        ? "high-impact"
+        : "write",
     args: { operation: op.key, input },
   };
 }
@@ -93,6 +106,9 @@ export async function providerProposal(
     expiresAt,
   });
   const text =
+    (blast(op, json.data)
+      ? "This can email event subscribers. A second organizer must approve.\n"
+      : "") +
     op.domain +
     " / " +
     op.name +

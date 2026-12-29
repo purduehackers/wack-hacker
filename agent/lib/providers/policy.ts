@@ -40,8 +40,9 @@ function allow(provider: string, permissions: Partial<Record<keyof typeof rules,
 allow("buffer", {
   read: `get_account get_channel get_post get_post_template list_assets list_channels list_idea_groups
 list_ideas list_post_templates list_posts`,
-  write: `create_idea create_post create_post_template edit_post update_post_template upload_asset`,
-  adminWrite: `delete_post delete_post_template`,
+  write: `create_idea create_post_template update_post_template upload_asset`,
+  review: `create_post edit_post`,
+  adminReview: `delete_post delete_post_template`,
 });
 
 allow("cloudflare", {
@@ -51,14 +52,13 @@ allow("cloudflare", {
 
 allow("cms", {
   write: `createEmails createEvents createHackNightSessions createMicrogrants createRsvps
-createServiceAccounts createShelter deleteEmails deleteEvents deleteHackNightSessions
-deleteMedia deleteMicrogrants deleteRsvps deleteServiceAccounts deleteShelter updateEmails
-updateEvents updateHackNightSessions updateMicrogrants updateRsvps updateServiceAccounts
-updateShelter`,
+createShelter deleteEmails deleteEvents deleteHackNightSessions
+deleteMedia deleteMicrogrants deleteRsvps deleteShelter updateEmails
+updateEvents updateHackNightSessions updateMicrogrants updateRsvps updateShelter`,
   read: `findEmails findEvents findHackNightSessions findMedia findMicrogrants findRsvps
-findServiceAccounts findShelter`,
-  adminWrite: `createUsers deleteUsers updateUsers`,
-  adminRead: `findUsers`,
+findShelter`,
+  adminReview: `createUsers deleteUsers updateUsers createServiceAccounts deleteServiceAccounts updateServiceAccounts`,
+  adminRead: `findUsers findServiceAccounts`,
 });
 
 allow("discord", {
@@ -67,14 +67,14 @@ get_message get_server_info get_vanity_url list_archived_threads list_auto_mod_r
 list_channels list_emojis list_events list_guild_webhooks list_members list_roles
 list_stickers list_threads list_webhooks search_members search_messages`,
   adminRead: `list_bans list_invites`,
-  write: `add_reaction bulk_delete_messages create_auto_mod_rule create_channel create_emoji
+  write: `add_reaction create_auto_mod_rule create_channel create_emoji
 create_event create_role create_sticker create_thread create_thread_from_message
 create_webhook crosspost_message delete_auto_mod_rule delete_channel delete_emoji delete_event
 delete_message delete_role delete_sticker delete_thread delete_webhook edit_channel edit_emoji
 edit_event edit_message edit_role edit_sticker edit_thread edit_webhook
 follow_announcement_channel pin_message remove_all_reactions remove_reaction set_nickname unpin_message update_auto_mod_rule`,
   adminWrite: `clear_timeout create_invite delete_invite timeout_member unban_member update_guild`,
-  adminReview: `ban_member kick_member`,
+  adminReview: `ban_member kick_member bulk_delete_messages`,
 });
 
 allow("figma", {
@@ -83,8 +83,9 @@ get_variable_defs`,
 });
 
 allow("github", {
-  write: `actions_run_trigger add_issue_comment create_or_update_file create_pull_request
-create_repository delete_file issue_write label_write merge_pull_request projects_write
+  review: `actions_run_trigger merge_pull_request delete_file`,
+  write: `add_issue_comment create_or_update_file create_pull_request
+create_repository issue_write label_write projects_write
 pull_request_review_write update_issue_comment update_pull_request`,
   read: `actions_get actions_list get_commit get_file_contents get_latest_release get_release_by_tag
 get_repository_tree issue_read list_branches list_commits list_issues list_pull_requests
@@ -133,17 +134,10 @@ search_logs search_metrics search_replays search_traces whoami`,
   write: `create_alert_rule update_alert_rule create_dsn update_issue update_project`,
 });
 
-allow("serpapi", {
-  read: `search`,
-});
-
 allow("vercel", {
-  write: `approve_rolling_release_stage assign_alias cancel_deployment complete_rolling_release
-create_global_config create_global_config_token create_project_env create_sdk_key
-delete_session_snapshot edit_project_env extend_session_timeout invalidate_by_src_images
-invalidate_by_tags issue_cert kill_session_command patch_global_config_items pause_project
-remove_record request_promote request_rollback stop_session unpause_project
-update_attack_challenge_mode update_global_config verify_project_domain`,
+  review: `approve_rolling_release_stage assign_alias complete_rolling_release create_global_config_token create_project_env create_sdk_key edit_project_env pause_project remove_record request_promote request_rollback unpause_project update_attack_challenge_mode`,
+  write: `cancel_deployment create_global_config delete_session_snapshot extend_session_timeout invalidate_by_src_images
+invalidate_by_tags issue_cert kill_session_command patch_global_config_items stop_session update_global_config verify_project_domain`,
   read: `artifact_query filter_project_envs get_active_attack_status get_agent_run get_alias
 get_auth_user get_cert_by_id get_configuration get_custom_environment get_deployment
 get_deployment_feature_flags get_deployment_file_contents get_domain get_domain_availability
@@ -158,9 +152,21 @@ list_agent_runs list_aliases list_billing_charges list_deployment_aliases
 list_deployment_events list_deployment_files list_deployments list_domains list_drains
 list_event_types list_feature_flag_sdk_keys list_flag_segments list_flag_versions list_flags
 list_global_config_backups list_global_config_items list_global_config_tokens
-list_global_configs list_integration_configurations list_project_domains
+list_global_configs list_integration_configurations list_project_domains list_integration_billing_plans list_integration_configuration_products list_project_custom_environments
 list_project_route_versions list_project_routes list_projects list_promote_aliases
 list_session_commands list_session_snapshots list_sessions list_supported_tlds
 list_team_flag_settings list_team_flags list_team_members list_teams list_user_events
 read_access_group search_repo search_vercel_documentation`,
 });
+
+/** An email edit can retrigger a previously set send flag. */
+export function blast(op: Pick<OperationInfo, "key">, input: unknown) {
+  if (!/^cms__(?:create|update)(?:Emails|Events)$/u.test(op.key)) return false;
+  const payload = args.safeParse(input).data;
+  const data = args.safeParse(payload?.data).data;
+  const flag = payload?.send || data?.send;
+  return (
+    !!flag ||
+    (op.key === "cms__updateEmails" && payload?.send === undefined && data?.send === undefined)
+  );
+}

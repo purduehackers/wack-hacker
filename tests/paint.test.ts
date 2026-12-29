@@ -52,7 +52,7 @@ test("the pilot can omit organizer channels", () => {
     DISCORD_BOT_TOKEN: "fake",
     DISCORD_BOT_CLIENT_ID: task.owner,
     DISCORD_CHANNEL_IDS: task.parent,
-    AGENT_URL: "https://example.org",
+    EVE_SERVICE_URL: "https://example.org",
     AGENT_INGRESS_SECRET: "x".repeat(32),
     REDIS_URL: "redis://127.0.0.1",
   };

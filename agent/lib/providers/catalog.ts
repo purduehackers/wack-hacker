@@ -6,15 +6,14 @@ import * as buffer from "./buffer/index.ts";
 import * as cms from "./cms/index.ts";
 import * as commitOverflow from "./commit-overflow/index.ts";
 import * as figma from "./figma/index.ts";
-import * as finance from "./finance/index.ts";
 import * as github from "./github/index.ts";
 import { positionRole } from "./lib/discord/roles.ts";
 import type { DomainToolRegistry, DomainToolSpec } from "./lib/policy/domain-tools.ts";
 import * as linear from "./linear/index.ts";
 import { publishMedia } from "./media.ts";
 import * as notion from "./notion/index.ts";
+import { link } from "./phack.ts";
 import * as sentry from "./sentry/index.ts";
-import * as shopping from "./shopping/index.ts";
 import * as vercel from "./vercel/index.ts";
 const registry = {
   discord: { position_role: positionRole },
@@ -22,12 +21,10 @@ const registry = {
   cms,
   "commit-overflow": commitOverflow,
   figma,
-  finance,
   github,
   linear,
   notion,
   sentry,
-  shopping,
   vercel,
 } satisfies Record<string, DomainToolRegistry>;
 
@@ -35,13 +32,11 @@ const credentials = new Map(
   Object.entries({
     cloudflare: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
     hunter: ["HUNTER_API_KEY"],
-    serpapi: ["SERPAPI_API_KEY"],
     resend: ["RESEND_API_KEY"],
     exa: ["EXA_API_KEY"],
     buffer: ["BUFFER_API_KEY", "BUFFER_ORGANIZATION_IDS"],
     cms: ["PAYLOAD_CMS_API_KEY"],
     discord: ["DISCORD_BOT_TOKEN"],
-    finance: ["HCB_ORG_SLUG"],
     figma: ["FIGMA_ACCESS_TOKEN", "FIGMA_TEAM_ID"],
     github: ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_INSTALLATION_ID", "GITHUB_ORG"],
     linear: ["LINEAR_API_KEY"],
@@ -72,6 +67,12 @@ for (const [domain, tools] of Object.entries(registry)) {
 
 /** Public media is a root operation, separate from the provider registry inventory. */
 export const operations = new Map(catalog);
+operations.set("create_phack_link", {
+  key: "create_phack_link",
+  domain: "phack",
+  name: "create_phack_link",
+  spec: link,
+});
 operations.set("publish_media", {
   domain: "media",
   name: "publish_media",
@@ -81,9 +82,10 @@ operations.set("publish_media", {
 
 /** Provider secrets stay on the server. Missing credentials affect only dependent operations. */
 export function configured(
-  { domain, spec }: OperationInfo,
+  { domain, name, spec }: OperationInfo,
   env: Record<string, string | undefined> = process.env,
 ) {
+  if (domain === "figma" && name === "list_comments" && env.FIGMA_MCP_TOKEN?.trim()) return false;
   if (domain === "commit-overflow" && spec.access.risk !== "read") {
     const rooms = env.DISCORD_CHANNEL_IDS;
     if (

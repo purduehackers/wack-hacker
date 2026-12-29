@@ -10,6 +10,7 @@ import {
   type DiscordReader,
   guildId,
   organizerAudience,
+  organizerRole,
   parentChannel,
   recheckCapability,
   roles,
@@ -17,7 +18,38 @@ import {
 import type { SourceCheck } from "../../../shared/memory.ts";
 import { channelIds, discordId } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
-import { parentProject } from "./store.ts";
+import { audience, parentProject } from "./store.ts";
+
+/** An organizer role alone cannot widen a room with extra readers or individual denials. */
+async function sameOrganizers(subject: Subject, parent: string, read: DiscordReader) {
+  const source = { ...subject, parent, thread: parent };
+  if (
+    !subject.organizer ||
+    ![subject, source].every((room) => {
+      const scope = audience(room);
+      return scope !== "off" && scope.kind === "organizers";
+    })
+  )
+    return false;
+  if (!(await recheckCapability(discordAuth(source), "memory.propose", read))) return false;
+  const [from, to] = await Promise.all(
+    [parent, subject.parent].map(
+      async (id) => parentChannel.safeParse(await read("/channels/" + id)).data,
+    ),
+  );
+  if (!from || !to || from.id !== parent || to.id !== subject.parent) return false;
+  const flags = (1n << 10n) | (1n << 16n);
+  const viewers = (entries: typeof from.permission_overwrites) =>
+    entries
+      .filter((e) => e.id !== process.env.DISCORD_BOT_CLIENT_ID && (e.allow | e.deny) & flags)
+      .map((e) => [e.type, e.id, e.allow & flags, e.deny & flags].join("/"))
+      .sort()
+      .join(",");
+  return (
+    from.permission_overwrites.some((e) => e.id === organizerRole && !!(e.allow & 1024n)) &&
+    viewers(from.permission_overwrites) === viewers(to.permission_overwrites)
+  );
+}
 
 // Only original messages and replies can supply evidence. A forward has a different author.
 const message = z.object({
@@ -35,10 +67,11 @@ const message = z.object({
 /** Share only the current access check. A new delivery must refresh roles and both audiences. */
 function checked(subject: Subject, read: DiscordReader, fetchMessage: SourceCheck): SourceCheck {
   let permission: Promise<boolean> | undefined;
+  const parents = new Map<string, Promise<boolean>>();
   return async (ref) => {
     if (
-      (ref.parent && ref.parent !== subject.parent) ||
-      (ref.channel !== subject.parent &&
+      ((!ref.parent || ref.parent === subject.parent) &&
+        ref.channel !== subject.parent &&
         ref.channel !== subject.thread &&
         !parentProject(subject.parent)) ||
       !discordId.safeParse(ref.channel).success ||
@@ -48,6 +81,12 @@ function checked(subject: Subject, read: DiscordReader, fetchMessage: SourceChec
       return false;
     permission ??= recheckCapability(discordAuth(subject), "memory.propose", read);
     if (!(await permission)) return false;
+    if (ref.parent && ref.parent !== subject.parent) {
+      if (ref.channel !== ref.parent) return false;
+      const check = parents.get(ref.parent) ?? sameOrganizers(subject, ref.parent, read);
+      parents.set(ref.parent, check);
+      return (await check) && originalMessage(ref, read);
+    }
     if (
       ref.channel !== subject.parent &&
       ref.channel !== subject.thread &&

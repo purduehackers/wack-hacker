@@ -23,7 +23,7 @@ import { fixture } from "./redis.ts";
 
 const gatewayConfig: Settings = {
   ...config,
-  AGENT_URL: "http://127.0.0.1",
+  EVE_SERVICE_URL: "http://127.0.0.1",
   AGENT_INGRESS_SECRET: "a".repeat(32),
 };
 

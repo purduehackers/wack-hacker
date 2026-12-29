@@ -56,7 +56,9 @@ async function confirmed(db: Client, entry: Evidence, item: MemoryRow) {
       (record.provider === "integration" &&
         record.tool === "integrations" &&
         item.kind === "procedure" &&
-        /^[a-z-]+:[a-f0-9]{64}$/u.test(record.providerReceipt))) &&
+        /^[a-z-]+:(?:(?:created|accepted|delivered|applied):)?[a-f0-9]{64}$/u.test(
+          record.providerReceipt,
+        ))) &&
     record.principalId === item.owner_id &&
     record.destination === item.parent_id &&
     receiptId(record) === entry.source_id

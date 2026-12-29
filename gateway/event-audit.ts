@@ -85,10 +85,11 @@ function whenWhere(at: number, place: string) {
 }
 
 /** Repeated observations of the same discrepancy share one occurrence, even after a restart. */
-async function discrepancy(
+async function compare(
   room: Calendar,
   now: number,
   read: ReadFeed,
+  purpose: "conflict" | "answer",
 ): Promise<Result<{ key: string; text: string } | undefined, EventUnavailable>> {
   if (room.guildId !== guildId) return Result.err(new EventUnavailable());
   const timeout = AbortSignal.timeout(5000);
@@ -117,10 +118,24 @@ async function discrepancy(
   const timeMismatch = Math.floor(webStart / 60_000) !== Math.floor(discordStart / 60_000);
   const roomMismatch =
     webRoom && discordRoom && webRoom.toLowerCase() !== discordRoom.toLowerCase();
-  if (!timeMismatch && !roomMismatch) return Result.ok(undefined);
+  const differs = !!(timeMismatch || roomMismatch);
+  if ((purpose === "conflict") !== differs) return Result.ok(undefined);
   const link = "https://discord.com/events/" + guildId + "/" + listing.id;
   const label = "Hack Night " + version;
   const proposed = whenWhere(webStart, webRoom);
+  if (!differs)
+    return Result.ok({
+      key: listing.id,
+      text:
+        label +
+        " starts on " +
+        whenWhere(webStart, discordRoom && webRoom) +
+        ". <" +
+        page.source +
+        "> <" +
+        link +
+        ">",
+    });
   const text = [
     label + " has conflicting listings.",
     "[Website](<" + page.source + ">) — " + proposed,
@@ -143,6 +158,12 @@ async function discrepancy(
 
 /** An unavailable calendar never warrants a post. A later observation retries both reads. */
 export async function auditEvent(room: Calendar, now: number, read: ReadFeed = fetch) {
-  const result = await discrepancy(room, now, read);
+  const result = await compare(room, now, read, "conflict");
   return result.match({ ok: (finding) => finding, err: () => undefined });
+}
+
+/** Only quote details that agree across the public site and the guild calendar. */
+export async function checkedNight(room: Calendar, now: number, read: ReadFeed = fetch) {
+  const result = await compare(room, now, read, "answer");
+  return result.match({ ok: (finding) => finding?.text, err: () => undefined });
 }

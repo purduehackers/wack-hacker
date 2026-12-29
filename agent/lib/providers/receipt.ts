@@ -6,6 +6,7 @@ import { z, json as jsonType } from "zod";
 
 import type { OperationInfo } from "./catalog.ts";
 import { isString } from "./lib/serialization.ts";
+import { blast } from "./policy.ts";
 
 const object = z.record(z.string(), jsonType());
 type Body = z.output<typeof object>;
@@ -18,7 +19,9 @@ const refused = z.union([
   z.object({
     status: z
       .string()
-      .regex(/^(?:failed|rejected|refused|bounced|pending|unknown|error|still_marked)$/iu),
+      .regex(
+        /^(?:failed|rejected|refused|bounced|cancelled|canceled|undeliverable|suppressed|pending|unknown|error|still_marked)$/iu,
+      ),
   }),
   z.object({ errors: z.array(jsonType()).min(1) }),
   z.object({ failed: z.array(jsonType()).min(1) }),
@@ -147,13 +150,19 @@ function otherReceipt({ domain, key }: Provider, body: Body) {
       return (
         identified(body) || id.safeParse(body.email).success || id.safeParse(body.result).success
       );
+    case "phack":
+      return (
+        (body.status === "created" || body.status === "same") &&
+        z
+          .string()
+          .regex(/^https:\/\/phack\.rs\/[\w-]+$/u)
+          .safeParse(body.url).success
+      );
     case "media":
       return (
         yes.safeParse(body.ok).success &&
         z.url({ protocol: /^https$/u }).safeParse(body.url).success
       );
-    case "shopping":
-      return !!(body.added || body.asin || body.removed || body.cleared);
     case "commit-overflow":
       return (
         yes.safeParse(body.ok).success &&
@@ -167,8 +176,59 @@ function otherReceipt({ domain, key }: Provider, body: Body) {
   }
 }
 
-/** Reject error envelopes and missing evidence even after a successful transport. */
-export function receipt(op: Provider, output: unknown) {
+/** Inspect nested provider delivery results before accepting an outer transport success. */
+function adverse(value: z.JSONType, depth = 0): boolean {
+  if (depth > 12) return true;
+  if (Array.isArray(value)) return value.some((item) => adverse(item, depth + 1));
+  if (!(value instanceof Object)) return false;
+  if (value.error || value.isError || refused.safeParse(value).success) return true;
+  return Object.entries(value).some(([key, child]) => {
+    if (/^(?:permanent_?bounces|bounces|failures|rejected|undelivered)$/iu.test(key))
+      return Array.isArray(child) ? child.length > 0 : !!child;
+    return adverse(child, depth + 1);
+  });
+}
+
+function mail(op: Provider, body: Body, input: unknown) {
+  const delivery = object.safeParse(body.delivery ?? body.result ?? body.data).data ?? body;
+  if (op.domain === "cloudflare") {
+    if (!id.safeParse(delivery.message_id).success) return "unknown";
+    if (Array.isArray(delivery.queued) && delivery.queued.length) return "accepted";
+    return Array.isArray(delivery.delivered) && delivery.delivered.length ? "delivered" : "unknown";
+  }
+  if (op.domain === "cms" && (!input || !blast(op, input))) return "unknown";
+  if (delivery.status === "draft" || z.literal(false).safeParse(delivery.delivered).success)
+    return "unknown";
+  if (delivery.status === "delivered" || yes.safeParse(delivery.delivered).success)
+    return "delivered";
+  if (
+    op.domain === "resend" ||
+    yes.safeParse(delivery.sent).success ||
+    yes.safeParse(delivery.accepted).success
+  )
+    return "accepted";
+  return "unknown";
+}
+
+function effect(op: Provider, body: Body, input: unknown) {
+  if (op.domain === "resend" && op.key.startsWith("resend__send-")) return mail(op, body, input);
+  if (
+    op.domain === "cloudflare" &&
+    (input === undefined ||
+      /\/sending\/send\b/u.test(JSON.stringify(input)) ||
+      object.safeParse(body.result).data?.message_id)
+  )
+    return mail(op, body, input);
+  if (
+    op.domain === "cms" &&
+    (blast(op, input) || (input === undefined && /(?:Emails|Events)$/u.test(op.key)))
+  )
+    return mail(op, body, input);
+  return /(?:^|_)create/iu.test(op.key) ? "created" : "applied";
+}
+
+/** A provider accepting an email does not establish that it reached the recipient. */
+export function receipt(op: Provider, output: unknown, input?: unknown) {
   const data = isString(output)
     ? Result.try((): unknown => JSON.parse(output)).unwrapOr(output)
     : output;
@@ -178,16 +238,25 @@ export function receipt(op: Provider, output: unknown) {
       ? object.safeParse(outer.result).data
       : outer;
   const unknown = { status: "unknown" } as const;
+  if (!body || !outer) return unknown;
   if (
-    !body ||
-    outer?.error ||
-    outer?.isError ||
-    refused.safeParse(outer).success ||
-    !acknowledged(op, body)
+    (op.domain === "resend" &&
+      op.key.startsWith("resend__send-") &&
+      (body.status === "cancelled" || body.status === "canceled" || body.status === "rejected")) ||
+    (op.domain === "phack" && body.status === "exists")
   )
-    return unknown;
+    return { status: "failed" } as const;
+  if (adverse(outer) || !acknowledged(op, body)) return unknown;
+  const target = object.safeParse(input).data?.id;
+  if (op.domain === "cms" && target !== undefined) {
+    const expected = id.safeParse(target).data;
+    const actual = id.safeParse(body.id ?? object.safeParse(body.doc).data?.id).data;
+    if (!expected || expected.toString() !== actual?.toString()) return unknown;
+  }
+  const stage = effect(op, body, input);
+  if (stage === "unknown") return unknown;
   const proof = createHash("sha256")
     .update(JSON.stringify([op.key, body]))
     .digest("hex");
-  return { status: "confirmed", providerReceipt: op.domain + ":" + proof } as const;
+  return { status: "confirmed", providerReceipt: [op.domain, stage, proof].join(":") } as const;
 }

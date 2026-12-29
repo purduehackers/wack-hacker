@@ -124,7 +124,7 @@ export function command(job: Running, stop = false): z.output<typeof operation> 
 /** A binding always points at the agent from the daemon's own deployment. */
 export async function contact(config: Settings, body: z.output<typeof operation>) {
   return Result.tryPromise(async () => {
-    const endpoint = URL.parse("discord", config.AGENT_URL);
+    const endpoint = URL.parse("discord", config.EVE_SERVICE_URL);
     if (!endpoint) return response.safeParse({});
     const res = await fetch(endpoint, {
       method: "POST",

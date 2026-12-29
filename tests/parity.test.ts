@@ -46,7 +46,10 @@ test("the live command shapes and retained production provider inventory match",
   const replacements = new Map(Object.entries(baseline.mcpReplacements));
   const consolidated = new Map(Object.entries(baseline.consolidated));
   for (const [domain, names] of Object.entries(baseline.providers)) {
-    if (domain === "outreach") continue;
+    if (["outreach", "finance", "shopping"].includes(domain)) {
+      expect([...catalog.values()].some((op) => op.domain === domain)).toBe(false);
+      continue;
+    }
     for (const name of names) {
       const key = domain + "/" + name;
       if (domain === "discord" && ["assign_role", "remove_role", "send_message"].includes(name)) {

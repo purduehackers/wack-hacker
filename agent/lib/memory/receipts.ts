@@ -2,6 +2,7 @@
 import type { Client, InStatement } from "@libsql/client";
 import { Result } from "better-result";
 import type { CallObservation } from "eve/events";
+import { json as jsonType } from "zod";
 
 import { guildId } from "../../../shared/access.ts";
 import { effect, effectRequest, type Effect } from "../../../shared/effects.ts";
@@ -10,7 +11,9 @@ import { channelPolicy, discordId } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
 import { ActionStore, type ActionRecord } from "../actions.ts";
 import { mayDecide, request, settlement } from "../approvals.ts";
+import { operationRequest } from "../providers/authorization.ts";
 import { operations } from "../providers/catalog.ts";
+import { redactProviderText } from "../providers/lib/policy/provider-redaction.ts";
 import { remote } from "../providers/policy.ts";
 import { receiptId } from "./evidence.ts";
 import { atomic, audience } from "./store.ts";
@@ -113,12 +116,31 @@ function statements(
   ];
 }
 
+/** Retain the human rationale for review, excluding credentials, addresses and raw provider data. */
+function reviewable(intent: string) {
+  const text = intent.trim().replace(/^<@!?\d+>\s*/u, "");
+  if (
+    text.length > 340 ||
+    redactProviderText(text) !== text ||
+    /https?:|@|[<>{}\x60]|\d{7,}|[a-z0-9_-]{32,}|\b(?:secret|password|token|ignore|keys?|private|personal|email|lol|jk)\b/iu.test(
+      text,
+    )
+  )
+    return "";
+  return /\b(?:because|instead of|so (?:we|that)|to (?:avoid|fix|prevent|reduce|resolve)|from now on|every (?:week|month|friday)|for future)\b/iu.test(
+    text,
+  )
+    ? text
+    : "";
+}
+
 /** The Eve call and durable action must agree. A repeated poll can neither replace nor renew a record. */
 export async function captureReceipt(
   db: Client,
   scope: Subject & { session: string },
   channel: string,
   call: CallObservation,
+  intent = "",
 ) {
   if (call.name !== "organizer_action") {
     const provider = remote.get(call.name) ?? operations.get(call.name);
@@ -147,14 +169,26 @@ export async function captureReceipt(
         item.updatedAt + memoryLimits.reviewMs <= Date.now()
       )
         return false;
-      const note =
-        "For " +
-        provider.domain +
-        " " +
-        provider.name.replaceAll("_", " ") +
-        ", check the target and current permissions, request " +
-        (item.risk === "high-impact" ? "a second organizer's" : "the requester's") +
-        " approval and verify the provider response.";
+      const args = jsonType().safeParse(provider.spec.input.safeParse(call.input).data);
+      if (
+        !args.success ||
+        request.safeParse(operationRequest(provider, scope, args.data, item)).data?.fingerprint !==
+          item.fingerprint
+      )
+        return false;
+      const goal = reviewable(intent);
+      if (!goal) return false;
+      const [, stage, proof] = item.providerReceipt.split(":");
+      if (!proof || !stage || !["accepted", "created", "delivered", "applied"].includes(stage))
+        return false;
+      const note = [
+        provider.domain,
+        provider.name.replaceAll("_", " "),
+        stage,
+        "for this request —",
+        goal,
+      ].join(" ");
+      if (note.length > memoryLimits.content) return false;
       await tx.batch(statements(scope, channel, item, "procedure", note));
       return true;
     });

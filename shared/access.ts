@@ -148,6 +148,7 @@ export async function recheckCapability(
   auth: Credentials,
   name: Capability,
   read: DiscordReader = discordRead,
+  readsMessages = false,
 ): Promise<boolean> {
   const subject = coordinates.safeParse(auth).data;
   if (!subject) return false;
@@ -160,7 +161,7 @@ export async function recheckCapability(
       publicProjectReview(subject.attributes.channelId) &&
       hasCapability(auth, "memory.propose"));
   if (!eligible()) return false;
-  const history = review || name === "history.search" || name === "memory.propose";
+  const history = review || readsMessages || name === "history.search" || name === "memory.propose";
   return (await currentAccess(subject, history, read, review)) && eligible();
 }
 

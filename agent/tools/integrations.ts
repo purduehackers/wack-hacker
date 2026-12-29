@@ -55,10 +55,14 @@ async function execute(op: Operation, input: unknown, ctx: ToolContext) {
   const outcome = await store.dispatch(proposal, check, async () => {
     if (ctx.abortSignal.aborted) return { status: "failed" };
     response = await invoke(op, input, ctx);
-    return Result.isOk(response) ? receipt(op, response.value) : { status: "unknown" };
+    return Result.isOk(response) ? receipt(op, response.value, input) : { status: "unknown" };
   });
   if (Result.isError(outcome)) return failure;
-  return { status: outcome.value.status, result: response?.unwrapOr("No verified output") };
+  return {
+    status: outcome.value.status,
+    evidence: outcome.value.providerReceipt?.split(":")[1],
+    result: response?.unwrapOr("No verified output"),
+  };
 }
 
 function integration(op: Operation) {

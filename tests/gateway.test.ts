@@ -50,7 +50,7 @@ test("gateway health uses an authenticated read outside any human session", asyn
     DISCORD_CHANNEL_IDS: [parent],
     ORGANIZER_CHANNEL_IDS: [],
     REDIS_URL: "redis://127.0.0.1",
-    AGENT_URL: endpoint.url.href,
+    EVE_SERVICE_URL: endpoint.url.href,
     AGENT_INGRESS_SECRET: secret,
   };
   expect(await checkBinding(config)).toBe(true);
@@ -155,7 +155,7 @@ test.skipIf(!url)("replay and recovery produce one terminal thread reply", async
     DISCORD_CHANNEL_IDS: [parent],
     ORGANIZER_CHANNEL_IDS: [],
     REDIS_URL: box.redisUrl,
-    AGENT_URL: endpoint.url.href,
+    EVE_SERVICE_URL: endpoint.url.href,
     AGENT_INGRESS_SECRET: secret,
   };
   const gateway = new Discord(box.client, settings, box.ledger);
@@ -192,7 +192,7 @@ test.skipIf(!url)("a slow Redis reservation cannot extend the nonce window", asy
       DISCORD_CHANNEL_IDS: [parent],
       ORGANIZER_CHANNEL_IDS: [],
       REDIS_URL: box.redisUrl,
-      AGENT_URL: "http://127.0.0.1:3000",
+      EVE_SERVICE_URL: "http://127.0.0.1:3000",
       AGENT_INGRESS_SECRET: crypto.randomUUID(),
     },
     box.ledger,

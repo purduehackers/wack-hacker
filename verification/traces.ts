@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 
 import { initialTransition, transition, type AnyStateMachine } from "xstate";
 
-import { discordDestination } from "../agent/lib/providers/discord.ts";
+import { mayDecide } from "../agent/lib/approvals.ts";
+import { operationRequest } from "../agent/lib/providers/authorization.ts";
+import { discordDestination, visibleDiscord } from "../agent/lib/providers/discord.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
 import { receipt as providerReceipt } from "../agent/lib/providers/receipt.ts";
 import { pendingCard, repaint, type PaintEvent } from "../gateway/paint.ts";
@@ -236,26 +238,60 @@ function lostAudience() {
   );
 }
 
-/** Role loss invalidates the operation while the turn stays active. Cancellation removes the turn. */
+const room = { parent: "100000000000000001", thread: "100000000000000002" };
+const scope = {
+  organizer: true,
+  ...room,
+  owner: "100000000000000003",
+  source: "100000000000000004",
+};
+const ids = { sessionId: "s", turnId: "t", callId: "c", interactionId: "i", expiresAt: 1 };
+
+/** Replay provider acknowledgements through the effect machine, including conflicting nested evidence. */
 function providerPaths() {
-  const op = remote.get("resend__send-email");
-  assert.ok(op);
-  return [
-    { id: "test", sent: false },
-    { id: "test", sent: true },
-  ].map((body) => {
-    const result = providerReceipt(op, body);
-    assert.equal(result.status, body.sent ? "confirmed" : "unknown");
+  const email = "resend__send-email";
+  const cms = "cms__updateEvents";
+  const cloud = "cloudflare__execute";
+  const cases = [
+    [email, { id: "test", sent: false }, "unknown"],
+    [email, { id: "test", sent: true }, "accepted"],
+    [email, { id: "test", status: "cancelled" }, "failed"],
+    [email, { id: "test", status: "delivered" }, "delivered"],
+    [cms, { id: "test", delivery: { sent: false } }, "unknown"],
+    [cms, { id: "test" }, "unknown"],
+    [cms, { id: "test", delivery: { sent: true } }, "accepted"],
+    [
+      cloud,
+      { success: true, result: { message_id: "test", delivered: ["a"], permanent_bounces: ["b"] } },
+      "unknown",
+    ],
+    [cloud, { success: true, result: { message_id: "test", queued: ["a"] } }, "accepted"],
+  ] as const;
+  return cases.map(([key, body, expected]) => {
+    const op = remote.get(key);
+    assert.ok(op);
+    const args = { send: true, id: "test" };
+    const proposal = operationRequest(op, scope, args, ids);
+    assert.equal(proposal.risk, "high-impact");
+    assert.ok(!mayDecide(proposal, scope.owner) && mayDecide(proposal, scope.source));
+    const result = providerReceipt(op, body, args);
+    assert.equal(
+      result.status === "confirmed" ? result.providerReceipt.split(":")[1] : result.status,
+      expected,
+    );
     const path = phases(
       action,
       "submit",
       "approve",
       "dispatch",
-      result.status === "confirmed" ? "confirm" : "timeout",
+      result.status === "confirmed" ? "confirm" : result.status === "failed" ? "fail" : "timeout",
     );
     return via(
       path.map((state, index) => ({
         ...state,
+        risk: proposal.risk,
+        policy: "second-party",
+        approver: index >= 2 ? "peer" : "none",
         receipt: index === 4 && result.status === "confirmed",
       })),
       "Evaluate",
@@ -266,20 +302,28 @@ function providerPaths() {
   });
 }
 function verifyDiscordPolicy() {
-  const room = { parent: "100000000000000001", thread: "100000000000000002" };
   assert.ok(discordDestination(room, { channel_id: room.parent }));
   assert.ok(!discordDestination(room, { channel_id: room.thread, topic: "bypass" }));
   assert.ok(
     !discordDestination(room, { actions: [{ metadata: { channel_id: "100000000000000007" } }] }),
   );
+  const other = "100000000000000007";
+  assert.ok(!discordDestination(room, { channel_id: [room.thread, other] }));
+  assert.deepEqual(
+    visibleDiscord(room, { channels: [{ id: other }, { id: room.parent }] }).unwrapOr({}),
+    { channels: [{ id: room.parent }] },
+  );
+  assert.ok(!visibleDiscord(room, { messages: [{ channel_id: other }] }).isOk());
+  const edit = remote.get("cms__updateEvents");
+  const bulk = remote.get("discord__bulk_delete_messages");
+  assert.ok(edit && bulk);
+  assert.equal(operationRequest(edit, scope, { id: "1", title: "update" }, ids).risk, "write");
+  assert.equal(
+    operationRequest(edit, scope, { id: "1", data: { send: true } }, ids).risk,
+    "high-impact",
+  );
+  assert.equal(operationRequest(bulk, scope, { channel_id: room.parent }, ids).risk, "high-impact");
   for (const kind of ["grant", "revoke"] as const) {
-    const scope = {
-      organizer: true,
-      ...room,
-      owner: "100000000000000003",
-      source: "100000000000000004",
-    };
-    const ids = { sessionId: "s", turnId: "t", callId: "c", interactionId: "i", expiresAt: 1 };
     const op = effectRequest(
       scope,
       { kind, roleId: "100000000000000005", memberId: "100000000000000006" },
