@@ -161,17 +161,30 @@ function sourceRoom(client: Client<true>, job: Received | Ready) {
   const original = room.messages.cache.get(job.source);
   if (!original || original.author?.id !== job.owner || original.channelId !== job.channel)
     return defer;
-  return { kind: "active", room } as const;
+  return { kind: "active", room, original } as const;
 }
 
 /** Re-read the original messages. Edits must not replace a queued command or its attachments. */
 export async function loadRequest(client: Client<true>, job: Received | Ready) {
   const active = sourceRoom(client, job);
-  const [scope, source] = await Promise.all([
+  // A live conversation needs both memberships. Fetch them in the same
+  // round trip without adding a bot lookup to greetings or controls.
+  const current =
+    active.kind === "active" && job.branch
+      ? input(active.original, job.parent, client.user.id)
+      : undefined;
+  const [scope, source, self] = await Promise.all([
     refreshAccess(client, job.channel, job.parent, job.owner),
     active.kind === "active" &&
       Result.tryPromise(() =>
         active.room.messages.fetch({ message: job.source, force: true, cache: false }),
+      ),
+    current &&
+      control(current.text) === "other" &&
+      social(current.text).kind === "decide" &&
+      active.kind === "active" &&
+      Result.tryPromise(() =>
+        active.room.guild.members.fetch({ user: client.user.id, force: true }),
       ),
   ]);
   if (scope.isOk() && scope.value !== "ignore" && source && source.isErr())
@@ -211,7 +224,14 @@ export async function loadRequest(client: Client<true>, job: Received | Ready) {
         .filter(Boolean)
         .join("\n");
       const files = messages.flatMap((msg) => collectFiles(msg.attachments.values()));
-      return { ...value, message: first, inputs, text, files };
+      return {
+        ...value,
+        message: first,
+        inputs,
+        text,
+        files,
+        self: self && self.isOk() ? self.value : undefined,
+      };
     }),
   );
 }

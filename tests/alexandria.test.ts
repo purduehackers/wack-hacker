@@ -141,7 +141,10 @@ test("Eve discovers a configured organizer-only tool, with no impersonation by s
   const evaluate = dynamicEvaluate(connection);
   const ctx = context();
   const selected = await evaluate(ctx);
-  expect(selected).toMatchObject({ tools: { allow: ["alexandria"] } });
+  expect(selected).toMatchObject({
+    instanceKey: "alexandria:" + ctx.session.id,
+    tools: { allow: ["alexandria"] },
+  });
   expect(JSON.stringify(selected)).not.toContain(archiveToken);
   const member = discordAuth({ ...pilot, organizer: false });
   for (const current of [member, wireNull, { ...organizer, principalType: "routine" }]) {

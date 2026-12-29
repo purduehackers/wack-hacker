@@ -20,6 +20,7 @@ export default defineDynamic(({ session }) => {
     url: "https://alexandria.purduehackers.com/api/mcp",
     description:
       "Find original Discord messages in this organizer channel and current thread. Use investigate with a question, or lexical, search, discover, context and related.",
+    instanceKey: "alexandria:" + session.id,
     protocolVersionDiscovery: false,
     auth: { getToken: async () => ({ token }) },
     tools: { allow: ["alexandria"] },

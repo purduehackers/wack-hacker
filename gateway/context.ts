@@ -263,9 +263,9 @@ export async function conversation(
 }
 
 /** Reuse intake checks only for the same live message. Recovery and delivery check access again. */
-async function scope(client: Client<true>, job: Request, data?: RequestData) {
+function fresh(client: Client<true>, job: Request, data?: RequestData) {
   const now = Date.now();
-  if (
+  return (
     data &&
     data.message.client === client &&
     data.message.id === job.source &&
@@ -274,9 +274,7 @@ async function scope(client: Client<true>, job: Request, data?: RequestData) {
     data.member.id === job.owner &&
     data.checkedAt <= now &&
     now - data.checkedAt < 1500
-  )
-    return Result.ok(data);
-  return refreshAccess(client, job.channel, job.parent, job.owner);
+  );
 }
 
 /** A public thread can use its parent's history. Other branches cannot read the thread. */
@@ -307,9 +305,10 @@ export async function evidence(
   if (!recent.length && !anchor && !scan) return "";
   const result = await Result.tryPromise(async () => {
     const lookup = { user: client.user.id, force: true };
+    const checked = data && fresh(client, job, data) ? data : undefined;
     const [current, self] = await Promise.all([
-      scope(client, job, data),
-      client.guilds.cache.get(guildId)?.members.fetch(lookup),
+      checked ? Result.ok(checked) : refreshAccess(client, job.channel, job.parent, job.owner),
+      checked?.self ?? client.guilds.cache.get(guildId)?.members.fetch(lookup),
     ]);
     if (Result.isError(current) || current.value === "ignore") return "";
     const { home: parent, room, member: speaker } = current.value;
