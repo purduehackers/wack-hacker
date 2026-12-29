@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { approvalPrompt } from "@repo/shared/approval";
 import { sliceText } from "@repo/shared/text";
 import type {
   RenderAuthorization,
@@ -153,6 +154,13 @@ export function approvalKey(id: string): string {
   return "approval:" + createHash("sha256").update(id).digest("base64url");
 }
 
+/** Old deployments keep their sessions. Interpret their redacted previews without exposing JSON. */
+export function permissionText(request: RenderInputRequest) {
+  if (!request.toolName || !/^Approve (?:[^?\n]+)\?$/iu.test(request.prompt.trim()))
+    return request.prompt;
+  return approvalPrompt(request.toolName, request.inputPreview);
+}
+
 function approvalCard(intent: RenderIntent, request: RenderInputRequest): APIContainerComponent {
   const options = request.options ?? [];
   const buttons: APIButtonComponentWithCustomId[] = [];
@@ -166,7 +174,7 @@ function approvalCard(intent: RenderIntent, request: RenderInputRequest): APICon
       label: id === "deny" ? "Cancel" : "Approve",
     });
   }
-  const lines = request.prompt.split("\n").filter(Boolean);
+  const lines = permissionText(request).split("\n").filter(Boolean);
   if (request.approvalMode === "second-party")
     lines.push(`-# Requires a different ${request.approverMinRole ?? "organizer"}.`);
   return {
