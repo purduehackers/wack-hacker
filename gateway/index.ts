@@ -9,6 +9,7 @@ import { Community } from "./community/runtime.ts";
 import { Discord } from "./discord.ts";
 import { Ledger } from "./ledger.ts";
 import { settings, type Settings } from "./settings.ts";
+import { checkBinding } from "./work.ts";
 
 /** Stop intake first. A listener can still launch a background operation before it settles. */
 export class GatewayDrain {
@@ -106,6 +107,10 @@ async function listen(
   console.info("Discord ready", {
     bot: client.user.id,
     channels: config.DISCORD_CHANNEL_IDS.length,
+  });
+  void tasks.track(async () => {
+    if (await checkBinding(config)) console.info("Eve binding verified");
+    else console.warn("Eve binding check failed");
   });
   let pending = true;
   client.on(Events.InteractionCreate, (interaction) => {

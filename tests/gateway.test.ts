@@ -7,6 +7,7 @@ import { ChannelType, Client, Message, type MessageCreateOptions } from "discord
 
 import { Discord } from "../gateway/discord.ts";
 import { Ledger } from "../gateway/ledger.ts";
+import { checkBinding } from "../gateway/work.ts";
 import { guildId } from "../shared/access.ts";
 import { operation } from "../shared/wire.ts";
 
@@ -14,6 +15,49 @@ const bot = "100000000000000001";
 const parent = "100000000000000002";
 const source = "100000000000000003";
 const url = process.env.REDIS_TEST_URL;
+
+test("gateway health uses an authenticated read outside any human session", async () => {
+  const secret = crypto.randomUUID();
+  const seen: string[] = [];
+  using endpoint = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.headers.get("authorization") !== "Bearer " + secret)
+        return new Response("Unauthorized", { status: 401 });
+      const body = await Result.tryPromise(() => request.json());
+      const parsed = operation.safeParse(Result.isOk(body) ? body.value : {});
+      if (!parsed.success) return new Response("Bad input", { status: 400 });
+      const probe = parsed.data;
+      seen.push(probe.action);
+      expect(probe).toEqual({
+        action: "read",
+        source: bot,
+        owner: bot,
+        parent: bot,
+        thread: bot,
+        organizer: false,
+        session: "binding-check",
+      });
+      return Response.json(
+        seen.length === 1 ? { kind: "lost" } : { kind: "pending", session: "other" },
+      );
+    },
+  });
+  const config = {
+    DISCORD_BOT_TOKEN: "fixture",
+    DISCORD_BOT_CLIENT_ID: bot,
+    DISCORD_CHANNEL_IDS: [parent],
+    ORGANIZER_CHANNEL_IDS: [],
+    REDIS_URL: "redis://127.0.0.1",
+    AGENT_URL: endpoint.url.href,
+    AGENT_INGRESS_SECRET: secret,
+  };
+  expect(await checkBinding(config)).toBe(true);
+  expect(await checkBinding(config)).toBe(false);
+  expect(await checkBinding({ ...config, AGENT_INGRESS_SECRET: crypto.randomUUID() })).toBe(false);
+  expect(seen).toEqual(["read", "read"]);
+});
 
 function fixture() {
   const target = url && URL.parse(url);

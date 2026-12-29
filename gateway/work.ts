@@ -139,6 +139,21 @@ export async function contact(config: Settings, body: z.output<typeof operation>
   });
 }
 
+/** Check the authenticated service binding without sending a turn. A bot ID cannot be a text channel. */
+export async function checkBinding(config: Settings) {
+  const bot = config.DISCORD_BOT_CLIENT_ID;
+  const probe = await contact(config, {
+    action: "read",
+    source: bot,
+    owner: bot,
+    parent: bot,
+    thread: bot,
+    organizer: false,
+    session: "binding-check",
+  });
+  return Result.isOk(probe) && probe.value.success && probe.value.data.kind === "lost";
+}
+
 function sameTurn(job: Running, receipt: { session: string; turn?: string | undefined }) {
   return job.session === receipt.session && (!job.turn || job.turn === receipt.turn);
 }

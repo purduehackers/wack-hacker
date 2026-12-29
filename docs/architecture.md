@@ -1,6 +1,6 @@
 # Wack in a multiplayer Discord server
 
-The [Bun gateway](../gateway/index.ts) connects to Discord and holds the only writer lease. Eve runs substantial work in the same Vercel project. The [deployment binding](../vercel.ts) sends gateway requests to its own release. The web service and gateway share configuration. Keep the pilot bot, Redis namespace and Turso database separate from the main bot.
+The [Bun gateway](../gateway/index.ts) connects to Discord and holds the only writer lease. Eve runs substantial work in the same Vercel project. The [deployment binding](../vercel.ts) sends gateway requests to its own release. The web service and gateway share configuration. Keep the pilot bot, Redis namespace and Turso database separate from the main bot. After login the gateway reads an impossible channel address through its deployment binding. The “Eve binding verified” log confirms the shared secret and private route without opening a session. The public alias does not expose `/discord`.
 
 ## A turn in the room
 
@@ -65,7 +65,7 @@ A default deployment has no routines. Use allowed text channels with live inline
 | commitment-due      | Project or organizer               | Validate an explicit due time, active memory revision and source.                                                       |
 | reminder            | Organizer                          | Recheck the approved schedule, owner, occurrence, destination and revision.                                             |
 
-The [five-minute schedule](../agent/schedules/routines.ts) queues eligible occurrences and recovers stale approvals. The gateway checks the audience, relevance, budget, policy revision and lease again before sending. A human can still reply between the final Discord read and send. An unacknowledged submission stays unknown.
+The [minute schedule](../agent/schedules/routines.ts) queues eligible occurrences and recovers stale approvals. The gateway checks the audience, relevance, budget, policy revision and lease again before sending. A human can still reply between the final Discord read and send. An unacknowledged submission stays unknown.
 
 The [community schedule](../agent/schedules/community.ts) sends a minute tick through Upstash REST to the gateway’s Redis database. The elected gateway claims eligible jobs for each Indianapolis minute. [Community ownership](community-migration.md) is configured separately from conversational initiative.
 
