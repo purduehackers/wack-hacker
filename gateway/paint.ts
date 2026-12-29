@@ -170,8 +170,9 @@ export function reviewCard(approval: Approval): MessageCreateOptions {
   const content = title + format + "\n```\n" + quoted + "\n```";
   if (content.length <= 2000) options.content = content;
   else {
-    options.content = title + " Review the full text in the attachment.";
-    options.files = [{ name: "review.json", attachment: Buffer.from(quoted) }];
+    options.content = title + format + " Review the full text in the attachment.";
+    const name = format ? "review.json" : "review.txt";
+    options.files = [{ name, attachment: Buffer.from(quoted) }];
   }
   return options;
 }

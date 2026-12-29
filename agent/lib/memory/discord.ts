@@ -4,15 +4,20 @@ import type { Client } from "discord.js";
 import { z } from "zod";
 
 import {
+  botIdentity,
   discordAuth,
   discordRead,
   type DiscordReader,
   guildId,
+  organizerAudience,
+  parentChannel,
   recheckCapability,
+  roles,
 } from "../../../shared/access.ts";
 import type { SourceCheck } from "../../../shared/memory.ts";
-import { discordId } from "../../../shared/policy.ts";
+import { channelIds, discordId } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
+import { parentProject } from "./store.ts";
 
 // Only original messages and replies can supply evidence. A forward has a different author.
 const message = z.object({
@@ -32,14 +37,76 @@ function checked(subject: Subject, read: DiscordReader, fetchMessage: SourceChec
   let permission: Promise<boolean> | undefined;
   return async (ref) => {
     if (
-      (ref.channel !== subject.parent && ref.channel !== subject.thread) ||
+      (ref.parent && ref.parent !== subject.parent) ||
+      (ref.channel !== subject.parent &&
+        ref.channel !== subject.thread &&
+        !parentProject(subject.parent)) ||
+      !discordId.safeParse(ref.channel).success ||
       !discordId.safeParse(ref.source).success ||
       !discordId.safeParse(ref.owner).success
     )
       return false;
     permission ??= recheckCapability(discordAuth(subject), "memory.propose", read);
     if (!(await permission)) return false;
-    return fetchMessage(ref);
+    if (
+      ref.channel !== subject.parent &&
+      ref.channel !== subject.thread &&
+      !(await publicSibling(subject.parent, ref.channel, read))
+    )
+      return false;
+    return fetchMessage({ channel: ref.channel, owner: ref.owner, source: ref.source });
+  };
+}
+
+const publicThread = z.object({
+  id: discordId,
+  type: z.literal(11),
+  guild_id: z.literal(guildId),
+  parent_id: discordId,
+});
+
+async function publicSibling(parent: string, channel: string, read: DiscordReader) {
+  const result = await Result.tryPromise(() => read("/channels/" + channel));
+  if (Result.isError(result)) return false;
+  const source = publicThread.safeParse(result.value).data;
+  return source?.parent_id === parent && source.id === channel;
+}
+
+/** Verify the destination class independently of any individual caller's authority. */
+export async function audienceCheck(parent: string, read: DiscordReader = discordRead) {
+  const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
+  const allowed = channelIds.safeParse(process.env.DISCORD_CHANNEL_IDS).data;
+  const expected = discordId.safeParse(process.env.DISCORD_BOT_CLIENT_ID).data;
+  if (!expected || !restricted || !allowed?.includes(parent)) return false;
+  const [identity, room, permissions] = await Promise.all([
+    read("/users/@me"),
+    read("/channels/" + parent),
+    read("/guilds/" + guildId + "/roles"),
+  ]);
+  const source = parentChannel.safeParse(room).data;
+  const guildRoles = roles.safeParse(permissions).data;
+  if (botIdentity.safeParse(identity).data?.id !== expected || source?.id !== parent || !guildRoles)
+    return false;
+  const entries = source.permission_overwrites;
+  if (restricted.includes(parent)) return organizerAudience(entries, guildRoles, expected, parent);
+  const everyone = guildRoles.find((entry) => entry.id === guildId);
+  if (!everyone) return false;
+  const overwrite = entries.find((entry) => entry.id === guildId && entry.type === 0);
+  const flags = (everyone.permissions & ~(overwrite?.deny ?? 0n)) | (overwrite?.allow ?? 0n);
+  const required = (1n << 10n) | (1n << 16n);
+  return (flags & required) === required;
+}
+
+/** A routine has no human principal. Check the source audience afresh for each pass. */
+export function scheduledSourceCheck(read: DiscordReader = discordRead): SourceCheck {
+  const permissions = new Map<string, Promise<boolean>>();
+  return async (ref) => {
+    const parent = discordId.safeParse(ref.parent).data;
+    if (!parent) return false;
+    const check = permissions.get(parent) ?? audienceCheck(parent, read);
+    permissions.set(parent, check);
+    const result = await Result.tryPromise(() => check);
+    return Result.isOk(result) && result.value && originalMessage(ref, read);
   };
 }
 
@@ -50,6 +117,12 @@ function matches(ref: Parameters<SourceCheck>[0], input: unknown) {
 
 /** Scheduled consolidation can verify an exact message with the bot's own access and no assumed member role. */
 export async function originalMessage(ref: Parameters<SourceCheck>[0], read = discordRead) {
+  if (
+    ref.parent &&
+    ref.channel !== ref.parent &&
+    !(await publicSibling(ref.parent, ref.channel, read))
+  )
+    return false;
   const fetched = await Result.tryPromise(() =>
     read("/channels/" + ref.channel + "/messages/" + ref.source),
   );
@@ -104,6 +177,8 @@ export function sourceCheck(
     rooms ??= visibleRooms(client, subject);
     const visible = await rooms;
     if (Result.isError(visible)) return false;
+    if (visible.value.length && ref.channel !== subject.parent && ref.channel !== subject.thread)
+      return originalMessage(ref, read);
     const room = visible.value.find((item) => item.id === ref.channel);
     if (!room) return false;
     const fetched = await Result.tryPromise(() =>

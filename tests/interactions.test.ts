@@ -1,6 +1,8 @@
 /** @fileoverview Real Redis leases, simulated Discord buttons and a loopback Eve channel. */
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { join } from "node:path";
 
+import { createClient } from "@libsql/client";
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import {
@@ -10,11 +12,15 @@ import {
   MessageFlags,
 } from "discord.js";
 
+import * as actions from "../agent/lib/actions.ts";
+import * as transport from "../gateway/effect-provider.ts";
 import { Interactions } from "../gateway/interactions.ts";
 import { Ledger } from "../gateway/ledger.ts";
 import type { Settings } from "../gateway/settings.ts";
 import type { Running } from "../gateway/work.ts";
 import { guildId } from "../shared/access.ts";
+import * as access from "../shared/access.ts";
+import { effectPrompt, effectRequest } from "../shared/effects.ts";
 import { type Approval, decision, type Decision } from "../shared/wire.ts";
 
 const url = process.env.REDIS_TEST_URL;
@@ -111,7 +117,7 @@ function click(actor = subject.owner, choice = "approve") {
   };
 }
 
-async function fixture(organizer = true) {
+async function fixture(organizer = true, grant = "memory.review") {
   const target = url && URL.parse(url);
   if (!target || target.protocol !== "redis:" || target.hostname !== "127.0.0.1")
     return panic("Use a disposable loopback REDIS_TEST_URL");
@@ -146,8 +152,7 @@ async function fixture(organizer = true) {
       room.client,
       settings,
       ledger,
-      async (auth, capability) =>
-        !!auth && !denied.has(auth.principalId) && capability === "memory.review",
+      async (auth, capability) => !!auth && !denied.has(auth.principalId) && capability === grant,
     );
   }
   return {
@@ -473,3 +478,116 @@ review("a late poll cannot publish a card for a turn that has retired", async ()
   await worker.sync(box.job, proposal, 1);
   expect(box.posts).toHaveLength(0);
 });
+
+async function operations(cleanup: DisposableStack) {
+  const db = createClient({ url: "file::memory:" });
+  cleanup.defer(() => db.close());
+  for (const migration of ["0004_operations.sql", "0008_effects.sql"])
+    await db.executeMultiple(
+      await Bun.file(join(import.meta.dir, "../migrations", migration)).text(),
+    );
+  const clock = { now: Date.now() };
+  const store = new actions.ActionStore(db, () => clock.now);
+  const repository = spyOn(actions, "actionStore").mockReturnValue(store);
+  cleanup.defer(() => repository.mockRestore());
+  return { db, clock, store };
+}
+
+for (const interruption of ["lost provider reply", "lost SQL receipt"])
+  review(
+    "an approved announcement survives a writer handoff and reconciles a " + interruption,
+    async () => {
+      await using box = await fixture(true, "organization.write");
+      using cleanup = new DisposableStack();
+      box.settings.WACK_MEMORY_REVIEW = "0";
+      box.settings.WACK_CHANNEL_POLICY = {
+        [subject.parent]: {
+          environment: "organizer",
+          memory: "ephemeral",
+          initiative: "off",
+          capabilities: ["organization.write"],
+          cooldownSeconds: 0,
+          dailyBudget: 0,
+        },
+      };
+      const { db, clock, store } = await operations(cleanup);
+      const payload = { kind: "announce", content: "Bring prototyping supplies." } as const;
+      const request = effectRequest(subject, payload, {
+        sessionId: subject.session,
+        turnId: subject.turn,
+        callId: "call",
+        interactionId: "button",
+        expiresAt: clock.now + 90_000,
+      });
+      const id = actions.actionId(request);
+      const authorized = async (actor: string) => actor === subject.owner;
+      const policy = spyOn(access, "recheckCapability").mockImplementation(
+        async (auth, name) =>
+          !!auth && name === "organization.write" && authorized(auth.principalId),
+      );
+      cleanup.defer(() => policy.mockRestore());
+      const sends: string[] = [];
+      const provider = spyOn(transport, "perform").mockImplementation(
+        async (_, parent, input, key, renew) => {
+          if (await renew()) sends.push(JSON.stringify({ parent, input, key }));
+          return { status: "unknown" };
+        },
+      );
+      cleanup.defer(() => provider.mockRestore());
+      const receipt = {
+        status: "confirmed",
+        providerReceipt: "discord:message:" + secondId,
+      } as const;
+      const inspect = spyOn(transport, "reconcile").mockResolvedValue(receipt);
+      cleanup.defer(() => inspect.mockRestore());
+      const card: Approval = {
+        id,
+        text: effectPrompt(subject.parent, payload),
+        capability: "organization.write",
+        review: "requester",
+        expiresAt: request.expiresAt,
+      };
+      const approved = { ...card, dispatch: payload };
+      expect(await store.propose(request, authorized)).toMatchObject({
+        value: { status: "pending" },
+      });
+      const first = box.worker();
+      expect(await first.sync(box.job, card, 1)).toBe(true);
+      expect(box.posts).toHaveLength(1);
+      const button = { ...click(), customId: "wack:" + id + ":approve" };
+      await first.receive(button);
+      expect(box.calls).toMatchObject([{ id, actor: subject.owner, decision: "approve" }]);
+      expect(await store.decide(request, subject.owner, true, authorized)).toMatchObject({
+        value: { status: "authorized" },
+      });
+      if (interruption === "lost SQL receipt") {
+        await db.execute(`CREATE TRIGGER interrupt BEFORE UPDATE OF provider_receipt ON action_records
+        BEGIN SELECT RAISE(ABORT, 'offline'); END`);
+        expect(await first.sync(box.job, approved, 2)).toBe(false);
+        expect(sends).toHaveLength(1);
+        await db.execute("DROP TRIGGER interrupt");
+        expect(await store.quarantineDiscord(id)).toMatchObject({ value: { status: "executing" } });
+        clock.now += actions.staleDiscordClaimMs;
+      }
+      const worker = await box.restart();
+      await first.sync(box.job, approved, 2);
+      const changed = { ...payload, content: "Different announcement" };
+      expect(
+        await worker.sync(
+          box.job,
+          { ...approved, text: effectPrompt(subject.parent, changed), dispatch: changed },
+          2,
+        ),
+      ).toBe(false);
+      expect(sends).toHaveLength(Number(interruption === "lost SQL receipt"));
+      expect(await worker.sync(box.job, approved, 2)).toBe(true);
+      expect(await worker.sync(box.job, approved, 2)).toBe(true);
+      await worker.receive(button);
+      expect(box.calls).toHaveLength(1);
+      expect(sends).toEqual([JSON.stringify({ parent: subject.parent, input: payload, key: id })]);
+      expect(inspect).toHaveBeenCalledTimes(1);
+      expect(await store.read(id)).toMatchObject({ value: receipt });
+      expect(box.edits).toHaveLength(1);
+      expect(box.posts).toHaveLength(1);
+    },
+  );

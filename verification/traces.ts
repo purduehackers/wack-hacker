@@ -4,10 +4,14 @@ import assert from "node:assert/strict";
 import { initialTransition, transition, type AnyStateMachine } from "xstate";
 
 import { pendingCard, repaint, type PaintEvent } from "../gateway/paint.ts";
-import { action } from "../tests/machines/action.ts";
+import { action, resume } from "../tests/machines/action.ts";
+import { communityPaths } from "../tests/machines/community.ts";
 import { memory } from "../tests/machines/memory.ts";
 import { routine } from "../tests/machines/routine.ts";
 import { work } from "../tests/machines/work.ts";
+import * as disclosure from "./disclosure.ts";
+import * as question from "./question.ts";
+import * as trigger from "./trigger.ts";
 
 /** Bind each observed transition to its model action, including changes with the same phase. */
 function via<T extends { phase: string }>(path: T[], ...actions: string[]) {
@@ -88,6 +92,40 @@ function card(...events: PaintEvent[]) {
   return via(path, ...actions);
 }
 
+/** Changing the gateway lease cannot change the nonce or admit a stale acknowledgement. */
+export function handoff(afterSend: boolean) {
+  const row = pendingCard("a".repeat(64));
+  const first = repaint(row, { type: "claim", claim: "first", now: 100 });
+  const next = repaint(first, { type: "claim", claim: "second", now: 15_100 });
+  const messageId = "100000000000000001";
+  const late = { type: "ack", claim: "first", messageId, now: 16_000 } as const;
+  assert.equal(repaint(next, late), next);
+  const applied = repaint(next, { ...late, claim: "second" });
+  assert.equal(applied.messageId, messageId);
+  assert.equal(next.attempt, first.attempt);
+  const claimed = { phase: first.phase, writer: 1, renderer: 1, copies: 0 };
+  const sent = { ...claimed, phase: "sent", copies: 1 };
+  const lost = { ...(afterSend ? sent : claimed), writer: 2 };
+  const acquired = { ...lost, phase: next.phase, renderer: 2 };
+  return via(
+    [
+      { ...claimed, phase: row.phase, renderer: 0 },
+      claimed,
+      ...(afterSend ? [sent] : []),
+      lost,
+      acquired,
+      { ...acquired, phase: "sent", copies: 1 },
+      { ...acquired, phase: applied.phase, copies: 1 },
+    ],
+    "Claim",
+    ...(afterSend ? ["Send"] : []),
+    "Handoff",
+    "Reclaim",
+    "Send",
+    "Acknowledge",
+  );
+}
+
 /** A lost reply can precede either a nonce retry or a superseded review. */
 function cards() {
   const first = { type: "claim", now: 100, claim: "first" } as const;
@@ -112,6 +150,8 @@ function cards() {
       { type: "claim", now: 89_100, claim: "slow" },
       { type: "release", now: 91_100, claim: "slow" },
     ),
+    handoff(false),
+    handoff(true),
   ];
 }
 
@@ -148,11 +188,71 @@ function controlPaths() {
   ];
 }
 
+/** A content edit invalidates the previous authorization, even with the same requester. */
+function changedAnnouncement() {
+  const edit = phases(action, "submit", "approve", "edit").map((state) => ({
+    ...state,
+    risk: "communication",
+    approver: ["authorized", "invalidated"].includes(state.phase) ? "owner" : "none",
+  }));
+  const announcement = edit.at(-2);
+  assert.ok(announcement);
+  return via(
+    [...edit.slice(0, -1), { ...announcement, revision: 1 }, ...edit.slice(-1)],
+    "Evaluate",
+    "Approve",
+    "Edit",
+    "Invalidate",
+  );
+}
+
+/** A valid receipt survives revocation, but the old turn must not receive privileged data. */
+function lostAudience() {
+  const delivered = phases(action, "submit", "approve", "dispatch", "confirm");
+  const receipt = delivered.at(-1);
+  assert.ok(receipt);
+  return via(
+    [
+      ...delivered,
+      ...phases(resume, "closed").map(({ phase }) => ({
+        ...receipt,
+        sends: 1,
+        receipt: true,
+        access: false,
+        resume: phase,
+      })),
+    ],
+    "Evaluate",
+    "Approve",
+    "Dispatch",
+    "Settle",
+    "LoseAccess",
+    "Resume",
+  );
+}
+
 /** Role loss invalidates the operation while the turn stays active. Cancellation removes the turn. */
 function effectPaths() {
   const revoked = interleave(phases(action, "submit", "approve", "revoke"), {
     grants: new Set(["peer", "provider", "audience", "turn"]),
   });
+  const privileged = phases(action, "submit", "approve").map((state, index) => ({
+    ...state,
+    policy: "second-party",
+    risk: "high-impact",
+    approver: index === 2 ? "peer" : "none",
+  }));
+  const authorized = privileged.at(-1);
+  assert.ok(authorized);
+  const confirmed = phases(action, "submit", "approve", "dispatch", "confirm");
+  const settled = confirmed.at(-1);
+  assert.ok(settled);
+  const timeout = phases(action, "submit", "approve", "dispatch", "timeout", "absent");
+  const unknown = timeout.at(-2);
+  const absent = timeout.at(-1);
+  assert.ok(unknown && absent);
+  const acknowledged = phases(resume, "unknown").at(-1);
+  assert.ok(acknowledged);
   return [
     via(
       phases(action, "submit", "approve", "dispatch", "timeout", "found"),
@@ -171,6 +271,54 @@ function effectPaths() {
     ),
     via(phases(action, "submit", "cancel"), "Evaluate", "Cancel"),
     via(phases(action, "submit", "approve", "cancel"), "Evaluate", "Approve", "Cancel"),
+    via(
+      [
+        ...privileged,
+        ...confirmed.slice(privileged.length, -1),
+        ...phases(resume, "crash", "confirmed").map(({ phase }) => ({
+          ...settled,
+          sends: 1,
+          receipt: true,
+          resume: phase,
+        })),
+      ],
+      "Evaluate",
+      "Approve",
+      "Dispatch",
+      "Settle",
+      "Crash",
+      "Resume",
+    ),
+    via(
+      [
+        ...privileged,
+        { ...authorized, grants: new Set(["owner", "provider", "audience", "turn"]) },
+        ...phases(action, "submit", "approve", "revoke").slice(-1),
+      ],
+      "Evaluate",
+      "Approve",
+      "Revoke",
+      "Invalidate",
+    ),
+    changedAnnouncement(),
+    via(
+      [
+        ...timeout.slice(0, -1),
+        ...[unknown, absent].map((state) => ({
+          ...state,
+          sends: 1,
+          receipt: false,
+          resume: acknowledged.phase,
+        })),
+      ],
+      "Evaluate",
+      "Approve",
+      "Dispatch",
+      "Settle",
+      "Resume",
+      "Reconcile",
+    ),
+    lostAudience(),
   ];
 }
 
@@ -260,10 +408,12 @@ function routinePaths() {
 }
 
 /** A trace constrains observed fields only. The checker must find a path through all of them. */
-export function traces(name: string) {
+export function traces(name: string): { state: { phase: string }; action?: string }[][] {
   switch (name) {
     case "Control":
       return controlPaths();
+    case "Question":
+      return question.paths();
     case "Effect":
       return effectPaths();
     case "Paint":
@@ -272,6 +422,12 @@ export function traces(name: string) {
       return memoryPaths();
     case "Routine":
       return routinePaths();
+    case "Disclosure":
+      return disclosure.paths();
+    case "Trigger":
+      return trigger.paths();
+    case "Community":
+      return communityPaths();
     default:
       assert.fail("No conformance trace for " + name);
   }

@@ -4,8 +4,9 @@ import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../shared/access.ts";
-import { publicProjectReview } from "../shared/policy.ts";
+import { channelPolicy, organizerDestination, publicProjectReview } from "../shared/policy.ts";
 import { approval, type Approval, decision } from "../shared/wire.ts";
+import { executeEffect } from "./effects.ts";
 import { modes } from "./features.ts";
 import type { Ledger } from "./ledger.ts";
 import { closedCard, paintRecord, pendingCard, repaint, retryable, reviewCard } from "./paint.ts";
@@ -15,6 +16,7 @@ import { contact, decode, type Running } from "./work.ts";
 const card = z.strictObject({
   paint: paintRecord,
   review: approval.shape.review,
+  capability: approval.shape.capability,
   expiresAt: approval.shape.expiresAt,
   session: decision.shape.session,
   turn: decision.shape.turn,
@@ -87,14 +89,23 @@ export class Interactions {
     this.#now = now;
   }
 
-  #enabled(job: Running) {
+  #enabled(job: Running, capability?: Approval["capability"]) {
+    if (
+      !this.#config.DISCORD_CHANNEL_IDS.includes(job.parent) ||
+      modes(this.#config.WACK_CONVERSATION, job.parent).threading !== "live"
+    )
+      return false;
+    if (capability === "organization.write")
+      return (
+        job.organizer &&
+        organizerDestination(job.parent, this.#config) &&
+        channelPolicy(job.parent, this.#config).capabilities.includes(capability)
+      );
     return (
       this.#config.WACK_MEMORY_REVIEW === "1" &&
-      this.#config.DISCORD_CHANNEL_IDS.includes(job.parent) &&
       (job.organizer
         ? this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent)
-        : publicProjectReview(job.parent, this.#config)) &&
-      modes(this.#config.WACK_CONVERSATION, job.parent).threading === "live"
+        : publicProjectReview(job.parent, this.#config))
     );
   }
 
@@ -106,7 +117,7 @@ export class Interactions {
   waiting(job: Running) {
     return (
       !!job.progress?.blocked &&
-      this.#enabled(job) &&
+      (this.#enabled(job) || this.#enabled(job, "organization.write")) &&
       (this.#pollAt.get(job.source) ?? 0) > this.#now()
     );
   }
@@ -132,7 +143,7 @@ export class Interactions {
   async sync(job: Running, request?: Approval, stamp?: number): Promise<boolean> {
     this.#pollAt.delete(job.source);
     const done = await this.#project(job, request, stamp);
-    if (done && request)
+    if (done && request && !request.dispatch)
       this.#pollAt.set(job.source, Math.min(request.expiresAt, this.#now() + 15_000));
     return done;
   }
@@ -145,8 +156,14 @@ export class Interactions {
     if (raw && !prior) return false;
     if (prior && (!current(prior, job) || (stamp !== undefined && revision < prior.revision)))
       return true;
+    if (request?.dispatch) {
+      if (!prior || !(await this.#execute(job, prior, request))) return false;
+      return this.#refresh(job, raw, prior, undefined, revision);
+    }
     const active =
-      request && request.expiresAt > this.#now() && this.#enabled(job) ? request : undefined;
+      request && request.expiresAt > this.#now() && this.#enabled(job, request.capability)
+        ? request
+        : undefined;
     if (prior && (prior.paint.targetId === active?.id || !active || !finished(prior)))
       return this.#refresh(job, raw, prior, active, revision);
     if (!active) return true;
@@ -157,11 +174,36 @@ export class Interactions {
         paint: pendingCard(active.id),
         expiresAt: active.expiresAt,
         review: active.review,
+        capability: active.capability,
         session: job.session,
         turn: job.turn,
         revision,
       },
       active,
+    );
+  }
+
+  /** Recovery can consume a grant after the buttons close, but only for the card originally sent. */
+  async #execute(job: Running, prior: Card, request: Approval) {
+    if (
+      !prior.paint.messageId ||
+      prior.paint.targetId !== request.id ||
+      prior.capability !== "organization.write" ||
+      request.capability !== prior.capability ||
+      prior.review !== request.review ||
+      prior.expiresAt !== request.expiresAt ||
+      request.expiresAt <= this.#now() ||
+      !this.#enabled(job, request.capability)
+    )
+      return false;
+    return executeEffect(
+      this.#client,
+      job,
+      request,
+      async () =>
+        this.#enabled(job, "organization.write") &&
+        (await this.#live(job)) &&
+        (await this.#ledger.renew()),
     );
   }
 
@@ -194,7 +236,8 @@ export class Interactions {
       if (!channel?.isSendable() || channel.id !== job.thread) return "retry" as const;
       if (
         request &&
-        (!(await this.#check(discordAuth(job), "memory.review")) || !(await this.#live(job)))
+        (!(await this.#check(discordAuth(job), record.capability ?? "memory.review")) ||
+          !(await this.#live(job)))
       )
         return "retry" as const;
       if (!(await this.#ledger.cas(key(job), saved, saved, 86_400))) return "retry" as const;
@@ -220,17 +263,17 @@ export class Interactions {
     const matches = [];
     for (const [source, raw] of await this.#ledger.entries()) {
       const job = decode(raw).data;
-      if (
-        job?.phase !== "running" ||
-        !job.turn ||
-        source !== job.source ||
-        job.thread !== channel ||
-        !this.#enabled(job)
-      )
+      if (job?.phase !== "running" || !job.turn || source !== job.source || job.thread !== channel)
         continue;
       const stored = await this.#ledger.read(key(job));
       const record = stored && parse(stored);
-      if (!record || !current(record, job) || record.paint.targetId !== id) continue;
+      if (
+        !record ||
+        !current(record, job) ||
+        record.paint.targetId !== id ||
+        !this.#enabled(job, record.capability)
+      )
+        continue;
       matches.push({ job, record, raw, stored });
     }
     return matches.length === 1 ? matches[0] : ("unmatched" as const);
@@ -250,9 +293,12 @@ export class Interactions {
     )
       return false;
     if (
-      !(await this.#check(discordAuth(job), "memory.review")) ||
+      !(await this.#check(discordAuth(job), record.capability ?? "memory.review")) ||
       (actor !== job.owner &&
-        !(await this.#check(discordAuth({ ...job, owner: actor }), "memory.review")))
+        !(await this.#check(
+          discordAuth({ ...job, owner: actor }),
+          record.capability ?? "memory.review",
+        )))
     )
       return false;
     if (

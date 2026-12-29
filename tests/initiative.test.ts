@@ -1,5 +1,5 @@
 /** @fileoverview Rehearse the gateway's initiative against a local SQL store and a fenced Redis writer. */
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 
 import { createClient } from "@libsql/client";
@@ -13,18 +13,22 @@ import {
   GuildScheduledEventEntityType,
   GuildScheduledEventStatus,
   Message,
+  PermissionFlagsBits,
   type MessageCreateOptions,
 } from "discord.js";
 
+import schedule from "../agent/schedules/routines.ts";
 import { budget, Initiative } from "../gateway/initiative.ts";
 import { Intake } from "../gateway/intake.ts";
 import { Ledger } from "../gateway/ledger.ts";
 import { Relationships } from "../gateway/relationships.ts";
 import type { Settings } from "../gateway/settings.ts";
-import { guildId } from "../shared/access.ts";
+import { guildId, organizerRole } from "../shared/access.ts";
+import * as storage from "../shared/database.ts";
 import type { ChannelPolicy } from "../shared/policy.ts";
+import { reminderScope, saveReminder } from "../shared/reminders.ts";
 import { RoutineStore } from "../shared/routine-store.ts";
-import { deferHelp, plans, scheduled } from "../shared/routines.ts";
+import { deferHelp, plans, scheduled, triggered } from "../shared/routines.ts";
 
 const migration = await Bun.file(join(import.meta.dir, "../migrations/0005_routines.sql")).text();
 const bot = "111111111111111111";
@@ -66,12 +70,31 @@ function response() {
   });
 }
 
+function overwrites(anotherRole: boolean) {
+  const deny = {
+    id: guildId,
+    type: 0,
+    allow: { bitfield: 0n },
+    deny: { bitfield: PermissionFlagsBits.ViewChannel },
+  };
+  const grant = {
+    id: anotherRole ? sourceId : organizerRole,
+    type: 0,
+    allow: { bitfield: PermissionFlagsBits.ViewChannel },
+    deny: { bitfield: 0n },
+  };
+  return { cache: [deny, grant] };
+}
+
 function discord() {
   const client = new Client<true>({ intents: [] });
   Object.assign(client, { user: { id: bot } });
   const writes: MessageCreateOptions[] = [];
   const state = {
     available: true,
+    privateRoom: false,
+    member: true,
+    anotherRole: false,
     acknowledged: true,
     reads: 0,
     refreshes: 0,
@@ -102,12 +125,21 @@ function discord() {
     guild: {
       roles: { everyone: { id: guildId }, fetch: async () => [] },
       members: {
-        fetch: async ({ user }: { user: string }) => ({ id: user }),
+        fetch: async ({ user }: { user: string }) => ({
+          id: user,
+          user: { bot: user === bot },
+          roles: { cache: new Set(state.member ? [organizerRole] : []) },
+        }),
         resolve: () => undefined,
       },
       scheduledEvents: { fetch: async () => events },
     },
-    permissionsFor: () => ({ has: () => state.available }),
+    get permissionOverwrites() {
+      return overwrites(state.anotherRole);
+    },
+    permissionsFor: (subject: { id: string }) => ({
+      has: () => state.available && !(state.privateRoom && subject.id === guildId),
+    }),
     messages: {
       fetch: async () => {
         state.reads++;
@@ -163,6 +195,9 @@ async function fixture(cleanup: AsyncDisposableStack) {
   });
   const db = cleanup.adopt(createClient({ url: "file::memory:" }), (value) => value.close());
   await db.executeMultiple(migration);
+  await db.executeMultiple(
+    await Bun.file(join(import.meta.dir, "../migrations/0010_routines.sql")).text(),
+  );
   const store = new RoutineStore(db, bot);
   const policy: ChannelPolicy = {
     environment: "help",
@@ -186,8 +221,14 @@ async function fixture(cleanup: AsyncDisposableStack) {
   const box = discord();
   cleanup.defer(() => box.client.destroy());
   const model = response();
-  const restart = () =>
+  const restart = (
+    options: Pick<
+      NonNullable<ConstructorParameters<typeof Initiative>[3]>,
+      "signal" | "audit"
+    > = {},
+  ) =>
     new Initiative(box.client, settings, ledger, {
+      ...options,
       plans: () => config,
       policy: () => policy,
       store,
@@ -200,7 +241,19 @@ async function fixture(cleanup: AsyncDisposableStack) {
     policy,
   );
   if (!job) return panic("Invalid help fixture");
-  return { ...box, policy, config, clock, settings, ledger, store, model, restart, job };
+  return { ...box, db, policy, config, clock, settings, ledger, store, model, restart, job };
+}
+
+async function privateFixture(cleanup: AsyncDisposableStack, kind: "provider-event" | "reminder") {
+  const box = await fixture(cleanup);
+  const plan = box.config[destinationId];
+  if (!plan) return panic("Expected a test plan");
+  plan.routines = [kind];
+  box.settings.ORGANIZER_CHANNEL_IDS = [destinationId];
+  box.policy.environment = "organizer";
+  box.policy.capabilities.push("organization.read", "organization.draft", "organization.write");
+  box.state.privateRoom = true;
+  return box;
 }
 
 redisTest("a restart during the quiet period preserves one tool-free reply", async () => {
@@ -430,4 +483,258 @@ redisTest("the last history read catches an answer during durable submission", a
     phase: "cancelled",
     reason: "evidence changed during submission",
   });
+});
+
+const finding = {
+  key: "a".repeat(48),
+  text: "The event records disagree. Here's a suggested correction.",
+};
+
+const calendar = "wait does the website still have the wrong room for hack night";
+
+for (const situation of ["valid", "answered", "deleted", "revoked", "unavailable"] as const)
+  redisTest("an organizer's calendar question is rechecked when " + situation, async () => {
+    await using cleanup = new AsyncDisposableStack();
+    const box = await privateFixture(cleanup, "provider-event");
+    const inquiry = box.message(calendar);
+    box.recent.set(inquiry.id, inquiry);
+    const listings = [finding];
+    const options = { audit: async () => listings.at(0) };
+    const worker = box.restart(options);
+    const intake = new Intake(box.settings, new Relationships(box.ledger));
+    expect(await intake.receive(inquiry, (message) => worker.observe(message))).toBe("ignore");
+    expect(box.writes).toHaveLength(0);
+    const key = "provider-event:" + destinationId + ":" + finding.key;
+    const queued = await box.store.read(key);
+    expect(queued).toMatchObject({ phase: "scheduled", sourceId, scheduledAt: start + 90_000 });
+    expect(queued?.speakerId).toBeUndefined();
+    box.state.onRefresh = (count) => {
+      if (count !== 4) return;
+      if (situation === "unavailable") listings.pop();
+      if (situation === "revoked") box.state.member = false;
+      if (situation === "deleted") box.recent.clear();
+      if (situation === "answered")
+        box.recent.set(receipt, box.message("got it", receipt, "1592317181952000009"));
+    };
+    box.clock.now += 90_000;
+    await box.restart(options).sweep();
+    const settled = await box.store.read(key);
+    if (situation === "valid") {
+      expect(box.writes).toHaveLength(1);
+      expect(box.writes[0]?.reply?.messageReference).toBe(sourceId);
+      expect(settled).toMatchObject({ phase: "completed", reason: receipt });
+    } else {
+      expect(box.writes).toHaveLength(0);
+      expect(settled?.phase).toBe("cancelled");
+    }
+    expect(box.model.doGenerateCalls).toHaveLength(0);
+  });
+
+redisTest("an ambient question never grants calendar authority or bypasses opt-outs", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const box = await privateFixture(cleanup, "provider-event");
+  let reads = 0;
+  const worker = box.restart({
+    audit: async () => {
+      reads++;
+      return finding;
+    },
+  });
+  const plan = box.config[destinationId];
+  if (!plan) return panic("Missing calendar policy");
+  await worker.observe(box.message("is the hack night room booked?"));
+  await worker.observe(box.message("no bots " + calendar + "?"));
+  await worker.observe(box.message(calendar, bot));
+  plan.optOuts.push(speakerId);
+  await worker.observe(box.message(calendar));
+  plan.optOuts.pop();
+  box.state.member = false;
+  await worker.observe(box.message(calendar));
+  expect(box.state.refreshes).toBe(1);
+  expect(reads).toBe(0);
+  expect(box.writes).toHaveLength(0);
+});
+
+redisTest(
+  "a provider signal waits for organizers and publishes one verified draft across handoffs",
+  async () => {
+    await using cleanup = new AsyncDisposableStack();
+    const box = await privateFixture(cleanup, "provider-event");
+    const reads: number[] = [];
+    const options = {
+      audit: async () => {
+        reads.push(box.clock.now);
+        return finding;
+      },
+    };
+    const worker = box.restart(options);
+    await worker.providerEvent();
+    await box.restart(options).providerEvent();
+    expect(reads).toHaveLength(1);
+    expect(box.writes).toHaveLength(0);
+    const key = "provider-event:" + destinationId + ":" + finding.key;
+    expect(await box.store.read(key)).toMatchObject({
+      phase: "scheduled",
+      scheduledAt: start + 90_000,
+    });
+    box.clock.now += 90_000;
+    await box.restart(options).sweep();
+    box.clock.now += 600_000;
+    await box.restart(options).providerEvent();
+    expect(box.writes).toHaveLength(1);
+    expect(box.writes[0]?.content).toBe(finding.text);
+    expect(box.writes[0]?.allowedMentions?.parse).toEqual([]);
+    expect(await box.store.read(key)).toMatchObject({ phase: "completed", reason: receipt });
+    expect(box.model.doGenerateCalls).toHaveLength(0);
+  },
+);
+
+for (const failure of ["new listing", "answered", "public", "unexpected reader", "outage"] as const)
+  redisTest("a provider draft cannot survive " + failure, async () => {
+    await using cleanup = new AsyncDisposableStack();
+    const box = await privateFixture(cleanup, "provider-event");
+    let reads = 0;
+    const worker = box.restart({
+      audit: async () => {
+        reads++;
+        if (reads === 4 && failure === "outage") return panic("Fixture provider disconnected");
+        return reads >= 4 && failure === "new listing"
+          ? { ...finding, key: "b".repeat(48) }
+          : finding;
+      },
+    });
+    await worker.providerEvent();
+    box.state.onRefresh = (count) => {
+      if (count !== 4) return;
+      if (failure === "public") box.state.privateRoom = false;
+      if (failure === "unexpected reader") box.state.anotherRole = true;
+      if (failure === "answered")
+        box.recent.set(
+          receipt,
+          box.message("Fixed the listings!", speakerId, "1592317181952000009"),
+        );
+    };
+    box.clock.now += 90_000;
+    await worker.sweep();
+    expect(box.writes).toHaveLength(0);
+    const status = await box.store.read("provider-event:" + destinationId + ":" + finding.key);
+    expect(status?.phase).toBe("cancelled");
+  });
+
+for (const mode of ["approved", "revoked", "cancelled"] as const)
+  redisTest("a " + mode + " custom reminder rechecks the exact owner and revision", async () => {
+    await using cleanup = new AsyncDisposableStack();
+    const box = await privateFixture(cleanup, "reminder");
+    const environment = {
+      DISCORD_BOT_CLIENT_ID: bot,
+      DISCORD_CHANNEL_IDS: destinationId,
+      ORGANIZER_CHANNEL_IDS: destinationId,
+      WACK_CHANNEL_POLICY: JSON.stringify({ [destinationId]: box.policy }),
+      WACK_ROUTINES: JSON.stringify(box.config),
+    };
+    for (const [name, value] of Object.entries(environment)) {
+      const older = process.env[name];
+      cleanup.defer(() => {
+        if (older === undefined) delete process.env[name];
+        else process.env[name] = older;
+      });
+      process.env[name] = value;
+    }
+    for (const name of ["0003_memory", "0004_operations", "0011_reminders"])
+      await box.db.executeMultiple(
+        await Bun.file(join(import.meta.dir, "../migrations/" + name + ".sql")).text(),
+      );
+    const time = spyOn(Date, "now").mockImplementation(() => box.clock.now);
+    cleanup.defer(() => time.mockRestore());
+    const db = spyOn(storage, "database").mockReturnValue(box.db);
+    cleanup.defer(() => db.mockRestore());
+    const target = reminderScope(speakerId, destinationId);
+    if (!target) return panic("Missing reminder grant");
+    const action = {
+      action: "create",
+      text: "Pack the soldering irons.",
+      schedule: { type: "once", runAt: new Date(start + 60_000).toISOString() },
+    } as const;
+    const saved = await saveReminder(box.db, target, action, "a".repeat(64), start);
+    if (!saved) return panic("Missing reminder receipt");
+    box.clock.now += 60_000;
+    const tick = () =>
+      schedule.run({
+        to: () => panic("Unexpected agent prompt"),
+        waitUntil: () => panic("Unexpected detached work"),
+        appAuth: {
+          principalType: "runtime",
+          principalId: "eve:app",
+          authenticator: "app",
+          attributes: {},
+        },
+      });
+    await tick();
+    await tick();
+    const pending = await box.store.due(box.clock.now);
+    expect(pending).toHaveLength(1);
+    const job = pending[0];
+    if (!job) return panic("Missing reminder job");
+    if (mode === "cancelled")
+      await saveReminder(
+        box.db,
+        target,
+        { action: "cancel", ...saved },
+        "b".repeat(64),
+        box.clock.now,
+      );
+    if (mode === "revoked")
+      box.state.onRefresh = (count) => {
+        if (count === 3) box.state.member = false;
+      };
+    await box.restart().sweep();
+    await box.restart().sweep();
+    const status = await box.store.read(job.occurrenceId);
+    if (mode === "approved") {
+      expect(box.writes).toHaveLength(1);
+      expect(box.writes.at(0)?.content).toBe(action.text);
+      expect(status?.phase).toBe("completed");
+    } else {
+      expect(box.writes).toHaveLength(0);
+      expect(status?.phase).toBe(mode === "revoked" ? "cancelled" : "skipped");
+    }
+  });
+
+redisTest("a lost commitment thread never exposes its text in the parent", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const box = await fixture(cleanup);
+  box.policy.environment = "project";
+  box.policy.memory = "project";
+  box.policy.capabilities.push("memory.propose");
+  const plan = box.config[destinationId];
+  if (!plan) return panic("Missing plan");
+  plan.routines = ["commitment-due"];
+  const job = triggered(
+    "commitment-due",
+    { destinationId, speakerId, key: "test:1", scheduledAt: start },
+    plan,
+    box.policy,
+  );
+  if (!job) return panic("Missing due commitment");
+  await box.store.schedule(job);
+  await box
+    .restart({ signal: async () => ({ channel: sourceId, text: "Private conversation" }) })
+    .sweep();
+  expect(box.writes).toHaveLength(0);
+  expect((await box.store.read(job.occurrenceId))?.phase).toBe("cancelled");
+});
+
+redisTest("a slow final source check cannot publish after its SQL claim expires", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const box = await fixture(cleanup);
+  const worker = box.restart();
+  await worker.observe(box.original);
+  box.clock.now += 90_000;
+  box.state.onRead = (count) => {
+    if (count === 3) box.clock.now += 60_000;
+  };
+  await worker.sweep();
+  await box.restart().sweep();
+  expect(box.writes).toHaveLength(0);
+  expect((await box.store.read(box.job.occurrenceId))?.phase).toBe("unknown");
 });

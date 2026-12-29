@@ -45,7 +45,10 @@ type Computer = Pick<
   | "currentSnapshotId"
   | "sourceSnapshotId"
   | "timeout"
-> & { currentSession(): Session };
+> & {
+  currentSession(): Session;
+  update(params: { ports: number[] }, options: { signal: AbortSignal }): Promise<unknown>;
+};
 
 interface Provider {
   get(options: Parameters<typeof Sandbox.get>[0]): Promise<Computer>;
@@ -97,6 +100,17 @@ async function connect(provider: Provider, target: BoundComputer | undefined, si
     if (!snapshot || !matches(prior, target)) return unavailable();
     const resumed = await provider.get({ baseUrl, name, signal, resume: true });
     if (!matches(resumed, target) || resumed.sourceSnapshotId !== snapshot) return unavailable();
+    // A resumed session can acquire a fresh port even if creation requested none.
+    // Remove it on the pinned computer before any bootstrap or untrusted command.
+    if (resumed.currentSession().routes.length) {
+      await resumed.update({ ports: [] }, { signal });
+      if (
+        !matches(resumed, target) ||
+        resumed.sourceSnapshotId !== snapshot ||
+        resumed.currentSession().routes.length
+      )
+        return unavailable();
+    }
     return Result.ok(resumed);
   }
   const created = await provider.create({

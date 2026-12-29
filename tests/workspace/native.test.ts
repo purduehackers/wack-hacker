@@ -114,6 +114,9 @@ async function fixture() {
     networkId: undefined,
     networkPolicy: "deny-all",
     currentSession: () => session,
+    async update() {
+      session.routes = [];
+    },
   };
   const sdk: Provider = {
     async create(options) {
@@ -235,6 +238,21 @@ test("a named machine boots once and resumes only under the original policy", as
   expect((await runNative(list, caller("drift"), services)).status).toBe("unavailable");
   expect(services.creates).toHaveLength(1);
   expect(services.stops).toHaveLength(2);
+});
+
+test("resuming a named machine closes provider-added ports before running any commands", async () => {
+  const services = await fixture();
+  expect((await runNative(list, caller(), services)).status).toBe("completed");
+  const port = { port: 30_000, subdomain: "test", url: "https://test.invalid" };
+  services.session.routes = [port];
+  const update = mock(services.box.update.bind(services.box));
+  services.box.update = update;
+  expect((await runNative(list, caller("fresh"), services)).status).toBe("completed");
+  expect(update.mock.calls[0]?.[0]).toEqual({ ports: [] });
+  services.session.routes = [port];
+  services.box.update = async () => false;
+  expect((await runNative(list, caller("unsafe"), services)).status).toBe("unavailable");
+  expect(services.calls).toHaveLength(4);
 });
 
 test("an identity change or lost snapshot cannot attach another filesystem", async () => {

@@ -22,11 +22,14 @@ import { discordAuth, recheckCapability } from "../../shared/access.ts";
 import type { Progress } from "../../shared/progress.ts";
 import { address, type Amendment, operation, type Subject } from "../../shared/wire.ts";
 import { historySources } from "../lib/alexandria.ts";
+import { artifactReceipts } from "../lib/artifacts.ts";
 import { cancelApprovals, expireReview, pendingApproval, respond } from "../lib/interactions.ts";
-import { capture, observation } from "../lib/memory/capture.ts";
+import { captureTurn } from "../lib/memory/capture.ts";
 import { project } from "../lib/progress.ts";
+import { answerQuestion, pendingQuestion } from "../lib/question.ts";
 import { changes, memorySources, updateKind } from "../lib/updates.ts";
 import { prepareUploads } from "../lib/uploads.ts";
+import { auditTurn } from "../tools/list_audit_log.ts";
 
 function authorized(request: Request) {
   const secret = process.env.AGENT_INGRESS_SECRET;
@@ -36,7 +39,7 @@ function authorized(request: Request) {
   return token.length === expected.length && timingSafeEqual(token, expected);
 }
 
-/** A typed option can settle an Eve interaction. Only button deliveries may do that here. */
+/** Eve accepts some typed options automatically. Always use the explicit interaction routes. */
 async function held(session: Session, source: string) {
   const state = await session.getTurnState();
   if (state.status === "idle") return "admit" as const;
@@ -44,22 +47,10 @@ async function held(session: Session, source: string) {
   const view = foldEvents(emptySessionView(), events);
   if (!openInteractions(view).length) return "admit" as const;
   await expireReview(session, view, events);
+  await pendingQuestion(session, view, events);
   return turns(view).some((item) => item.metadata?.source === source)
     ? Response.json({ kind: "pending", session: session.id })
     : Response.json({ kind: "rejected" });
-}
-
-/** SQL deduplicates by source when the gateway has to read the same result twice. */
-async function observe(op: Subject, task: TurnObservation, outcome: string) {
-  const request = z.string().safeParse(task.metadata?.request).data;
-  const channel = z.string().safeParse(task.metadata?.channel).data;
-  if (
-    request &&
-    observation(request) !== "discard" &&
-    (channel === op.parent || channel === op.thread) &&
-    (await recheckCapability(discordAuth(op), "memory.propose"))
-  )
-    await Result.tryPromise(() => capture(op, { channel, request, outcome }));
 }
 
 /** A fragment group has no single evidence link that can prove or revoke its entire text. */
@@ -94,7 +85,7 @@ async function prepare(op: Extract<z.output<typeof operation>, { action: "start"
 async function completed(
   view: SessionView,
   task: TurnObservation,
-  op: Subject,
+  op: Subject & { session: string },
   progress: Progress,
 ) {
   if (task.outcome === "cancelled")
@@ -106,10 +97,12 @@ async function completed(
     .join("");
   const history = historySources(view);
   const memory = memorySources(view);
+  const files = artifactReceipts(view, op.session, task.turnId);
+  if (Result.isError(files)) return Response.json({ kind: "lost" });
   if (!text.trim() || (history && !history.length) || (memory && !memory.length))
     return Response.json({ kind: "lost" });
-  await observe(op, task, text);
-  return Response.json({ kind: "answer", text, progress, history, memory });
+  await Result.tryPromise(() => captureTurn(op, task, text, view));
+  return Response.json({ kind: "answer", text, progress, history, memory, artifacts: files.value });
 }
 
 /** A later writer sees the earlier proposal even when both read the same revision. */
@@ -142,7 +135,7 @@ async function amend(session: Session, view: SessionView, op: Amendment) {
   return Result.isOk(recorded) ? receipt(recorded.value) : rejected;
 }
 
-/** Approvals pause the current task. A click resumes that same turn through a separate operation. */
+/** Questions and approvals pause the current task until the matching response arrives. */
 async function inspect(
   session: Session,
   view: SessionView,
@@ -162,15 +155,20 @@ async function inspect(
       await cancelApprovals(session.id, turn);
     }
     const approval =
-      progress.blocked && op.action === "read"
+      progress.phase === "waiting-for-approval" && op.action === "read"
         ? await pendingApproval(session, view, op, events)
         : undefined;
     if (approval === "unavailable") return Response.json({}, { status: 503 });
+    const question =
+      progress.phase === "waiting-for-input"
+        ? await pendingQuestion(session, view, events, op.source)
+        : undefined;
     return Response.json({
       kind: "pending",
       session: session.id,
       turn,
       progress,
+      question: question === "closed" ? undefined : question,
       approval: approval === "closed" ? undefined : approval,
     });
   }
@@ -201,13 +199,19 @@ export default defineChannel({
         });
         return Response.json({ kind: "pending", session: accepted.sessionId });
       }
-      if (!session || session.id !== op.session) return Response.json({ kind: "lost" });
+      if (!session || (op.action !== "audit" && session.id !== op.session))
+        return Response.json({ kind: "lost" });
       const events = await Array.fromAsync(
         session.stream({ follow: false, signal: request.signal }),
       );
       const view = foldEvents(emptySessionView(), events);
+      if (op.action === "audit")
+        return Response.json(
+          await auditTurn(op, { sessionId: session.id, tasks: turns(view) }, request.signal),
+        );
       if (op.action === "amend") return amend(session, view, op);
       if (op.action === "respond") return respond(session, view, op);
+      if (op.action === "answer-question") return answerQuestion(session, view, op, events);
       return inspect(session, view, op, events);
     }),
   ],

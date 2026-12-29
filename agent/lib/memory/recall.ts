@@ -2,7 +2,7 @@
 import { setTimeout } from "node:timers/promises";
 
 import type { Client } from "@libsql/client";
-import { Result } from "better-result";
+import { Result, TaggedError } from "better-result";
 
 import { guildId } from "../../../shared/access.ts";
 import { database } from "../../../shared/database.ts";
@@ -14,7 +14,17 @@ import {
 } from "../../../shared/memory.ts";
 import type { Subject } from "../../../shared/wire.ts";
 import { checkEvidence } from "./evidence.ts";
-import { audience, backed, inScope, type MemoryRow, project, row } from "./store.ts";
+import {
+  acceptsState,
+  audience,
+  backed,
+  inScope,
+  type MemoryRow,
+  parentProject,
+  project,
+  type ReviewState,
+  row,
+} from "./store.ts";
 
 const stop = new Set(
   "would could please everyone what where when which how why the was were that this these those there are for from and our with your about you your remember remind does have".split(
@@ -58,7 +68,8 @@ async function select(
   const ids = refs.map(() => "?").join(",");
   const query = await db.execute({
     sql: `SELECT m.*, ${score} AS relevance FROM memories m
-      WHERE guild_id=? AND parent_id=? AND thread_id IN (?,?) AND organizer=?
+      WHERE guild_id=? AND parent_id=? AND (thread_id IN (?,?) OR (scope_type='project' AND scope_id=?)) AND organizer=?
+        AND (thread_id=? OR NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id AND e.source_type='receipt'))
         AND status='verified' AND ${backed} AND relevance>0
         ${ids ? "AND m.id IN (" + ids + ")" : ""}
       ORDER BY relevance DESC, updated_at DESC, m.id LIMIT ?`,
@@ -68,7 +79,9 @@ async function select(
       subject.parent,
       subject.parent,
       subject.thread,
+      parentProject(subject.parent),
       Number(subject.organizer),
+      subject.thread,
       Date.now(),
       ...refs.map((entry) => entry.id),
       memoryLimits.existing,
@@ -157,24 +170,53 @@ export async function stillVisible(
   return !refs.length || (await readMemories(subject, refs, check, db)).length === refs.length;
 }
 
+class ReviewUnavailable extends TaggedError("ReviewUnavailable") {}
+
+/** Recheck every source before disclosing even an opaque review reference. */
+export async function validReviewRefs(
+  subject: Subject,
+  refs: readonly MemoryRef[],
+  check: SourceCheck,
+  db = database(),
+  state: ReviewState = "review",
+): Promise<Result<MemoryRef[], ReviewUnavailable>> {
+  if (!db || audience(subject) === "off" || refs.length > memoryLimits.items)
+    return Result.err(new ReviewUnavailable());
+  if (!refs.length) return Result.ok([]);
+  const result = await Result.tryPromise(async () => {
+    const read = async () => {
+      const query = await db.execute({
+        sql: `SELECT * FROM memories m WHERE guild_id=? AND id IN (${refs.map(() => "?").join(",")}) AND ${backed}`,
+        args: [guildId, ...refs.map((ref) => ref.id), Date.now()],
+      });
+      return query.rows.flatMap((entry) => {
+        const item = row.safeParse(entry).data;
+        if (!item || !acceptsState(item.status, state) || !inScope(subject, item)) return [];
+        return refs.some((ref) => ref.id === item.id && ref.revision === item.revision)
+          ? [item]
+          : [];
+      });
+    };
+    const checked = await checkEvidence(db, await read(), check);
+    if (!checked.length) return [];
+    const fresh = await read();
+    return checked
+      .filter(({ id, revision }) =>
+        fresh.some((item) => item.id === id && item.revision === revision),
+      )
+      .map(({ id, revision }) => ({ id, revision }));
+  });
+  return result.mapError(() => new ReviewUnavailable());
+}
+
 /** Review cards obey the same evidence checks, but review records never enter ordinary recall. */
 export async function validProposalSources(
   subject: Subject,
   ref: MemoryRef,
   check: SourceCheck,
   db = database(),
+  state: ReviewState = "review",
 ) {
-  if (!db || audience(subject) === "off") return false;
-  const result = await Result.tryPromise(async () => {
-    const read = async () => {
-      const query = await db.execute({
-        sql: `SELECT * FROM memories m WHERE status='review' AND id=? AND revision=? AND ${backed}`,
-        args: [ref.id, ref.revision, Date.now()],
-      });
-      return row.refine((item) => inScope(subject, item)).safeParse(query.rows[0]).data;
-    };
-    const item = await read();
-    return !!item && (await checkEvidence(db, [item], check)).length === 1 && !!(await read());
-  });
-  return Result.isOk(result) && result.value;
+  const result = await validReviewRefs(subject, [ref], check, db, state);
+  return Result.isOk(result) && result.value.length === 1;
 }

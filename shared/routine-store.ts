@@ -25,7 +25,8 @@ const recordSchema = occurrence.safeExtend({ phase: phaseSchema, reason: z.strin
 export type Claim = z.output<typeof claimSchema>;
 export type RoutineRecord = z.output<typeof recordSchema>;
 
-const leaseMs = 60_000;
+/** Submission and the last permission check must finish under the same lease. */
+export const routineLeaseMs = 60_000;
 const claimable = `phase IN ('eligible','claimed','investigating','prepared')
   AND (phase = 'eligible' OR lease_until <= ?)`;
 const pending = ["claimed", "investigating", "prepared"] as const;
@@ -88,6 +89,19 @@ export class RoutineStore {
     this.#bot = botId;
   }
 
+  /** Coalesce bursts of event updates. A missed webhook gets a fresh check within five minutes. */
+  async providerCheck(destinationId: string, now: number, notified: boolean) {
+    if (!discordId.safeParse(destinationId).success) return false;
+    const result = await this.#db.execute({
+      sql: `INSERT INTO routine_provider_checks (bot_id, destination_id, checked_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(bot_id, destination_id) DO UPDATE SET checked_at = excluded.checked_at
+        WHERE checked_at <= ?`,
+      args: [this.#bot, destinationId, now, now - (notified ? 20_000 : 300_000)],
+    });
+    return result.rowsAffected === 1;
+  }
+
   /** An occurrence that already exists keeps its original policy and deadline. */
   async schedule(job: Occurrence) {
     const parsed = occurrence.safeParse(job);
@@ -147,7 +161,7 @@ export class RoutineStore {
       sql: `UPDATE routine_occurrences SET phase = 'claimed', claim_token = ?, lease_until = ?
             WHERE ${matching} AND ${claimable} AND scheduled_at <= ? AND expires_at > ?
             RETURNING *`,
-      args: [token, now + leaseMs, ...fields(this.#bot, job), now, now, now],
+      args: [token, now + routineLeaseMs, ...fields(this.#bot, job), now, now, now],
     });
     const stored = result.rows[0];
     return claimSchema.safeParse({ ...coordinates(stored), token: stored?.claim_token }).data;
@@ -169,7 +183,7 @@ export class RoutineStore {
         next,
         reason ?? "",
         active ? claim.token : "",
-        active ? now + leaseMs : 0,
+        active ? now + routineLeaseMs : 0,
         ...fields(this.#bot, claim),
         claim.token,
         now,

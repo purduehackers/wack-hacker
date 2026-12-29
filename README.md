@@ -2,7 +2,7 @@
 
 A small Discord pilot for Purdue Hackers. One Bun gateway owns the Discord connection. It handles quick replies and sends substantive work to a single Eve agent. Both use [the same voice](agent/instructions/soul.md).
 
-See [architecture and operating instructions](docs/architecture.md), [multiplayer examples](docs/multiplayer.md), [verification](verification/README.md) and the [community migration inventory](docs/community-migration.md). **Use a separate Discord application.** Community automations remain on the main bot.
+See [architecture and operating instructions](docs/architecture.md), [multiplayer examples](docs/multiplayer.md), [verification](verification/README.md) and the [community migration inventory](docs/community-migration.md). **Use a separate Discord application.** Wack Devver rehearses community workflows in #p-wack-hacker. The main bot retains the public destinations.
 
 ## Run locally
 
@@ -33,6 +33,8 @@ Set `REDIS_TEST_URL` to a disposable Redis server on `127.0.0.1` to include the 
 4. For durable memory, routine receipts or workspaces, follow the [pilot database instructions](docs/architecture.md#release-and-recovery). Chat and MCP reads work without Turso.
 5. Enable `WACK_GATEWAY_ENABLED=1` only on the isolated gateway. Ask the bot “Are the next Hack Night times the same on the website and Discord?” in an organizer test channel. In the thread, participants can ask for `status`. Only the requester can say `stop` or narrow a running task with “Actually, only use last year.”
 
+6. Run `bun --no-env-file scripts/register-commands.ts` to validate the seven guild commands. With the pilot environment loaded, run `bun scripts/register-commands.ts --apply` to register or update them on Wack Devver. Check the [rehearsal instructions](docs/community-migration.md) before testing provider-backed commands.
+
 See the [implementation audit](docs/implementation-audit.md) for pilot settings, verification coverage and remaining work.
 
 ## Conversation controls
@@ -52,6 +54,6 @@ Wack shows Discord's typing indicator while preparing a reply. The gateway logs 
 
 With AI Gateway credentials, `bun run check:conversation` runs nine synthetic conversations against the live model. Add `--compare` to also run them without history. These checks incur model usage and never connect to Discord.
 
-A normal mention can stay inline. Work gets a public thread. Reply to a specific message to choose the topic. A correction applies at the next model step if one remains. A plain “yes” never authorizes an action. In a configured organizer workspace Wack can also read up to four verified Discord attachments per request, 1 MiB each and 2 MiB total.
+A normal mention can stay inline. Work gets a public thread. Reply to a specific message to choose the topic. A correction applies at the next model step if one remains. Answer a paused question by replying directly to the question card. Use the exact action’s approval buttons for a write. A plain “yes” never authorizes an action. In a configured organizer workspace Wack can also read up to four verified Discord attachments per request, 1 MiB each and 2 MiB total.
 
 The [root configuration](vercel.ts) uses a Vercel Daemon for Discord and a bound Eve service. Production currently uses a different repository root and gateway. An ordinary Vercel preview skips Daemons. Follow the [rollout plan](docs/plans/mcp-first.md#release-and-rollback) before changing the live project.

@@ -1,0 +1,30 @@
+/** @fileoverview Authorization to send is separate from evidence of the outcome. */
+import { mayDecide, type ActionRecord, type ActionRequest, type Recheck } from "./approvals.ts";
+
+export interface PendingProposal {
+  record: ActionRecord;
+  input: ActionRequest;
+  check: Recheck;
+  text: string;
+}
+
+/** Eve cannot acknowledge a gateway-owned effect until the writer records an outcome. */
+export function canResume(record: ActionRecord): boolean {
+  if (!record.approverId || !mayDecide(record, record.approverId)) return false;
+  if (record.status === "denied") return true;
+  if (record.provider === "discord")
+    return record.status === "confirmed"
+      ? !!record.providerReceipt
+      : !record.providerReceipt && (record.status === "failed" || record.status === "unknown");
+  return record.status === "authorized";
+}
+
+/** A recorded receipt cannot grant continued access after a reviewer loses the role. */
+export async function canResumeWithAccess(record: ActionRecord, check: Recheck) {
+  return (
+    !!record.approverId &&
+    canResume(record) &&
+    (await check(record.principalId)) &&
+    (record.principalId === record.approverId || (await check(record.approverId)))
+  );
+}

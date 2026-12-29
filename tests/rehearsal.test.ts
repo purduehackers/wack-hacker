@@ -58,7 +58,7 @@ function router(events: string[]) {
 function service() {
   const secret = crypto.randomUUID();
   const calls: z.output<typeof operation>[] = [];
-  const task = { answer: "", changes: 0, queued: false };
+  const task = { answer: "", changes: 0, queued: false, prompt: "" };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -79,11 +79,15 @@ function service() {
         kind: "pending",
         session: "synth",
         turn: "first",
+        question: task.prompt
+          ? { id: task.prompt, text: question, expiresAt: Date.now() + 60_000 }
+          : undefined,
         progress: {
           revision: task.changes + 1,
           updatedAt: Date.now(),
           changes: task.changes,
-          blocked: false,
+          blocked: !!task.prompt,
+          phase: task.prompt ? "waiting-for-input" : undefined,
           milestones: [{ activity: "discord", state: "confirmed", at: Date.now() }],
         },
       });
@@ -200,7 +204,7 @@ function chat(canRecover: boolean) {
   }
   Object.assign(client, { user: { id: bot } });
   Object.assign(client.channels, { resolve: room, fetch: async (id: string) => room(id) });
-  return { client, message, paints, reactions, roles, threads, events, deniedHistory };
+  return { client, message, paints, reactions, roles, threads, events, deniedHistory, names };
 }
 
 async function fixture(
@@ -356,9 +360,10 @@ rehearsal("missing history permissions leave the current mention intact", async 
 });
 
 rehearsal(
-  "an explicit group recap carries peer corrections into Eve without changing the requester",
+  "a group recap attributes corrections by speaker ID when two people share a name",
   async () => {
     await using box = await fixture();
+    box.names.set(sam, "Alex");
     const first = box.message(alex, "I can bring six irons.");
     const correction = box.message(alex, "Correction, only four irons.", parent, first.id);
     box.message(sam, "That gives us four pairs.");
@@ -377,8 +382,8 @@ rehearsal(
       name: "makers",
       username: "Ray",
     });
-    expect(start.evidence).toContain(alex);
-    expect(start.evidence).toContain(sam);
+    expect(start.evidence).toContain('"id":"' + alex + '","name":"Alex"');
+    expect(start.evidence).toContain('"id":"' + sam + '","name":"Alex"');
     expect(start.evidence).toContain(correction.id);
     expect(start.evidence).toContain('"replyTo":"' + first.id + '"');
     expect(start.evidence).toMatch(/six irons.*four irons.*four pairs/u);
@@ -500,6 +505,53 @@ rehearsal("only the owner can stop the exact active turn in a promoted thread", 
   await box.finish("Stopped.");
   expect(box.paints.at(-1)?.content).toBe("Stopped.");
 });
+
+rehearsal(
+  "a direct reply resumes only the requester's live Eve question after failover",
+  async () => {
+    await using box = await fixture();
+    using cleanup = new DisposableStack();
+    const audience = spyOn(access, "recheckAudience").mockResolvedValue(true);
+    cleanup.defer(() => audience.mockRestore());
+    box.task.prompt = "a".repeat(64);
+    const request = await box.say(ray, ping + "Research workshop costs");
+    const prompt = box.paints[0];
+    if (!prompt) return panic("Missing Discord question");
+    expect(prompt.content).toBe(question);
+    await box.restart();
+    await box.cycle();
+    expect(box.paints).toHaveLength(1);
+    await box.say(alex, "yes", request.id, prompt.id);
+    const answer = await box.say(ray, "probably 30", request.id, prompt.id);
+    await box.replay(answer);
+    await box.say(ray, "40", request.id, prompt.id);
+    const replies = () => box.calls.filter((call) => call.action === "answer-question");
+    expect(replies()).toEqual([
+      {
+        action: "answer-question",
+        id: box.task.prompt,
+        owner: ray,
+        actor: ray,
+        session: "synth",
+        turn: "first",
+        source: request.id,
+        parent,
+        thread: request.id,
+        organizer: false,
+        text: "probably 30",
+      },
+    ]);
+    box.task.prompt = "b".repeat(64);
+    await box.cycle();
+    expect(box.paints).toHaveLength(2);
+    await box.say(ray, "stale", request.id, prompt.id);
+    expect(replies()).toHaveLength(1);
+    await box.finish("Done.");
+    await box.say(ray, "late", request.id, box.paints[1]?.id);
+    expect(box.calls.filter((call) => call.action === "start")).toHaveLength(1);
+    expect(box.paints.map((post) => post.content)).toEqual([question, question, "Done."]);
+  },
+);
 
 rehearsal("only the expected speaker can answer an open question without a reply", async () => {
   await using box = await fixture();

@@ -351,3 +351,33 @@ test("argument binding preserves provider keys that object decoders can discard"
   });
   expect(send).not.toHaveBeenCalled();
 });
+
+test("a new tool call cannot bypass an unknown identical write, even after approval", async () => {
+  const { store } = await fixture();
+  const first = {
+    ...input,
+    provider: "discord",
+    tool: "organizer_action",
+    risk: "communication",
+    args: { kind: "announce", content: "Do not repeat" },
+  } as const;
+  const second = {
+    ...first,
+    callId: "fresh-call",
+    turnId: "replacement",
+    interactionId: "new-button",
+  };
+  for (const item of [first, second]) {
+    value(await store.propose(item, allow));
+    value(await store.decide(item, principalId, true, allow));
+  }
+  expect(
+    value(await store.dispatch(first, allow, async () => ({ status: "unknown" }))).status,
+  ).toBe("unknown");
+  const send = mock(async () => receipt);
+  expect(value(await store.dispatch(second, allow, send)).status).toBe("invalidated");
+  expect(send).not.toHaveBeenCalled();
+  expect(value(await store.reconcile(actionId(first), receipt))).toMatchObject(receipt);
+  expect(value(await store.dispatch(second, allow, send)).status).toBe("invalidated");
+  expect(send).not.toHaveBeenCalled();
+});

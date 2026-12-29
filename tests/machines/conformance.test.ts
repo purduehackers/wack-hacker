@@ -29,6 +29,7 @@ function replies() {
   const cases: z.output<typeof response>[] = [
     { kind: "lost" },
     { kind: "amended", revision: 2 },
+    { kind: "audit", source: scope.source, effect: "announce" },
     { kind: "rejected" },
   ];
   for (const revision of [undefined, 1, 2, 3]) {
@@ -48,7 +49,7 @@ for (const job of [ready, queued, live]) {
     const context = job.phase === "running" ? job : {};
     const start = work.resolveState({ value: job.phase, context });
     const cases = replies();
-    expect(cases).toHaveLength(31);
+    expect(cases).toHaveLength(32);
     for (const reply of cases) {
       expect(response.safeParse(reply).success).toBe(true);
       const event = { ...reply, type: reply.kind };

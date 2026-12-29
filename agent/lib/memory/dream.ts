@@ -13,36 +13,31 @@ import {
   type SourceCheck,
 } from "../../../shared/memory.ts";
 import { channelIds, channelPolicy } from "../../../shared/policy.ts";
-import { originalMessage } from "./discord.ts";
+import { scheduledSourceCheck } from "./discord.ts";
 import { checkEvidence } from "./evidence.ts";
-import { atomic, backed, expire, project, row, type MemoryRow } from "./store.ts";
+import {
+  atomic,
+  backed,
+  eligible,
+  expire,
+  project,
+  row,
+  sharedProject,
+  type MemoryRow,
+} from "./store.ts";
 
 type Planner = (input: DreamInput) => Promise<DreamOperation[]>;
 const operations = z.array(dreamOperation).min(1).max(memoryLimits.candidates);
 
-/** A schedule can narrow a configured audience. It has no member identity and cannot expand access. */
-function eligible(item: MemoryRow) {
-  const policy = channelPolicy(item.parent_id);
-  const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
+function sameRoom(anchor: MemoryRow, item: MemoryRow) {
   if (
-    !restricted ||
-    policy.memory === "ephemeral" ||
-    !policy.capabilities.includes("memory.propose") ||
-    restricted.includes(item.parent_id) !== Boolean(item.organizer)
+    (anchor.kind === "commitment" || item.kind === "commitment") &&
+    (anchor.kind !== item.kind || anchor.owner_id !== item.owner_id)
   )
     return false;
-  if (item.scope_type === "member") return item.scope_id === item.owner_id;
-  if (policy.memory === "project")
-    return item.scope_type === "project" && item.scope_id === item.thread_id;
-  return (
-    item.scope_type === (item.organizer ? "organizers" : "public") && item.scope_id === guildId
-  );
-}
-
-function sameRoom(anchor: MemoryRow, item: MemoryRow) {
   return (
     anchor.parent_id === item.parent_id &&
-    anchor.thread_id === item.thread_id &&
+    (anchor.thread_id === item.thread_id || sharedProject(anchor)) &&
     anchor.scope_type === item.scope_type &&
     anchor.scope_id === item.scope_id &&
     anchor.organizer === item.organizer
@@ -57,22 +52,55 @@ function enabled() {
   });
 }
 
-async function choose(db: Client, daily: boolean, parents: string[]) {
-  const result = await db.execute({
-    sql: `SELECT * FROM memories m WHERE guild_id=? AND parent_id IN (${parents.map(() => "?").join(",")})
-      AND status='candidate' AND ${backed} ORDER BY created_at,id LIMIT ?`,
-    args: [guildId, ...parents, Date.now(), memoryLimits.candidates],
+/** Queue one bounded batch, then drain each audience in a separate model call.
+ * A failed or incomplete pass yields its place to older unattempted records.
+ */
+async function selectBatch(tx: Transaction, daily: boolean, parents: string[]) {
+  const now = Date.now();
+  const result = await tx.execute({
+    sql: `SELECT m.*,q.queued_at,q.attempted_at FROM memories m LEFT JOIN memory_dream_queue q ON q.memory_id=m.id
+      WHERE guild_id=? AND parent_id IN (${parents.map(() => "?").join(",")})
+      AND status='candidate' AND ${backed}
+      ORDER BY q.queued_at IS NULL OR q.attempted_at IS NOT NULL,coalesce(q.attempted_at,m.created_at),m.created_at,m.id LIMIT ?`,
+    args: [guildId, ...parents, now, memoryLimits.candidates],
   });
-  const pending = z.array(row).safeParse(result.rows).data?.filter(eligible) ?? [];
+  const schema = row.extend({ queued_at: z.int().nullable(), attempted_at: z.int().nullable() });
+  const pending = z.array(schema).safeParse(result.rows).data ?? [];
+  const queued = pending.filter((item) => item.queued_at && !item.attempted_at);
+  // Drain earlier batches before retrying a room that yielded no usable evidence.
+  const due =
+    !queued.length && (daily || pending.length >= memoryLimits.candidates) ? pending : queued;
+  const first = due.find(eligible);
+  if (!due.length) return [];
+  const selected = first ? due.filter((item) => sameRoom(first, item) && eligible(item)) : [];
+  const marks = due.map((item) => {
+    const attempted = selected.includes(item) || !eligible(item);
+    return {
+      sql: `INSERT INTO memory_dream_queue(memory_id,queued_at,attempted_at) VALUES(?,?,NULLIF(?,0))
+        ON CONFLICT(memory_id) DO UPDATE SET queued_at=excluded.queued_at, attempted_at=excluded.attempted_at`,
+      args: [item.id, now, attempted ? now : 0],
+    };
+  });
+  await tx.batch(marks);
+  return selected;
+}
+
+async function choose(db: Client, daily: boolean, parents: string[]) {
+  let pending: MemoryRow[] = [];
+  const ready = await atomic(db, async (tx) => {
+    pending = await selectBatch(tx, daily, parents);
+    return true;
+  });
   const first = pending[0];
-  if (!first || (!daily && pending.length < memoryLimits.candidates)) return [];
+  if (!ready || !first) return [];
   const related = await db.execute({
-    sql: `SELECT * FROM memories m WHERE guild_id=? AND parent_id=? AND thread_id=? AND scope_type=? AND scope_id=?
+    sql: `SELECT * FROM memories m WHERE guild_id=? AND parent_id=? AND (thread_id=? OR ?=1) AND scope_type=? AND scope_id=?
       AND status='verified' AND ${backed} ORDER BY updated_at DESC,id LIMIT ?`,
     args: [
       guildId,
       first.parent_id,
       first.thread_id,
+      Number(sharedProject(first)),
       first.scope_type,
       first.scope_id,
       Date.now(),
@@ -128,6 +156,7 @@ async function pinned(tx: Transaction, prior: MemoryRow[], ids: string[]) {
           previous.kind === item.kind &&
           previous.content === item.content &&
           previous.owner_id === item.owner_id &&
+          previous.thread_id === item.thread_id &&
           previous.expires_at === item.expires_at &&
           previous.expires_on === item.expires_on &&
           sameRoom(previous, item),
@@ -164,7 +193,7 @@ function synthesize(note: MemoryRow, content: string, sources: MemoryRow[]) {
   const now = Date.now();
   const id = crypto.randomUUID();
   const expires = Math.min(...sources.map((item) => item.expires_at ?? now));
-  if (expires <= now || note.kind === "preference") return [];
+  if (expires <= now || note.kind === "preference" || note.kind === "commitment") return [];
   return [
     {
       sql: `INSERT INTO memories (id,guild_id,parent_id,thread_id,owner_id,organizer,kind,scope_type,scope_id,
@@ -254,7 +283,8 @@ async function apply(tx: Transaction, prior: MemoryRow[], plan: DreamOperation[]
   const overflow = await tx.execute({
     sql: `SELECT 1 FROM memory_evidence e JOIN memories m ON m.id=e.memory_id
       WHERE m.guild_id=? AND m.status IN ('review','candidate','verified')
-      GROUP BY e.memory_id HAVING count(*)>? LIMIT 1`,
+      GROUP BY e.memory_id HAVING count(*)>? OR
+       max(e.source_type='receipt' AND (e.channel_id<>m.thread_id OR e.author_id<>m.owner_id))=1 LIMIT 1`,
     args: [guildId, memoryLimits.sources],
   });
   return !overflow.rows.length;
@@ -263,7 +293,7 @@ async function apply(tx: Transaction, prior: MemoryRow[], plan: DreamOperation[]
 /** One bounded model call for one audience. Failure leaves all proposed changes unapplied. */
 export async function dream(
   plan: Planner,
-  { daily, check = originalMessage }: { daily: boolean; check?: SourceCheck },
+  { daily, check = scheduledSourceCheck() }: { daily: boolean; check?: SourceCheck },
   db = database(),
 ) {
   const parents = enabled();

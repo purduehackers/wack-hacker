@@ -18,6 +18,7 @@ import type { Subject } from "./wire.ts";
 
 export const guildId = "772576325897945119";
 export const organizerRole = "1012751663322382438";
+export const projectServices = "809628659253248000";
 const coordinates = z.object({
   authenticator: z.literal("discord"),
   principalType: z.literal("user"),
@@ -121,7 +122,7 @@ const bits = z
   .regex(/^\d{1,40}$/u)
   .transform(BigInt);
 const overwrite = z.object({ id: discordId, type: z.literal([0, 1]), allow: bits, deny: bits });
-const roles = z.array(
+export const roles = z.array(
   z.object({
     id: discordId,
     permissions: bits,
@@ -133,7 +134,7 @@ const member = z.object({
   roles: z.array(discordId),
   pending: z.boolean().optional(),
 });
-const parentChannel = z.object({
+export const parentChannel = z.object({
   id: discordId,
   guild_id: z.literal(guildId),
   type: z.literal(0),
@@ -145,7 +146,7 @@ const publicThread = z.object({
   type: z.literal(11),
   parent_id: discordId,
 });
-const botIdentity = z.object({ id: discordId, bot: z.literal(true) });
+export const botIdentity = z.object({ id: discordId, bot: z.literal(true) });
 type Overwrites = z.output<typeof overwrite>[];
 const view = 1n << 10n;
 const administrator = 1n << 3n;
@@ -179,9 +180,18 @@ function canView(
   return (apply(granted, individual) & required) === required;
 }
 
-/** A private channel must exclude ordinary members, including grants to other roles or people. */
-function organizerAudience(entries: Overwrites, guildRoles: z.output<typeof roles>, bot: string) {
+/** Starship Bots shares the Wack project room. That role cannot grant organizer authority. */
+export function organizerAudience(
+  entries: Overwrites,
+  guildRoles: z.output<typeof roles>,
+  bot: string,
+  parentId?: string,
+) {
   const botRoles = guildRoles.filter((role) => role.tags?.bot_id === bot);
+  const approved =
+    parentId === "1463772489380401310" &&
+    bot === "1587315053214965762" &&
+    guildRoles.some((role) => role.id === projectServices);
   return (
     entries.some((entry) => entry.type === 0 && entry.id === guildId && !!(entry.deny & view)) &&
     entries.every(
@@ -189,7 +199,9 @@ function organizerAudience(entries: Overwrites, guildRoles: z.output<typeof role
         !(entry.allow & view) ||
         (entry.type === 1
           ? entry.id === bot
-          : entry.id === organizerRole || botRoles.some((role) => role.id === entry.id)),
+          : entry.id === organizerRole ||
+            (approved && entry.id === projectServices) ||
+            botRoles.some((role) => role.id === entry.id)),
     )
   );
 }
@@ -244,7 +256,7 @@ async function currentAccess(
   if (organizer === "false") return !review || user.roles.includes(organizerRole);
   return (
     user.roles.includes(organizerRole) &&
-    organizerAudience(parent.permission_overwrites, guildRoles, self.id)
+    organizerAudience(parent.permission_overwrites, guildRoles, self.id, channelId)
   );
 }
 

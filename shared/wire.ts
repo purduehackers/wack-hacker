@@ -1,7 +1,9 @@
 /** @fileoverview Contract for authenticated Discord turns and their delivery receipts. */
 import { z } from "zod";
 
+import { artifacts } from "./artifacts.ts";
 import { file } from "./attachments.ts";
+import { effect } from "./effects.ts";
 import { historySource } from "./history.ts";
 import { memoryRef } from "./memory.ts";
 import { progress } from "./progress.ts";
@@ -48,8 +50,10 @@ export type Amendment = z.output<typeof amendment>;
 /** All action details stay in the server record. The button carries only its opaque identifier. */
 export const approval = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/u),
-  text: z.string().min(1).max(900),
+  text: z.string().min(1).max(5000),
   review: z.enum(["requester", "second-party"]),
+  capability: z.literal("organization.write").optional(),
+  dispatch: effect.optional(),
   expiresAt: z.int().positive(),
 });
 export type Approval = z.output<typeof approval>;
@@ -61,6 +65,34 @@ export const decision = active.extend({
   decision: z.enum(["approve", "deny"]),
 });
 export type Decision = z.output<typeof decision>;
+
+/** Free text can answer one concrete question. Approvals have a separate protocol. */
+export const question = z.strictObject({
+  id: approval.shape.id,
+  text: z.string().min(1).max(2000),
+  expiresAt: z.int().positive(),
+  history: z.array(historySource).max(48).optional(),
+  memory: z.array(memoryRef).max(8).optional(),
+});
+export type Question = z.output<typeof question>;
+const questionAnswer = active.extend({
+  action: z.literal("answer-question"),
+  actor: snowflake,
+  id: question.shape.id,
+  text: z.string().trim().min(1).max(2000),
+  cancel: z.literal(true).optional(),
+});
+export type QuestionAnswer = z.output<typeof questionAnswer>;
+
+/** The original source identifies the exact prior turn without exposing its session to Discord. */
+export const audit = subject.extend({ action: z.literal("audit"), actor: snowflake });
+export type Audit = z.output<typeof audit>;
+export const audited = z.strictObject({
+  kind: z.literal("audit"),
+  source: snowflake,
+  effect: z.enum(["announce", "topic", "grant"]),
+});
+export type Audited = z.output<typeof audited>;
 
 export const operation = z.discriminatedUnion("action", [
   subject.extend({
@@ -76,6 +108,8 @@ export const operation = z.discriminatedUnion("action", [
   active.extend({ action: z.literal("stop") }),
   amendment,
   decision,
+  questionAnswer,
+  audit,
 ]);
 export const response = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -83,16 +117,19 @@ export const response = z.discriminatedUnion("kind", [
     session: z.string(),
     turn: z.string().optional(),
     approval: approval.optional(),
+    question: question.optional(),
     progress: progress.optional(),
   }),
   z.strictObject({
     kind: z.literal("answer"),
+    artifacts: artifacts.optional(),
     text: z.string().min(1),
     history: z.array(historySource).max(48).optional(),
     memory: z.array(memoryRef).max(8).optional(),
     progress: progress.optional(),
   }),
   z.strictObject({ kind: z.literal("amended"), revision: z.int().positive() }),
+  audited,
   z.strictObject({ kind: z.literal("rejected") }),
   z.strictObject({ kind: z.literal("lost") }),
 ]);

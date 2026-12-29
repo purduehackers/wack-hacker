@@ -15,6 +15,14 @@ async function verify(url: string) {
   // Include the loopback fixtures that a plain local test run skips without Redis.
   const suites = [
     "./tests/machines",
+    "./tests/community",
+    "./gateway/community/integrations/socials/recovery.test.ts",
+    "./gateway/community/core/phack.test.ts",
+    "./tests/artifacts.test.ts",
+    "./tests/workspace/native.test.ts",
+    "./tests/audit.test.ts",
+    "./tests/effect-provider.test.ts",
+    "./tests/reminders.test.ts",
     "./tests/gateway.test.ts",
     "./tests/initiative.test.ts",
     "./tests/interactions.test.ts",

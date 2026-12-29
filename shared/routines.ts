@@ -12,7 +12,13 @@ import {
   type Principal,
 } from "./policy.ts";
 
-const routine = z.enum(["unanswered-help", "project-checkin", "hack-night-reminder"]);
+const trigger = z.enum(["provider-event", "commitment-due", "reminder"]);
+const routine = z.enum([
+  "unanswered-help",
+  "project-checkin",
+  "hack-night-reminder",
+  ...trigger.options,
+]);
 const plan = z.strictObject({
   revision: z.int().positive(),
   routines: z.array(routine).refine((names) => names.length === new Set(names).size),
@@ -68,19 +74,93 @@ export function localDay(now: number) {
     .join("-");
 }
 
-function digest(channel: ChannelPolicy, config: Plan) {
+/** Bind approved jobs to every channel and routine setting, including opt-outs. */
+export function routineDigest(channel: ChannelPolicy, config: Plan) {
+  const { environment, initiative, memory, capabilities, cooldownSeconds, dailyBudget } = channel;
+  const { revision, routines, optOuts } = config;
   return createHash("sha256")
-    .update(JSON.stringify([channel, config]))
+    .update(
+      JSON.stringify([
+        {
+          environment,
+          initiative,
+          memory,
+          ...(channel.projectScope && { projectScope: channel.projectScope }),
+          capabilities,
+          cooldownSeconds,
+          dailyBudget,
+        } satisfies ChannelPolicy,
+        { revision, routines, optOuts } satisfies Plan,
+      ]),
+    )
     .digest("hex");
 }
 
-/** Only public operations are in scope, including when an organizer asks the question. */
+type Trigger = z.output<typeof trigger>;
+interface Signal {
+  destinationId: string;
+  scheduledAt: number;
+  key: string;
+  speakerId?: string;
+  sourceId?: string;
+}
+
+const duration = {
+  "provider-event": helpWindowMs,
+  "commitment-due": 30 * 60_000,
+  reminder: windowMs,
+};
+
+/** The event key stays opaque. Only a fresh source read can supply the message or thread. */
+export function triggerKey(job: Occurrence) {
+  const prefix = job.routineId + ":" + job.destinationId + ":";
+  const key = job.occurrenceId.slice(prefix.length);
+  const pattern =
+    job.routineId === "provider-event" ? /^[a-f0-9]{16,48}$/u : /^[a-zA-Z0-9:-]{1,70}$/u;
+  return z
+    .string()
+    .regex(pattern)
+    .refine(() => trigger.safeParse(job.routineId).success && job.occurrenceId.startsWith(prefix))
+    .safeParse(key).data;
+}
+
+/** Replacements, edits and cancellations never inherit the old approval. */
+export function triggerMatches(job: Occurrence, signal: Signal | undefined) {
+  return (
+    !!signal &&
+    job.destinationId === signal.destinationId &&
+    job.scheduledAt === signal.scheduledAt &&
+    job.speakerId === signal.speakerId &&
+    job.sourceId === signal.sourceId &&
+    triggerKey(job) === signal.key
+  );
+}
+
+function eligibleTrigger(kind: Trigger, job: Occurrence, channel: ChannelPolicy) {
+  if (
+    !triggerKey(job) ||
+    job.expiresAt !== job.scheduledAt + duration[kind] ||
+    channel.initiative !== "assist" ||
+    (job.sourceId && kind !== "provider-event")
+  )
+    return false;
+  const internal =
+    channel.environment === "organizer" && channel.capabilities.includes("organization.read");
+  if (kind === "provider-event")
+    return !job.speakerId && internal && channel.capabilities.includes("organization.draft");
+  if (!job.speakerId) return false;
+  if (kind === "reminder") return internal && channel.capabilities.includes("organization.write");
+  return (
+    (internal || (channel.environment === "project" && channel.memory === "project")) &&
+    channel.memory !== "ephemeral" &&
+    channel.capabilities.includes("memory.propose")
+  );
+}
+
+/** Routines act as themselves. An approved post stays in its configured audience. */
 export function authorized(job: Occurrence, config: Plan | undefined, channel: ChannelPolicy) {
   if (!config || !config.routines.includes(job.routineId)) return false;
-  const suffix = job.routineId === "unanswered-help" ? job.sourceId : localDay(job.scheduledAt);
-  if (!suffix || job.occurrenceId !== [job.routineId, job.destinationId, suffix].join(":"))
-    return false;
-  if (config.revision !== job.policyRevision || digest(channel, config) !== job.policyHash)
+  if (config.revision !== job.policyRevision || routineDigest(channel, config) !== job.policyHash)
     return false;
   if (job.speakerId && config.optOuts.includes(job.speakerId)) return false;
   const principal: Principal = {
@@ -90,12 +170,17 @@ export function authorized(job: Occurrence, config: Plan | undefined, channel: C
   };
   const capabilities = effectiveCapabilities({
     principal,
-    audience: "public",
+    audience: channel.environment === "organizer" ? "organizers" : "public",
     channel,
     workflow: publicAccess,
     provider: publicAccess,
   });
   if (!publicAccess.every((entry) => capabilities.includes(entry))) return false;
+  const event = trigger.safeParse(job.routineId).data;
+  if (event) return eligibleTrigger(event, job, channel);
+  const suffix = job.routineId === "unanswered-help" ? job.sourceId : localDay(job.scheduledAt);
+  if (!suffix || job.occurrenceId !== [job.routineId, job.destinationId, suffix].join(":"))
+    return false;
   if (job.routineId === "unanswered-help")
     return !!job.sourceId && !!job.speakerId && ["help", "project"].includes(channel.environment);
   return (
@@ -105,6 +190,29 @@ export function authorized(job: Occurrence, config: Plan | undefined, channel: C
     (channel.environment === "project" ||
       (job.routineId === "hack-night-reminder" && channel.environment === "community"))
   );
+}
+
+/** Pin the source revision and the complete policy before the first durable claim. */
+export function triggered(
+  kind: Trigger,
+  signal: Signal,
+  config: Plan | undefined,
+  channel: ChannelPolicy,
+) {
+  const { destinationId, scheduledAt, key, speakerId, sourceId } = signal;
+  return occurrence
+    .refine((job) => authorized(job, config, channel))
+    .safeParse({
+      routineId: kind,
+      occurrenceId: [kind, destinationId, key].join(":"),
+      destinationId,
+      scheduledAt,
+      expiresAt: scheduledAt + duration[kind],
+      policyRevision: config?.revision,
+      policyHash: config && routineDigest(channel, config),
+      speakerId,
+      sourceId,
+    }).data;
 }
 
 /** Retain only the coordinates needed to check the original question after the quiet period. */
@@ -124,7 +232,7 @@ export function deferHelp(
     scheduledAt: at + quietMs,
     expiresAt: at + helpWindowMs,
     policyRevision: config.revision,
-    policyHash: digest(channel, config),
+    policyHash: routineDigest(channel, config),
   };
   return authorized(job, config, channel) ? [job] : [];
 }
@@ -148,7 +256,7 @@ export function scheduled(now: number, configured = plans(), policy = channelPol
       occurrenceId: routineId + ":" + destinationId + ":" + localDay(now),
       expiresAt: scheduledAt + windowMs,
       policyRevision: config.revision,
-      policyHash: digest(channel, config),
+      policyHash: routineDigest(channel, config),
     };
     if (authorized(job, config, channel)) pending.push(job);
   }

@@ -1,27 +1,26 @@
 /** @fileoverview An organizer must confirm the current proposal in Discord before verification. */
+import { Result } from "better-result";
 import { defineDynamic, defineTool } from "eve/tools";
 
 import { recheckCapability } from "../../shared/access.ts";
-import { memoryRef } from "../../shared/memory.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { actionStore } from "../lib/actions.ts";
-import { reviewer, reviewSession, verifyMemory } from "../lib/interactions.ts";
+import { reviewer, reviewSession, verifyMemory } from "../lib/memory-interaction.ts";
+import { mutation, reviewInput } from "../lib/memory/changes.ts";
+import { restSourceCheck } from "../lib/memory/discord.ts";
+import { validReviewRefs } from "../lib/memory/recall.ts";
 import { readReviewQueue } from "../lib/memory/store.ts";
 
 const tool = defineTool({
   availableInSubagents: false,
   description:
-    "Ask the requesting organizer to verify a proposed memory in this thread. Supply the exact ID and revision from remember or a pending review. Call with {} to list pending references when asked. The Discord card shows the exact text to this thread. Never claim verification without a confirmed receipt.",
-  inputSchema: memoryRef
-    .partial()
-    .refine((input) => !!input.id === (input.revision !== undefined), {
-      path: ["revision"],
-      message: "Supply both ID and revision, or neither to list pending items.",
-    }),
+    "Use {} to list pending references or list=verified or disputed to find current references. Supply the exact ID and revision to request verification. Include decision=dispute to pause a verified memory, resolve to restore a disputed one, or revoke to remove a verified or disputed one. Ask when the target is ambiguous. The requesting organizer must confirm the specific change on its Discord card. Never claim a change without a confirmed receipt.",
+  inputSchema: reviewInput,
   approval: {
     async request({ session, toolInput }) {
       if (
         !toolInput ||
+        !reviewInput.safeParse(toolInput).success ||
         !reviewer(session) ||
         !(await recheckCapability(session.auth.current, "memory.review"))
       )
@@ -39,20 +38,34 @@ const tool = defineTool({
     },
   },
   async execute(input, ctx) {
-    const ref = memoryRef.safeParse(input).data;
+    const ref = mutation.safeParse(input).data;
     if (ref) return verifyMemory(ctx.session, ctx.callId, ref, ctx.abortSignal);
     const scope = reviewer(ctx.session);
     if (
       !scope ||
+      !reviewInput.safeParse(input).success ||
       !(await recheckCapability(ctx.session.auth.current, "memory.review")) ||
       ctx.abortSignal.aborted
     )
       return { status: "failed" } as const;
-    const entries = await readReviewQueue(scope);
+    const status = input.list ?? "pending";
+    const entries = await readReviewQueue(scope, undefined, status);
     if (!entries) return { status: "failed" } as const;
+    const visible = await validReviewRefs(
+      scope,
+      entries,
+      restSourceCheck(scope),
+      undefined,
+      status,
+    );
+    if (Result.isError(visible) || ctx.abortSignal.aborted) return { status: "failed" } as const;
     return {
-      status: "pending",
-      candidates: entries.map(({ id, revision, kind }) => ({ id, revision, kind })),
+      status,
+      candidates: entries
+        .filter(({ id, revision }) =>
+          visible.value.some((ref) => ref.id === id && ref.revision === revision),
+        )
+        .map(({ id, revision, kind }) => ({ id, revision, kind })),
     } as const;
   },
 });

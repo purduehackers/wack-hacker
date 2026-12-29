@@ -11,21 +11,29 @@ import {
 
 import { sourceCheck } from "../agent/lib/memory/discord.ts";
 import { recall, stillVisible } from "../agent/lib/memory/recall.ts";
-import { capabilities, discordAuth, organizerRole, recheckAudience } from "../shared/access.ts";
+import {
+  capabilities,
+  discordAuth,
+  organizerRole,
+  recheckAudience,
+  recheckCapability,
+} from "../shared/access.ts";
+import { deliveryFiles } from "../shared/artifacts.ts";
 import { recheckHistory } from "../shared/history.ts";
 import type { MemoryHit } from "../shared/memory.ts";
 import { channelPolicy, organizerDestination, publicProjectReview } from "../shared/policy.ts";
 import type { Subject } from "../shared/wire.ts";
 import { conversation, originOf } from "./context.ts";
-import { control, status } from "./controls.ts";
+import { auditCommand, control, status } from "./controls.ts";
 import { modes } from "./features.ts";
 import { Initiative } from "./initiative.ts";
 import { access, Intake, loadRequest, type RequestData } from "./intake.ts";
 import { Interactions } from "./interactions.ts";
 import type { Ledger, Outcome } from "./ledger.ts";
 import { paint, retryable } from "./paint.ts";
+import { deliverQuestion, questionReply, submitQuestion } from "./question.ts";
 import { Relationships, type Branch } from "./relationships.ts";
-import { inlineRequested, route, social, needsWork, type Decision } from "./route.ts";
+import { inlineRequested, route, social, needsWork, workContext, type Decision } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import {
   advance,
@@ -45,7 +53,7 @@ import {
 
 const separate = /^(?:new (?:task|request)|independently|also |another |separate(?:ly)?\b)/iu;
 const retention =
-  /^(?:please )?(?:remember (?:that |this |my |our )|save (?:this|that) (?:decision|preference)|(?:review|list|show) (?:the )?(?:pending )?(?:memories|memory proposals)\b)/iu;
+  /^(?:please )?(?:remember (?:that |this |my |our )|save (?:this|that) (?:decision|preference)|(?:review|list|show|dispute|resolve|revoke|forget) (?:the |that |this )?(?:pending |verified |disputed )?(?:memories|memory|proposal)\b)/iu;
 
 function references(hits: MemoryHit[]) {
   return hits.map(({ id, revision }) => ({ id, revision }));
@@ -121,8 +129,16 @@ export class Discord {
     await this.#interactions.receive(button);
   }
 
+  async providerEvent() {
+    await this.#initiative.providerEvent();
+  }
+
   async receive(message: Message) {
-    const job = await this.#intake.receive(message, (item) => this.#initiative.observe(item));
+    const reply = await questionReply(message, this.#config, this.#ledger);
+    const job =
+      reply === "ordinary"
+        ? await this.#intake.receive(message, (item) => this.#initiative.observe(item))
+        : reply;
     if (job === "ignore") return false;
     if (job.channel !== job.parent && job.control)
       pin(
@@ -176,7 +192,8 @@ export class Discord {
     return modes(this.#config.WACK_CONVERSATION, parent);
   }
 
-  async #status(job: Received, text: string, live?: Running | Ready) {
+  async #status(job: Received, data: RequestData, live?: Running | Ready, competing = false) {
+    const { text } = data;
     const task = live ?? (await latest(this.#ledger, job.channel)).task;
     if (
       !task ||
@@ -198,7 +215,20 @@ export class Discord {
         ? task.progress
         : undefined;
     const viewer = job.owner === task.owner ? "requester" : "public";
-    return answer(job, status({ ...task, done: !live, progress }, viewer, text));
+    const snapshot = { ...task, done: !live, progress };
+    const speaker = this.#subject(job, data);
+    const command = auditCommand(speaker, task, text, job.reference);
+    if (command && !competing && (!task.branch || !job.branch || job.branch === task.branch)) {
+      const result = await contact(this.#config, command);
+      const receipt = Result.isOk(result) && result.value.data;
+      if (receipt && receipt.kind === "audit")
+        return {
+          ...answer(job, status(snapshot, viewer, text, receipt)),
+          ...speaker,
+          audit: true as const,
+        };
+    }
+    return answer(job, status(snapshot, viewer, text));
   }
 
   async #change(job: Received, data: RequestData, stop: boolean, live?: Running) {
@@ -325,6 +355,7 @@ export class Discord {
   async #knowledge(subject: Subject, text: string): Promise<MemoryHit[]> {
     if (
       this.#flags(subject.parent).context !== "live" ||
+      retention.test(text) ||
       channelPolicy(subject.parent, this.#config).memory === "ephemeral" ||
       social(text).kind !== "decide"
     )
@@ -379,19 +410,12 @@ export class Discord {
         ? await conversation(this.#client, job, branch.refs, data)
         : "";
     const origin = originOf(data);
-    const grants = capabilities(discordAuth(this.#subject(job, data)));
-    const work =
-      active?.owner === job.owner && active.objective
-        ? {
-            objective: active.objective,
-            phase:
-              active.progress?.phase ??
-              (active.progress?.blocked ? "waiting-for-input" : "running"),
-          }
-        : undefined;
+    const subject = this.#subject(job, data);
+    const grants = capabilities(discordAuth(subject));
+    const current = workContext(active, subject);
     const decision = await route(data.text, this.#model, {
       origin,
-      environment: { capabilities: grants, knowledge, ...(work && { work }) },
+      environment: { capabilities: grants, knowledge, ...current },
       context,
       speaker: job.owner,
       thread: inThread && !active,
@@ -479,6 +503,7 @@ export class Discord {
       return unavailable(loaded.error.cause) ? ("ignore" as const) : ("retry" as const);
     const data = loaded.value;
     if (data === "ignore") return data;
+    if (job.answerTo) return submitQuestion(this.#ledger, this.#config, job, data);
     const { text } = data;
     const action = control(text);
     const flags = this.#flags(job.parent);
@@ -501,7 +526,17 @@ export class Discord {
     const queued = records.find(
       (item): item is Ready => item.phase === "ready" && item.thread === job.channel,
     );
-    if (action === "status") return this.#status(job, text, live ?? queued);
+    if (action === "status") {
+      const target = live ?? queued;
+      const competing = records.some(
+        (item) =>
+          item !== target &&
+          (item.phase === "received"
+            ? item.channel === job.channel
+            : item.thread === job.channel && !!item.objective),
+      );
+      return this.#status(job, data, target, competing);
+    }
     if (action === "stop") return this.#change(job, data, true, live);
     if (action === "amend" && job.channel !== job.parent)
       return this.#change(job, data, false, live);
@@ -550,7 +585,9 @@ export class Discord {
     if (live?.progress?.blocked)
       return answer(
         job,
-        "There's an open review in this thread. Use its buttons or start a separate thread.",
+        live.prompt
+          ? "I'm waiting for the requester to reply to my question."
+          : "There's an open review in this thread. Use its buttons or start a separate thread.",
       );
     if (live && !separate.test(text))
       return answer(job, "Is that a separate task or a change to the current one?", true);
@@ -567,31 +604,58 @@ export class Discord {
     );
   }
 
-  async #post(job: Final, raw: string) {
+  async #unverified(job: Final, raw: string, text: string) {
+    if (job.attempt) await this.#finish(job.source, raw, "uncertain");
+    else
+      await this.#ledger.replace(
+        job.source,
+        raw,
+        JSON.stringify({
+          ...job,
+          artifacts: undefined,
+          memory: undefined,
+          history: undefined,
+          question: false,
+          text,
+        }),
+      );
+  }
+
+  async #visible(job: Final, raw: string) {
     const auth = discordAuth(job);
-    if (job.organizer && !(await recheckAudience(auth))) {
+    if (
+      job.audit
+        ? !(await recheckCapability(auth, "organization.read"))
+        : job.organizer && !(await recheckAudience(auth))
+    ) {
       await this.#finish(job.source, raw, job.attempt ? "uncertain" : "retired");
-      return;
+      return false;
     }
     if (
       (job.history && !(await recheckHistory(auth, job.history))) ||
       (job.memory?.length && !(await stillVisible(job, job.memory, sourceCheck(this.#client, job))))
     ) {
-      if (job.attempt) await this.#finish(job.source, raw, "uncertain");
-      else
-        await this.#ledger.replace(
-          job.source,
-          raw,
-          JSON.stringify({
-            ...job,
-            memory: undefined,
-            history: undefined,
-            question: false,
-            text: "I couldn't verify the earlier sources. Start a new thread with the details you want me to use.",
-          }),
-        );
+      await this.#unverified(
+        job,
+        raw,
+        "I couldn't verify the earlier sources. Start a new thread with the details you want me to use.",
+      );
+      return false;
+    }
+    return true;
+  }
+
+  async #post(job: Final, raw: string) {
+    const uploaded = job.artifacts ? await deliveryFiles(job, job.artifacts) : Result.ok([]);
+    if (Result.isError(uploaded)) {
+      await this.#unverified(
+        job,
+        raw,
+        "I couldn't verify the files for this reply. Nothing was attached.",
+      );
       return;
     }
+    if (!(await this.#visible(job, raw))) return;
     const lookup = await Result.tryPromise(() => this.#client.channels.fetch(job.thread));
     if (Result.isError(lookup)) return;
     const target = lookup.value;
@@ -607,7 +671,9 @@ export class Discord {
       await this.#finish(job.source, saved, "uncertain");
       return;
     }
-    const post = await target.send(paint(job.text, job.source, job.channel === job.thread));
+    const payload = paint(job.text, job.source, job.channel === job.thread);
+    if (uploaded.value.length) payload.files = [...(payload.files ?? []), ...uploaded.value];
+    const post = await target.send(payload);
     if (!post.id) return;
     console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
     if (job.branch && this.#flags(job.parent).context === "live") {
@@ -626,7 +692,7 @@ export class Discord {
         { bot: true, question: job.question ?? false },
       );
     }
-    await remember(this.#ledger, job);
+    await remember(this.#ledger, job, post.id);
     await this.#finish(job.source, saved, "delivered");
   }
 
@@ -776,8 +842,8 @@ export class Discord {
       (job.progress?.blocked ||
         (receipt.kind === "pending" && receipt.approval) ||
         next.phase === "paint" ||
-        (this.#config.WACK_MEMORY_REVIEW === "1" &&
-          (job.organizer || publicProjectReview(job.parent, this.#config)))) &&
+        job.organizer ||
+        publicProjectReview(job.parent, this.#config)) &&
       !(await this.#interactions.sync(
         job,
         receipt.kind === "pending" ? receipt.approval : undefined,
@@ -786,11 +852,10 @@ export class Discord {
     )
       return;
     const saved = JSON.stringify(next);
-    if (
-      saved !== raw &&
-      (await this.#ledger.replace(job.source, raw, saved)) &&
-      next.phase === "paint"
-    )
-      await this.#step(next, saved);
+    if (next === job || (saved !== raw && !(await this.#ledger.replace(job.source, raw, saved))))
+      return;
+    if (next.phase === "paint") await this.#step(next, saved);
+    if (next.phase === "running" && receipt.kind === "pending" && receipt.question)
+      await deliverQuestion(this.#client, this.#ledger, next, saved, receipt.question);
   }
 }

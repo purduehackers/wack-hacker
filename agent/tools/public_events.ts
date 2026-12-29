@@ -5,21 +5,14 @@ import { z } from "zod";
 
 import { sessionCapability } from "../../shared/access.ts";
 import { wireNull } from "../../shared/wire.ts";
-import { cmsConfigured, published } from "../connections/cms.ts";
-import { eventFeed } from "../lib/event-feed.ts";
+import { cmsConfigured } from "../connections/cms.ts";
+import { publishedNight, type ReadFeed } from "../lib/event-feed.ts";
 
-const website = "https://events.purduehackers.com";
-const event = published.extend({
-  slug: published.shape.slug.refine((value) => value !== "." && value !== ".."),
-  location_name: z.string().max(250).nullish(),
-});
-const feed = z.object({ docs: z.tuple([event]) });
 const request = z.strictObject({});
 const unavailable = {
   error: "Couldn't verify the next published Hack Night on the events website.",
 };
 type Session = DynamicContext["session"];
-type Read = (url: string, options: RequestInit) => Promise<Response>;
 
 function available(session: Session) {
   return (
@@ -30,42 +23,16 @@ function available(session: Session) {
   );
 }
 
-function endpoint(now: Date) {
-  const params = new URLSearchParams({
-    limit: "1",
-    depth: "0",
-    sort: "start",
-    "where[start][greater_than]": now.toISOString(),
-    "where[eventType][equals]": "hack-night",
-  });
-  for (const key of Object.keys(event.shape)) params.set("select[" + key + "]", "true");
-  return website + "/api/events?" + params;
-}
-
-/** Filter each record again because only the public website enforces the publication flag upstream. */
+/** The session can lose access while the request is in flight. */
 export async function nextHackNight(
   session: Session,
   signal: AbortSignal,
   now: Date,
-  read: Read = fetch,
+  read: ReadFeed = fetch,
 ) {
   if (signal.aborted || !available(session)) return unavailable;
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
-  const response = await Result.tryPromise(async () => {
-    const result = await read(endpoint(now), {
-      method: "GET",
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      signal: timeout,
-    });
-    const data = await eventFeed(result, 8000);
-    const next = feed.safeParse(data).data?.docs[0];
-    if (!next || Date.parse(next.start) <= now.getTime() || timeout.aborted || !available(session))
-      return unavailable;
-    return { ...next, source: website + "/events/hack-night/" + next.slug };
-  });
-  return Result.isOk(response) ? response.value : unavailable;
+  const next = await publishedNight(now, signal, read);
+  return Result.isOk(next) && !signal.aborted && available(session) ? next.value : unavailable;
 }
 
 const tool = defineTool({

@@ -13,6 +13,11 @@ const migrations = [
   "0005_routines.sql",
   "0006_native.sql",
   "0007_native_lifecycle.sql",
+  "0008_effects.sql",
+  "0009_memory.sql",
+  "0010_routines.sql",
+  "0011_reminders.sql",
+  "0012_artifacts.sql",
 ];
 const clients: Client[] = [];
 afterEach(() => {
@@ -39,12 +44,17 @@ test("an empty database upgrades once and a retry preserves the original journal
     "action_records",
     "agent_workspace_operations",
     "agent_workspaces",
+    "discord_artifacts",
     "memories",
+    "memory_deadlines",
+    "memory_dream_queue",
     "memory_evidence",
     "memory_reviews",
     "native_computers",
     "native_operations",
+    "reminder_versions",
     "routine_occurrences",
+    "routine_provider_checks",
     "wack_migrations",
   ]);
   const query = "SELECT * FROM wack_migrations ORDER BY name";
@@ -115,7 +125,7 @@ test("a failed journal update rolls back the new schema and a retry applies only
   await expect(migrate(db)).rejects.toThrow("journal unavailable");
   expect(await tables(db)).not.toContain("native_operations");
   await db.execute("DROP TRIGGER interrupt");
-  expect(await migrate(db)).toEqual({ applied: migrations.slice(-2), adopted: false });
+  expect(await migrate(db)).toEqual({ applied: migrations.slice(4), adopted: false });
   expect(await migrate(db)).toEqual({ applied: [], adopted: false });
 });
 

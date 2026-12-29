@@ -6,11 +6,16 @@ import { Result } from "better-result";
 import { defineEval, type EveEvalContext } from "eve/evals";
 import type { z } from "zod";
 
-import { actionStore } from "../agent/lib/actions.ts";
+import { ActionStore, actionStore, staleDiscordClaimMs } from "../agent/lib/actions.ts";
+import { effectCheck } from "../agent/lib/effect-interaction.ts";
 import { capture } from "../agent/lib/memory/capture.ts";
 import { restSourceCheck } from "../agent/lib/memory/discord.ts";
 import { recall } from "../agent/lib/memory/recall.ts";
 import { reviewQueue } from "../agent/lib/memory/store.ts";
+import { approver, effects, member, privateRoom } from "../scripts/tools/effects.ts";
+import { deliveryFiles } from "../shared/artifacts.ts";
+import { database } from "../shared/database.ts";
+import { type Effect, effectRequest } from "../shared/effects.ts";
 import { type Decision, type operation, response, type Subject } from "../shared/wire.ts";
 import { decision, project, reviewer as organizer, secondSource } from "./tools/review.ts";
 
@@ -126,24 +131,24 @@ async function propose(t: EveEvalContext, reviewer: Subject) {
   );
   const activity = listing.progress?.milestones[0];
   assert(activity?.activity === "memory" && activity.lookup && activity.state === "confirmed");
-  return { send, candidate, receipt, session, subject };
+  return { send, candidate, receipt, session, subject, reviewer };
 }
 
 /** Only the requester's button may resume the paused turn and execute the call. */
-async function review(t: EveEvalContext, reviewer: Subject) {
-  const { send, candidate, receipt, session, subject } = await propose(t, reviewer);
-  const alternative = await capture(
-    { ...reviewer, source: secondSource(reviewer.organizer) },
-    { channel: reviewer.thread, request: decision, outcome: "Candidate for rejection." },
-  );
-  assert(alternative);
-  const declineId = alternative.id;
-  async function respond(
+function reviewButton(
+  t: EveEvalContext,
+  proposal: Awaited<ReturnType<typeof propose>>,
+  declineId: string,
+) {
+  const { send, candidate, receipt, session, subject, reviewer } = proposal;
+  return async function respond(
     source: string,
     choice: "approve" | "deny" | "stop" | "revoke",
     stale?: string,
+    change?: { decision: "dispute" | "resolve" | "revoke"; revision: number },
   ) {
-    const text = "Review " + (choice === "deny" ? declineId : candidate.id);
+    const suffix = change ? " " + change.decision + " " + change.revision : "";
+    const text = "Review " + (choice === "deny" ? declineId : candidate.id) + suffix;
     const start = { ...reviewer, source, action: "start", text } as const;
     assert.deepEqual(await send(start), receipt);
     const paused = await session.nextTurn();
@@ -155,6 +160,7 @@ async function review(t: EveEvalContext, reviewer: Subject) {
     assert.equal(task.progress.phase, "waiting-for-approval");
     assert.equal(task.approval.review, "requester");
     assert(task.approval.text.includes(decision));
+    if (change) assert(task.approval.text.toLowerCase().startsWith(change.decision));
     const answer = {
       ...read,
       action: "respond",
@@ -164,6 +170,17 @@ async function review(t: EveEvalContext, reviewer: Subject) {
       actor: reviewer.owner,
     } as const;
     const rejected = { kind: "rejected" };
+    assert.deepEqual(
+      await send({
+        ...read,
+        action: "answer-question",
+        turn: task.turn,
+        actor: reviewer.owner,
+        id: task.approval.id,
+        text: "yes",
+      }),
+      rejected,
+    );
     assert.deepEqual(await send({ ...answer, actor: other.owner, decision: "approve" }), rejected);
     assert.deepEqual(await send({ ...answer, actor: other.owner, decision: "deny" }), rejected);
     assert.deepEqual(await send({ ...answer, id: stale ?? "f".repeat(64) }), rejected);
@@ -202,9 +219,22 @@ async function review(t: EveEvalContext, reviewer: Subject) {
       final.progress?.milestones[0]?.state,
       choice === "approve" ? "confirmed" : "failed",
     );
-    assert.equal(final.text, "Review finished.");
+    if (change?.decision === "revoke") assert(!final.text.includes(decision));
+    else assert.equal(final.text, "Review finished.");
     return answer.id;
-  }
+  };
+}
+
+/** Exercise every user-visible review transition against the same durable memory. */
+async function review(t: EveEvalContext, reviewer: Subject) {
+  const proposal = await propose(t, reviewer);
+  const { send, candidate, receipt, session } = proposal;
+  const alternative = await capture(
+    { ...reviewer, source: secondSource(reviewer.organizer) },
+    { channel: reviewer.thread, request: decision, outcome: "Candidate for rejection." },
+  );
+  assert(alternative);
+  const respond = reviewButton(t, proposal, alternative.id);
   const lookup = () => recall(reviewer, "Hack Night", restSourceCheck(reviewer));
   assert.deepEqual(await lookup(), []);
   const stopped = await respond("100000000000000020", "stop");
@@ -213,11 +243,21 @@ async function review(t: EveEvalContext, reviewer: Subject) {
   session.event("call.started", { count: 2 });
   assert.deepEqual(await reviewQueue(reviewer), [candidate]);
   assert.deepEqual(await lookup(), []);
-  await respond("100000000000000023", "approve", denied);
+  const approved = await respond("100000000000000023", "approve", denied);
   session.event("call.started", { count: 3 });
   assert.deepEqual(await reviewQueue(reviewer), []);
+  assert.deepEqual(await lookup(), [{ ...candidate, revision: candidate.revision + 1 }]);
+  const disputed = await respond("100000000000000026", "approve", approved, {
+    decision: "dispute",
+    revision: candidate.revision + 1,
+  });
+  assert.deepEqual(await lookup(), []);
+  const restored = await respond("100000000000000027", "approve", disputed, {
+    decision: "resolve",
+    revision: candidate.revision + 2,
+  });
   const verified = await lookup();
-  assert.deepEqual(verified, [{ ...candidate, revision: candidate.revision + 1 }]);
+  assert.deepEqual(verified, [{ ...candidate, revision: candidate.revision + 3 }]);
   const memory = verified.map(({ id, revision }) => ({ id, revision }));
   const follow = { ...reviewer, source: "100000000000000024" };
   await send({ ...follow, action: "start", text: "Where is Hack Night?", memory });
@@ -225,16 +265,255 @@ async function review(t: EveEvalContext, reviewer: Subject) {
   const answer = await send({ ...follow, action: "read", session: receipt.session });
   assert(answer.kind === "answer" && answer.text === "In the atrium.");
   assert.deepEqual(answer.memory, memory);
-  session.maxToolCalls(6);
-  // Only the queue lookup and the approved call may complete.
-  session.calledTool("review_memory", { count: 2 });
+  await respond("100000000000000028", "approve", restored, {
+    decision: "revoke",
+    revision: candidate.revision + 3,
+  });
+  assert.deepEqual(await lookup(), []);
+  session.maxToolCalls(9);
+  // Only the queue lookup, approval, dispute, resolution and revocation may complete.
+  session.calledTool("review_memory", { count: 5 });
 }
 
-/** Keep the six-call budget in each independent review room, plus the two probes. */
-async function reviews(t: EveEvalContext) {
+/** The provider may lose an acknowledgement. A second worker must never issue another write. */
+async function dispatch(
+  scope: Subject,
+  answer: Decision,
+  input: Effect,
+  inspect: () => Promise<void>,
+) {
+  const db = database();
+  assert(db);
+  // Simulate a writer disappearing after dispatch, without sleeping through an entire lease.
+  const store = new ActionStore(
+    db,
+    () => Date.now() - (input.kind === "topic" ? staleDiscordClaimMs : 0),
+  );
+  const bound = await store.read(answer.id);
+  assert(Result.isOk(bound));
+  const record = bound.value;
+  assert.equal(record.status, "authorized");
+  assert.equal(record.principalId, scope.owner);
+  assert.equal(record.approverId, answer.actor);
+  assert.equal(record.turnId, answer.turn);
+  assert.equal(record.sessionId, answer.session);
+  assert.equal(record.destination, scope.parent);
+  const request = effectRequest(scope, input, record);
+  const check = effectCheck(scope, input);
+  const receipt =
+    input.kind === "grant"
+      ? ["discord", "grant", input.memberId, input.roleId, answer.id].join(":")
+      : "discord:message:100000000000000052";
+  const output =
+    input.kind === "topic"
+      ? ({ status: "unknown" } as const)
+      : ({ status: "confirmed", providerReceipt: receipt } as const);
+  const writes: string[] = [];
+  const provide = async (key: string) => {
+    if (input.kind === "topic") {
+      await inspect();
+      const replacement = await actionStore()?.quarantineDiscord(key);
+      assert(replacement && Result.isOk(replacement) && replacement.value.status === "unknown");
+    }
+    writes.push(key);
+    return output;
+  };
+  const firstAttempt = await store.dispatch(request, check, provide);
+  assert(Result.isOk(firstAttempt) && firstAttempt.value.status === output.status);
+  const recovery = await actionStore()?.dispatch(request, check, provide);
+  assert(recovery && Result.isOk(recovery));
+  assert.deepEqual(recovery.value, firstAttempt.value);
+  assert.deepEqual(writes, [answer.id]);
+  return output;
+}
+
+/** Gateway recovery polls the original turn until a committed receipt can resume it. */
+async function recoverEffect(t: EveEvalContext, scope: Subject, answer: Decision, input: Effect) {
+  const send = gateway(t);
+  const read = { ...scope, session: answer.session, action: "read" } as const;
+  const authorized = await send(read);
+  assert(
+    authorized.kind === "pending" &&
+      authorized.turn === answer.turn &&
+      authorized.approval?.dispatch,
+  );
+  assert.equal(authorized.approval.id, answer.id);
+  assert.deepEqual(authorized.approval.dispatch, input);
+  const inspect = async () => {
+    const replay = await send(read);
+    assert(replay.kind === "pending" && replay.turn === answer.turn);
+    assert.deepEqual(replay.approval, authorized.approval);
+  };
+  await inspect();
+  return dispatch(scope, answer, authorized.approval.dispatch, inspect);
+}
+
+type Fixture = (typeof effects)[number];
+
+/** A click must bind the actual post, schedule or role displayed to the reviewer. */
+function preview(text: string, { tool, input }: Fixture) {
+  if (tool === "reminder") {
+    assert(text.includes(privateRoom) && text.endsWith(input.text));
+    assert(text.includes(input.schedule.cron) && text.includes(input.schedule.timezone));
+  } else if (input.kind === "grant")
+    assert(text.includes(input.memberId) && text.includes(input.roleId));
+  else if (input.kind === "announce") assert(text.endsWith(input.content));
+  else assert(text.includes(input.previous) && text.includes(input.topic));
+}
+
+/** The requester stays the principal even when another organizer approves a grant. */
+async function action(t: EveEvalContext, fixture: Fixture) {
+  const { source, thread, input, outcome, tool } = fixture;
+  const scope = { source, thread, owner: first.owner, organizer: true, parent: privateRoom };
+  const send = gateway(t);
+  const request = await send({ ...scope, action: "start", text: fixture.request });
+  assert(request.kind === "pending");
+  const session = t.target.attach(request.session);
+  const paused = await session.nextTurn();
+  paused.awaitingInput();
+  paused.notEvent("call.started");
+  const read = { ...scope, action: "read", session: request.session } as const;
+  const waiting = await send(read);
+  assert(waiting.kind === "pending" && waiting.turn && waiting.approval);
+  assert.equal(waiting.progress?.phase, "waiting-for-approval");
+  const { approval, turn } = waiting;
+  const grant = tool === "organizer_action" && input.kind === "grant";
+  assert.equal(approval.review, grant ? "second-party" : "requester");
+  assert.equal(approval.capability, "organization.write");
+  assert.equal(approval.dispatch, undefined);
+  preview(approval.text, fixture);
+  const answer: Decision = {
+    ...read,
+    turn,
+    action: "respond",
+    decision: outcome === "denied" ? "deny" : "approve",
+    id: approval.id,
+    actor: grant ? approver : scope.owner,
+  };
+  const rejected = { kind: "rejected" };
+  for (const actor of [grant ? scope.owner : approver, member, other.owner])
+    assert.deepEqual(await send({ ...answer, actor }), rejected);
+  assert.deepEqual(
+    await send({ ...scope, source: "100000000000000053", action: "start", text: "yes" }),
+    rejected,
+  );
+  if (grant || tool === "reminder") await interrupt(t, answer);
+  else assert.equal((await send(answer)).kind, "pending");
+  const receipt =
+    tool === "organizer_action" && outcome !== "denied"
+      ? await recoverEffect(t, scope, answer, input)
+      : undefined;
+  if (tool === "reminder" || receipt) {
+    const resumed = await send(read);
+    assert(resumed.kind === "pending" && resumed.turn === turn && !resumed.approval);
+  }
+  await session.nextTurn();
+  if (outcome === "denied") {
+    session.notEvent("call.started");
+    session.calledTool(tool, { status: "rejected", count: 1 });
+  } else {
+    const output = receipt ?? {
+      status: "confirmed",
+      providerReceipt: answer.id.slice(0, 32) + ":1",
+    };
+    session.calledTool(tool, { input, output, count: 1 });
+  }
+  const final = await send(read);
+  assert(final.kind === "answer" && !final.progress?.blocked);
+  const milestone = final.progress?.milestones[0];
+  assert.equal(milestone?.activity, "action");
+  assert.equal(milestone.state, outcome === "denied" ? "failed" : outcome);
+  assert.deepEqual(await send(answer), rejected);
+  const record = await actionStore()?.read(answer.id);
+  assert(record && Result.isOk(record) && record.value.status === outcome);
+  assert.equal(record.value.approverId, answer.actor);
+  session.maxToolCalls(1);
+}
+
+/** A question resumes the exact paused turn. An ordinary message cannot stand in for an answer. */
+async function question(t: EveEvalContext) {
+  const scope = {
+    ...first,
+    parent: privateRoom,
+    thread: "100000000000000081",
+    source: "100000000000000082",
+  };
+  const send = gateway(t);
+  const start = await send({ ...scope, action: "start", text: "Ask about paint." });
+  assert(start.kind === "pending");
+  const session = t.target.attach(start.session);
+  const paused = await session.nextTurn();
+  paused.awaitingInput();
+  const read = { ...scope, action: "read", session: start.session } as const;
+  const task = await send(read);
+  assert(task.kind === "pending" && task.turn && task.question);
+  assert.equal(task.progress?.phase, "waiting-for-input");
+  assert(task.question.text.includes("Which color?"));
+  const answer = {
+    ...read,
+    turn: task.turn,
+    action: "answer-question",
+    id: task.question.id,
+    actor: scope.owner,
+    text: "purple",
+  } as const;
+  const rejected = { kind: "rejected" };
+  assert.deepEqual(await send({ ...answer, actor: other.owner }), rejected);
+  assert.deepEqual(await send({ ...answer, id: "f".repeat(64) }), rejected);
+  assert.deepEqual(await send({ ...answer, turn: "stale" }), rejected);
+  assert.deepEqual(await send({ ...answer, source: other.source }), rejected);
+  assert.deepEqual(
+    await send({ ...scope, action: "start", source: other.source, text: "yes" }),
+    rejected,
+  );
+  assert.deepEqual(await send(answer), {
+    kind: "pending",
+    session: start.session,
+    turn: task.turn,
+  });
+  await session.nextTurn();
+  const result = await send(read);
+  assert(result.kind === "answer" && result.text.includes("purple"));
+  assert.deepEqual(await send(answer), rejected);
+  session.maxToolCalls(1);
+}
+
+/** Three attachments must survive a replay without exposing their bytes to Eve. */
+async function chart(t: EveEvalContext) {
+  const scope = {
+    ...first,
+    parent: privateRoom,
+    thread: "100000000000000083",
+    source: "100000000000000084",
+  };
+  const send = gateway(t);
+  const start = await send({ ...scope, action: "start", text: "Chart the workbench inventory." });
+  assert(start.kind === "pending");
+  const session = t.target.attach(start.session);
+  await session.nextTurn();
+  const read = { ...scope, action: "read", session: start.session } as const;
+  const result = await send(read);
+  assert(result.kind === "answer" && result.artifacts);
+  assert.equal(result.artifacts.session, start.session);
+  assert.deepEqual(
+    result.artifacts.files.map((file) => file.name),
+    ["chart.png", "chart.svg", "chart.csv"],
+  );
+  const uploads = await deliveryFiles(scope, result.artifacts);
+  assert(Result.isOk(uploads));
+  assert.equal(uploads.value[0]?.attachment.subarray(1, 4).toString(), "PNG");
+  assert(uploads.value[1]?.attachment.toString().includes("<svg"));
+  assert(uploads.value[2]?.attachment.toString().includes("Irons"));
+  assert.deepEqual(await send(read), result);
+  session.maxToolCalls(1);
+}
+
+/** Each effect has one turn in addition to the reviews, two probes, chart and question. */
+async function approvals(t: EveEvalContext) {
   await review(t, organizer);
   await review(t, project);
-  t.maxToolCalls(2 + 2 * 6);
+  for (const fixture of effects) await action(t, fixture);
+  t.maxToolCalls(4 + 2 * 9 + effects.length);
 }
 
 export default defineEval({
@@ -334,6 +613,8 @@ export default defineEval({
     await chat.nextTurn();
     await answer({ ...fresh, action: "read", session }, "Fresh context.");
     await cancel(t);
-    await reviews(t);
+    await chart(t);
+    await question(t);
+    await approvals(t);
   },
 });

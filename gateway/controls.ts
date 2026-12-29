@@ -1,5 +1,7 @@
 /** @fileoverview Interpret direct task controls and report only facts from committed events. */
+import { discordAuth, hasCapability } from "../shared/access.ts";
 import type { Progress } from "../shared/progress.ts";
+import { audit, type Audited, type Subject } from "../shared/wire.ts";
 
 const stop =
   /^(?:wait[,!]? |actually,? )?(?:(?:can|could|would) you )?(?:please )?(?:(?:stop|cancel|abort|pause)(?: (?:this|that|it|working|(?:this|that|the|my) (?:task|request)))?|(?:do not|don['’]t|stop|hold off on) (?:send|post|publish|email|submit|deploy|ship|run|continue|writing|working|sending|publishing|posting)(?: (?:it|this|that|anything|the (?:email|post|draft|message)))?)(?: (?:yet|now|please))?$/iu;
@@ -22,7 +24,12 @@ export function control(input: string): "stop" | "status" | "amend" | "protected
   if (stop.test(text)) return "stop";
   const request = text.replace(/^(?:actually|please|status and),? /iu, "");
   if (protectedReply.test(request)) return "protected";
-  if (progressQuery.test(request) || changeQuery.test(request) || receiptQuery.test(request))
+  if (
+    progressQuery.test(request) ||
+    changeQuery.test(request) ||
+    receiptQuery.test(request) ||
+    requestedEffect(request) !== "unknown"
+  )
     return "status";
   if (mutation.test(request) && (/^actually\b/iu.test(text) || correction.test(request)))
     return "protected";
@@ -45,6 +52,70 @@ interface Task {
 }
 
 type Viewer = "public" | "requester" | "organizer" | "internal";
+
+/** "Did you post it?" can bind to one action. A named audience, count or compound request cannot. */
+function requestedEffect(question: string) {
+  const text = question
+    .trim()
+    .replace(/[.!? ]+$/u, "")
+    .replace(/^(?:actually|please|status and),? /iu, "");
+  if (
+    /^(?:(?:did you (?:post|publish|send)|have you (?:posted|published|sent)) (?:it|that|the (?:announcement|post|message))|(?:was (?:it|the announcement)|has (?:it|the announcement) been) (?:posted|published|sent)|did (?:it|the announcement) go out)(?: yet)?$/iu.test(
+      text,
+    )
+  )
+    return "announce";
+  if (
+    /^(?:did you (?:change|update)|have you (?:changed|updated)) the (?:channel )?topic$/iu.test(
+      text,
+    )
+  )
+    return "topic";
+  if (
+    /^(?:(?:did you (?:grant|assign)|have you (?:granted|assigned)) the role|was the role (?:assigned|granted))$/iu.test(
+      text,
+    )
+  )
+    return "grant";
+  return "unknown";
+}
+
+/** Actor, audience and thread must all match the selected task before contacting Eve. */
+export function auditCommand(
+  speaker: Subject,
+  task: Subject & { replyId?: string | undefined },
+  question: string,
+  reference?: string,
+) {
+  const allowed =
+    speaker.organizer &&
+    task.organizer &&
+    speaker.owner === task.owner &&
+    speaker.parent === task.parent &&
+    speaker.thread === task.thread &&
+    speaker.thread !== speaker.parent &&
+    (!reference || reference === task.source || reference === task.replyId) &&
+    requestedEffect(question) !== "unknown" &&
+    hasCapability(discordAuth(speaker), "organization.read");
+  const { owner, parent, thread, organizer, source } = task;
+  return audit.safeParse(
+    allowed && {
+      owner,
+      parent,
+      thread,
+      organizer,
+      source,
+      action: "audit",
+      actor: speaker.owner,
+    },
+  ).data;
+}
+
+const confirmation = {
+  announce: "Discord confirmed that I posted the announcement.",
+  topic: "Discord confirmed that I updated the channel topic.",
+  grant: "Discord confirmed that I granted the role.",
+};
 
 function phase(task: Task) {
   const current = task.progress?.phase;
@@ -112,7 +183,14 @@ function changeStatus(projection: Progress, accepted = 0) {
 }
 
 /** Shared Discord replies must omit private objectives, raw outputs, identifiers and diagnostics. */
-export function status(task: Task, viewer: Viewer, question: string): string {
+export function status(task: Task, viewer: Viewer, question: string, receipt?: Audited): string {
+  if (
+    viewer === "requester" &&
+    task.organizer &&
+    receipt?.source === task.source &&
+    receipt.effect === requestedEffect(question)
+  )
+    return confirmation[receipt.effect];
   if (/\b(?:email|mail|sent|send)\b/iu.test(question)) return "I can't confirm it was sent.";
   const projection = task.progress;
   const change =
@@ -122,7 +200,11 @@ export function status(task: Task, viewer: Viewer, question: string): string {
   const request = question.trim().replace(/^(?:actually|please|status and),? /iu, "");
   if (changeQuery.test(request.replace(/[.!? ]+$/u, "")))
     return change ?? "I can't verify that change.";
-  if (receiptQuery.test(request) || /\b(?:roles?|publishing|published|posted)\b/iu.test(question))
+  if (
+    receiptQuery.test(request) ||
+    requestedEffect(request) !== "unknown" ||
+    /\b(?:roles?|publishing|published|posted)\b/iu.test(question)
+  )
     return "I can't confirm that happened.";
   const lines = [phase(task)];
   if (projection) {

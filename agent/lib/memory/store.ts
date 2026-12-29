@@ -23,7 +23,7 @@ export const row = z.object({
   owner_id: discordId,
   organizer: z.literal([0, 1]),
   scope_type: z.enum(["public", "organizers", "project", "member"]),
-  scope_id: discordId,
+  scope_id: z.union([discordId, z.string().regex(/^parent:[1-9]\d{16,19}$/u)]),
   status: z.enum(["candidate", "review", "verified", "disputed"]),
   expires_at: z.int().nullable(),
   expires_on: z.int().nullable(),
@@ -34,10 +34,48 @@ export type MemoryRow = z.output<typeof row>;
 
 /** A derived record loses visibility if even one of its original evidence sources becomes inaccessible. */
 export const backed = `(expires_at IS NULL OR expires_at > ?)
+  AND (m.admission_key NOT LIKE 'receipt:%' OR EXISTS
+    (SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id AND e.source_type='receipt'))
   AND EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id = m.id
-    AND (e.revoked_at IS NOT NULL OR e.channel_id NOT IN (m.parent_id, m.thread_id)
+    AND (e.revoked_at IS NOT NULL OR (e.channel_id NOT IN (m.parent_id, m.thread_id)
+      AND NOT (m.scope_type='project' AND m.scope_id='parent:' || m.parent_id))
+      OR (e.source_type='receipt' AND (e.channel_id<>m.thread_id OR e.author_id<>m.owner_id))
       OR e.source_scope <> m.scope_type OR e.scope_id <> m.scope_id))`;
+
+/** Use a distinct scope key so a policy change cannot widen old thread records. */
+export function parentProject(parent: string) {
+  const policy = channelPolicy(parent);
+  if (policy.projectScope !== "parent" || policy.memory === "ephemeral") return "";
+  if (policy.environment === "organizer" || policy.environment === "project")
+    return "parent:" + parent;
+  return "";
+}
+
+/** An explicit project grant must still match this parent at recall and delivery. */
+export function sharedProject(item: MemoryRow) {
+  return item.scope_type === "project" && item.scope_id === parentProject(item.parent_id);
+}
+
+/** A schedule has no speaker. Keep the original scope of each source. */
+export function eligible(item: MemoryRow) {
+  const policy = channelPolicy(item.parent_id);
+  const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
+  if (
+    !restricted ||
+    policy.memory === "ephemeral" ||
+    !policy.capabilities.includes("memory.propose") ||
+    restricted.includes(item.parent_id) !== Boolean(item.organizer)
+  )
+    return false;
+  if (item.scope_type === "member") return item.scope_id === item.owner_id && !!item.organizer;
+  if (sharedProject(item)) return true;
+  if (policy.memory === "project")
+    return item.scope_type === "project" && item.scope_id === item.thread_id;
+  return (
+    item.scope_type === (item.organizer ? "organizers" : "public") && item.scope_id === guildId
+  );
+}
 
 /** The destination determines the maximum audience even when an organizer is the speaker. */
 export function audience(subject: Subject): MemoryScope | "off" {
@@ -46,6 +84,8 @@ export function audience(subject: Subject): MemoryScope | "off" {
     return "off";
   const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
   if (!restricted || (restricted.includes(subject.parent) && !subject.organizer)) return "off";
+  const shared = parentProject(subject.parent);
+  if (shared) return { kind: "project", projectId: shared };
   if (policy.memory === "project") return { kind: "project", projectId: subject.thread };
   if (restricted.includes(subject.parent)) return { kind: "organizers" };
   return { kind: "public" };
@@ -57,12 +97,19 @@ export function inScope(subject: Subject, item: MemoryRow) {
   if (
     scope === "off" ||
     item.organizer !== Number(subject.organizer) ||
-    item.parent_id !== subject.parent ||
-    item.thread_id !== subject.thread
+    item.parent_id !== subject.parent
   )
     return false;
+  if (sharedProject(item)) return true;
+  if (item.thread_id !== subject.thread) return false;
   if (item.scope_type === "member")
     return item.owner_id === subject.owner && item.scope_id === subject.owner;
+  // Existing thread decisions retain their narrower scope after a project opts in.
+  if (scope.kind === "project" && scope.projectId === parentProject(subject.parent)) {
+    if (channelPolicy(subject.parent).memory === "project")
+      return item.scope_type === "project" && item.scope_id === subject.thread;
+    return item.scope_type === "organizers" && subject.organizer && item.scope_id === guildId;
+  }
   return (
     item.scope_type === scope.kind &&
     item.scope_id === (scope.kind === "project" ? scope.projectId : guildId)
@@ -74,6 +121,12 @@ export function project(item: MemoryRow): MemoryHit {
   const hit = { id: item.id, revision: item.revision, content: item.content, kind: item.kind };
   if (item.replaces && Number.isInteger(item.replaces_revision))
     return { ...hit, replaces: { id: item.replaces, revision: item.replaces_revision ?? -1 } };
+  return hit;
+}
+
+function card(item: MemoryRow) {
+  const hit = project(item);
+  if (sharedProject(item)) hit.shared = true;
   return hit;
 }
 
@@ -105,18 +158,26 @@ function reviewable(subject: Subject, item: MemoryRow) {
 }
 
 /** Distinguish storage failure from a successful query with no pending reviews. */
-export async function readReviewQueue(subject: Subject, db = database()) {
+export async function readReviewQueue(
+  subject: Subject,
+  db = database(),
+  state: "pending" | "verified" | "disputed" = "pending",
+) {
   let pending: MemoryHit[] | undefined;
   if (db && (await reviewer(subject))) {
     const query = await Result.tryPromise(() =>
       db.execute({
-        sql: `SELECT * FROM memories m WHERE guild_id = ? AND parent_id = ? AND thread_id = ?
-          AND status IN ('candidate','review') AND organizer=? AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
+        sql: `SELECT * FROM memories m WHERE guild_id = ? AND parent_id = ?
+          AND (thread_id = ? OR (scope_type='project' AND scope_id=?))
+          AND status IN (?,?) AND organizer=? AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
           ORDER BY created_at DESC, id LIMIT ?`,
         args: [
           guildId,
           subject.parent,
           subject.thread,
+          parentProject(subject.parent),
+          state === "pending" ? "candidate" : state,
+          state === "pending" ? "review" : state,
           Number(subject.organizer),
           subject.organizer ? subject.owner : "",
           Date.now(),
@@ -138,7 +199,7 @@ export async function reviewQueue(subject: Subject, db = database()): Promise<Me
   return (await readReviewQueue(subject, db)) ?? [];
 }
 
-async function current(tx: Transaction, subject: Subject, ref: MemoryRef) {
+async function current(tx: Transaction | Client, subject: Subject, ref: MemoryRef) {
   const query = await tx.execute({
     sql: `SELECT * FROM memories m WHERE guild_id = ? AND id = ? AND revision = ? AND ${backed}`,
     args: [guildId, ref.id, ref.revision, Date.now()],
@@ -162,15 +223,35 @@ async function openProposal(
         sql: "UPDATE memories SET status = 'review', updated_at = ? WHERE id = ?",
         args: [Date.now(), ref.id],
       });
-    proposal = project(item);
+    proposal = card(item);
     return true;
   });
   return ok && proposal ? [proposal] : [];
 }
 
+export type ReviewState = "review" | "verified" | "disputed" | "active" | "pending";
+
+/** Revocation can retire a verified or disputed revision. */
+export function acceptsState(status: MemoryRow["status"], state: ReviewState) {
+  if (state === "pending") return status === "candidate" || status === "review";
+  return state === "active" ? status === "verified" || status === "disputed" : status === state;
+}
+
 /** The approval worker binds the same revision it displayed to the reviewer. */
-export async function reviewProposal(subject: Subject, ref: MemoryRef, db = database()) {
-  return (await openProposal(subject, ref, db)).at(0);
+export async function reviewProposal(
+  subject: Subject,
+  ref: MemoryRef,
+  db = database(),
+  state: ReviewState = "review",
+) {
+  if (state === "review") return (await openProposal(subject, ref, db)).at(0);
+  const hits: MemoryHit[] = [];
+  if (db && (await reviewer(subject))) {
+    const found = await Result.tryPromise(() => current(db, subject, ref));
+    if (Result.isOk(found) && found.value && acceptsState(found.value.status, state))
+      hits.push(card(found.value));
+  }
+  return hits.at(0);
 }
 
 type Decision = "approve" | "reject" | "dispute" | "resolve" | "revoke";

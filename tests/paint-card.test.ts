@@ -72,9 +72,21 @@ test("hostile formatting cannot escape the quoted proposal or conceal characters
   expect(card.content).toContain("\\u202e\\udb40\\udc01");
   expect(card.content).not.toContain("\u202e");
   const oversized = reviewCard({ ...ticket, text: "`".repeat(900) });
+  expect(oversized.content).toContain("JSON string");
   expect(oversized.files).toEqual([
     { name: "review.json", attachment: Buffer.from('"' + "\\u0060".repeat(900) + '"') },
   ]);
+});
+
+test("a long topic comparison preserves the entire before and after text", () => {
+  const text =
+    "Replace the topic\n\nCurrent topic\n" +
+    "A".repeat(1024) +
+    "\n\nNew topic\n" +
+    "B".repeat(1024);
+  const card = reviewCard({ ...ticket, text });
+  expect(card.files).toEqual([{ name: "review.txt", attachment: Buffer.from(text) }]);
+  expect(card.content).not.toContain("JSON string");
 });
 
 test("a replacement gateway reclaims stale attempts without extending the nonce window", () => {

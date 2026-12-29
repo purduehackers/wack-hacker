@@ -5,24 +5,95 @@ import { join } from "node:path";
 import { Result } from "better-result";
 import { check, parseConfig, type CheckOptions, type CheckProgress, type CheckResult } from "tla";
 
+import * as disclosure from "../verification/disclosure.ts";
+import * as question from "../verification/question.ts";
 import { traces } from "../verification/traces.ts";
+import * as trigger from "../verification/trigger.ts";
 
 const directory = join(import.meta.dir, "../verification");
 const contract = 'SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Progress\nCONSTANT Fault = "none"';
 
 const coverage = new Map([
+  ["Question", question.coverage],
+  ["Disclosure", disclosure.coverage],
+  ["Trigger", trigger.coverage],
+  [
+    "Community",
+    [
+      "skipped",
+      "skipped",
+      "skipped",
+      "skipped",
+      "skipped",
+      "skipped",
+      "skipped",
+      "confirmed",
+      "unknown",
+      "skipped",
+      "confirmed",
+      "skipped",
+      "unknown",
+    ],
+  ],
   ["Control", ["delivered", "uncertain", "retired", "retired"]],
-  ["Effect", ["confirmed", "invalidated", "expired", "invalidated", "invalidated"]],
-  ["Paint", ["retired", "uncertain", "applied", "uncertain"]],
+  [
+    "Effect",
+    [
+      "confirmed",
+      "invalidated",
+      "expired",
+      "invalidated",
+      "invalidated",
+      "confirmed",
+      "invalidated",
+      "invalidated",
+      "failed",
+      "confirmed",
+    ],
+  ],
+  ["Paint", ["retired", "uncertain", "applied", "uncertain", "applied", "applied"]],
   ["Memory", ["superseded", "revoked", "expired", "merged"]],
   ["Routine", ["completed", "unknown", "cancelled", "cancelled", "completed"]],
 ]);
 
 // Two paths may end in the same phase while relying on different authorization checks.
 const requiredSteps = new Map([
+  ["Question", question.requiredSteps],
+  ["Disclosure", disclosure.requiredSteps],
+  ["Trigger", trigger.requiredSteps],
+  [
+    "Community",
+    [
+      "Reject",
+      "Claim Dispatch Unknown",
+      "Claim Change Withdraw",
+      "Handoff Claim Dispatch Confirm",
+      "Claim Handoff Withdraw",
+      "Claim Dispatch Handoff Unknown",
+    ],
+  ],
   ["Control", ["Pin Stop Advance", "LoseDestination"]],
-  ["Effect", ["Approve Revoke Invalidate", "Approve Cancel", "Evaluate Cancel"]],
-  ["Paint", ["Send LoseAck Supersede", "Send LoseAck Claim Elapsed Finish"]],
+  [
+    "Effect",
+    [
+      "Approve Revoke Invalidate",
+      "Approve Cancel",
+      "Evaluate Cancel",
+      "Approve Dispatch Settle Crash Resume",
+      "Approve Edit Invalidate",
+      "Settle Resume Reconcile",
+      "Settle LoseAccess Resume",
+    ],
+  ],
+  [
+    "Paint",
+    [
+      "Send LoseAck Supersede",
+      "Send LoseAck Claim Elapsed Finish",
+      "Claim Handoff Reclaim Send Acknowledge",
+      "Send Handoff Reclaim Send Acknowledge",
+    ],
+  ],
   ["Memory", ["RetireInput"]],
   [
     "Routine",
@@ -35,6 +106,25 @@ const requiredSteps = new Map([
 
 // A checker error or an unrelated violation cannot count as the expected counterexample.
 const witnesses = {
+  Question: question.witnesses,
+  Disclosure: disclosure.witnesses,
+  Trigger: trigger.witnesses,
+  Community: {
+    bot: "Claim",
+    policy: "Claim",
+    disabled: "Claim",
+    stale: "Claim",
+    future: "Claim",
+    cron: "Claim",
+    alignment: "Claim",
+    recheck: "Claim Change Dispatch",
+    writer: "Claim Handoff Dispatch",
+    late: "Dispatch Handoff Confirm",
+    ack: "Dispatch Unknown",
+    abandoned: "Dispatch Handoff Unknown Replay",
+    unknown: "Dispatch Unknown Replay",
+    duplicate: "Dispatch Confirm Replay",
+  },
   Control: {
     lease: "Admit",
     duplicate: "Admit Admit",
@@ -55,6 +145,12 @@ const witnesses = {
     audience: "Approve Revoke Dispatch",
     unknown: "Approve Dispatch Settle Dispatch",
     cancel: "Approve Cancel Dispatch",
+    approver: "Approve Revoke Dispatch",
+    content: "Approve Edit Dispatch",
+    resume: "Approve Resume",
+    receipt: "Approve Dispatch Settle Resume",
+    retry: "Approve Dispatch Settle Crash Dispatch",
+    "resume-permission": "Approve Dispatch Settle LoseAccess Resume",
   },
   Paint: {
     button: "Acknowledge Supersede Click",
@@ -62,6 +158,9 @@ const witnesses = {
     window: "Claim Elapsed Send",
     nonce: "Send LoseAck Claim Send",
     ack: "Send LoseAck",
+    fence: "Claim Handoff Send",
+    "stale-ack": "Send Handoff Acknowledge",
+    "reclaim-nonce": "Send Handoff Reclaim Send",
   },
   Memory: {
     visibility: "Merge Review Read",
@@ -86,6 +185,36 @@ const witnesses = {
     duplicate: "Publish Recover Investigate Prepare Submit Publish",
   },
 };
+
+function faultParameters(source: string, key: string) {
+  if (key === "policy") return ["requester", "second-party"];
+  if (key === "field")
+    return Array.from(source.matchAll(/\bChecked\("([^"]+)"\)/gu), (match) => match[1]);
+  assert.equal(key, "reason", "Unregistered fault parameter " + key);
+  const domain = /\breason\s+\\in\s+\{([^}]+)\}/u.exec(source)?.[1];
+  assert.ok(domain);
+  return Array.from(domain.matchAll(/"([^"]+)"/gu), (match) => match[1]).filter(
+    (reason) => reason !== "valid",
+  );
+}
+
+/** Every modeled fault needs its own negative check, including the parameterized guards. */
+function checkFaults(source: string, expected: string[]) {
+  const declared = new Set<string>();
+  for (const [, literal, key] of source.matchAll(/\bFault\s*(?:=|#)\s*(?:"([^"]+)"|(\w+))/gu)) {
+    if (literal) {
+      declared.add(literal);
+      continue;
+    }
+    assert.ok(key);
+    for (const value of faultParameters(source, key)) {
+      assert.ok(value);
+      declared.add(value);
+    }
+  }
+  assert.ok(declared.size > 0);
+  assert.deepEqual([...declared].toSorted(), expected.toSorted(), "Mismatch in fault coverage");
+}
 
 /** The pinned checker reports some warnings and skipped checks only through progress events. */
 function temporal(progress: CheckProgress[], result: CheckResult) {
@@ -202,7 +331,8 @@ async function checkFairness(source: string, config: string) {
 
 const result = await Result.tryPromise(async () => {
   const files = [...new Bun.Glob("*.{tla,cfg}").scanSync(directory)];
-  assert.equal(coverage.size, 5);
+  assert.equal(coverage.size, 9);
+  assert.deepEqual([...requiredSteps.keys()].toSorted(), [...coverage.keys()].toSorted());
   assert.deepEqual(Object.keys(witnesses).toSorted(), [...coverage.keys()].toSorted());
   const expected = Object.keys(witnesses).flatMap((name) => [name + ".tla", name + ".cfg"]);
   assert.deepEqual(files.toSorted(), expected.toSorted());
@@ -215,6 +345,7 @@ const result = await Result.tryPromise(async () => {
     const source = await Bun.file(path + ".tla").text();
     const config = await Bun.file(path + ".cfg").text();
     assert.deepEqual(parseConfig(config), parseConfig(contract), name + " configuration");
+    checkFaults(source, Object.keys(cases));
     const baseline = await explore({ source, config });
     complete(baseline);
     states += baseline.distinctStates;

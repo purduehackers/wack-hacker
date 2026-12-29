@@ -18,6 +18,7 @@ import { publicEvent, published } from "../connections/cms.ts";
 import { discordEventReceipt } from "../connections/discord.ts";
 import { historyReceipt } from "./alexandria.ts";
 import { settlement } from "./approvals.ts";
+import { stagedFiles } from "./artifacts.ts";
 import { commandResultSchema, writeResultSchema } from "./sandbox/operation.ts";
 import type { changes } from "./updates.ts";
 
@@ -26,9 +27,9 @@ const commandReceipt = commandResultSchema.extend({ status: z.literal("completed
 const replay = z.strictObject({ status: z.literal("recorded"), exitCode: z.int() });
 const refused = z.strictObject({ status: z.enum(["denied", "unavailable", "busy"]) });
 const proposal = memoryRef.extend({ status: z.literal("proposed") });
-const listInput = z.strictObject({});
+const listInput = z.strictObject({ list: z.enum(["verified", "disputed"]).optional() });
 const pendingReviews = z.strictObject({
-  status: z.literal("pending"),
+  status: z.enum(["pending", "verified", "disputed"]),
   candidates: z.array(memoryRef.extend({ kind: memoryKind })).max(memoryLimits.items),
 });
 const events = z.strictObject({ events: z.array(z.string().min(1)) });
@@ -48,6 +49,9 @@ function kind({ name, input }: CallObservation): Milestone["activity"] {
   if (name === "search_history") return "history";
   if (name === "remember") return "memory";
   if (name === "native") return "native";
+  if (name === "organizer_action") return "action";
+  if (name === "reminder" && !z.object({ action: z.literal("list") }).safeParse(input).success)
+    return "action";
   if (name === "review_memory") return listInput.safeParse(input).success ? "memory" : "action";
   return "tool";
 }
@@ -140,8 +144,13 @@ export function project(
   updates: ReturnType<typeof changes>,
 ): Progress {
   const { turnId } = task;
-  const milestones = calls(view, { turnId, kind: "tool" })
-    .filter((c) => !c.hidden && !c.name.startsWith("eve__"))
+  const observed = calls(view, { turnId, kind: "tool" }).filter(
+    (c) => !c.hidden && !c.name.startsWith("eve__"),
+  );
+  const artifacts = stagedFiles(observed)
+    .slice(-9)
+    .map(({ name, size }) => ({ name, size }));
+  const milestones = observed
     .map(milestone)
     .sort((a, b) => a.at - b.at)
     .slice(-12);
@@ -159,6 +168,7 @@ export function project(
     ...(updates.entries.length > 0 && { changeState: updates.applied ? "applied" : pendingChange }),
     phase: current,
     blocked: current === "waiting-for-approval" || current === "waiting-for-input",
+    ...(artifacts.length && { artifacts }),
     milestones,
   };
 }

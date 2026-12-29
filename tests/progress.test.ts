@@ -11,10 +11,12 @@ import {
 
 import { milestone, project } from "../agent/lib/progress.ts";
 import { changes, stepKind, updateKind } from "../agent/lib/updates.ts";
+import { workContext } from "../gateway/route.ts";
 import { guildId } from "../shared/access.ts";
 import { memoryLimits } from "../shared/memory.ts";
 import { progress as schema } from "../shared/progress.ts";
 import { wireNull } from "../shared/wire.ts";
+import { pilot } from "./policy-fixture.ts";
 
 const call = {
   name: "discord__list_events",
@@ -397,4 +399,81 @@ test("a stale, replaced or mismatched receipt cannot confirm a different correct
   const later: Fact = { type: "data.emitted", data: { kind: updateKind, value: next } };
   expect(revisionStatus([included(receipt), later, settled])).toBe("recorded");
   expect(revisionStatus([included(receipt), later, settled], true)).toBe("no-remaining-step");
+});
+
+test("only the current owner receives confirmed work, pending approval and staged file summaries", () => {
+  const task = { turnId: "target", status: "running" } as const;
+  const owner = { turnId: task.turnId };
+  const attachment = {
+    name: "report.png",
+    size: 27,
+    description: "private description",
+    workspace: false,
+    id: "a".repeat(64),
+    group: "b".repeat(64),
+    fingerprint: "c".repeat(64),
+  };
+  const view = replay([
+    {
+      type: "turn.started",
+      data: { ...owner, cause: { deliveryId: "source" }, follows: wireNull },
+    },
+    {
+      type: "call.requested",
+      data: { callId: "one", owner, capability: { kind: "tool", name: "render_chart" } },
+    },
+    {
+      type: "call.settled",
+      data: {
+        callId: "one",
+        outcome: "completed",
+        output: { status: "staged", files: [attachment] },
+      },
+    },
+    {
+      type: "call.requested",
+      data: { callId: "two", owner, capability: { kind: "tool", name: "bash" } },
+    },
+    {
+      type: "call.settled",
+      data: {
+        callId: "two",
+        outcome: "completed",
+        output: { status: "completed", exitCode: 0, stdout: "private stdout", stderr: "" },
+      },
+    },
+    {
+      type: "call.requested",
+      data: { callId: "three", owner, capability: { kind: "tool", name: "native" } },
+    },
+    { type: "call.settled", data: { callId: "three", outcome: "interrupted" } },
+    {
+      type: "interaction.opened",
+      data: {
+        interactionId: "private",
+        subject: owner,
+        request: { kind: "approval", prompt: "secret" },
+      },
+    },
+  ]);
+  const progress = schema.parse(project(view, task, changes(view, "session", task.turnId)));
+  const active = { ...pilot, objective: "Chart the numbers", progress };
+  expect(workContext(active, pilot)).toEqual({
+    work: {
+      objective: active.objective,
+      phase: "waiting-for-approval",
+      pendingApproval: true,
+      completed: ["workspace"],
+      artifacts: [{ name: attachment.name, size: attachment.size }],
+    },
+  });
+  for (const change of [
+    { organizer: false },
+    { parent: pilot.thread },
+    { thread: pilot.parent },
+    { owner: pilot.thread },
+  ])
+    expect(workContext(active, { ...pilot, ...change })).toEqual({});
+  expect(JSON.stringify(progress)).not.toContain("private");
+  expect(JSON.stringify(progress)).not.toContain(attachment.id);
 });

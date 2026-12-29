@@ -1,5 +1,6 @@
 import { defineSchedule, isScheduleAuth } from "eve/schedules";
 
+import { expireArtifacts } from "../../shared/artifacts.ts";
 import { dream } from "../lib/memory/dream.ts";
 import { planDream } from "../lib/memory/planner.ts";
 
@@ -20,6 +21,7 @@ export default defineSchedule({
   timezone,
   async run({ appAuth }) {
     if (!isScheduleAuth(appAuth)) return;
+    await expireArtifacts();
     await dream(planDream, { daily: dailyDream(new Date()) });
   },
 });

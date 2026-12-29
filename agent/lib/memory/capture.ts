@@ -1,9 +1,10 @@
-/** @fileoverview Retain explicit source text only. Model summaries and repeated claims cannot verify a memory. */
+/** @fileoverview Keep human claims separate from provider receipts. A model summary cannot verify either. */
 import type { Client } from "@libsql/client";
 import { Result } from "better-result";
+import { calls, type SessionView, type TurnObservation } from "eve/events";
 import { z } from "zod";
 
-import { guildId } from "../../../shared/access.ts";
+import { discordAuth, guildId, recheckCapability } from "../../../shared/access.ts";
 import { database } from "../../../shared/database.ts";
 import {
   memoryHit,
@@ -14,6 +15,8 @@ import {
 } from "../../../shared/memory.ts";
 import { discordId } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
+import { deadlineEntry } from "./commitments.ts";
+import { captureReceipt } from "./receipts.ts";
 import { audience } from "./store.ts";
 
 const input = z.object({
@@ -136,6 +139,7 @@ async function admit(
         SELECT id,'discord',?,scope_type,scope_id,?,owner_id,created_at FROM memories WHERE id=?`,
           args: [subject.source, data.channel, id],
         },
+        ...deadlineEntry(id, note.kind, note.content, expires),
       ],
       "write",
     );
@@ -147,4 +151,41 @@ async function admit(
 /** No candidate is an ordinary result for social and ephemeral interactions. */
 export async function capture(subject: Subject, raw: z.input<typeof input>, db = database()) {
   return (await admit(subject, raw, db)).at(0);
+}
+
+/** Grouped fragments lack a single source that can prove the claim or retract it after an edit. */
+export async function captureTurn(
+  op: Subject & { session: string },
+  task: TurnObservation,
+  outcome: string,
+  view: SessionView,
+  services?: { db: Client; recheck: typeof recheckCapability },
+) {
+  const note = input.safeParse({
+    request: task.metadata?.request,
+    channel: task.metadata?.channel,
+    outcome,
+  }).data;
+  if (
+    task.status !== "settled" ||
+    task.outcome !== "completed" ||
+    task.metadata?.source !== op.source ||
+    !discordId.safeParse(op.source).success ||
+    !note ||
+    (note.channel !== op.parent && note.channel !== op.thread) ||
+    audience(op) === "off"
+  )
+    return;
+  const explicit = observation(note.request) !== "discard";
+  const operations = op.organizer
+    ? calls(view, { turnId: task.turnId, kind: "tool", name: "organizer_action" })
+        .filter((call) => call.state === "completed" && call.outcome === "completed" && !call.error)
+        .slice(0, memoryLimits.items)
+    : [];
+  if (!explicit && !operations.length) return;
+  const db = services?.db ?? database();
+  const check = services?.recheck ?? recheckCapability;
+  if (!db || !(await check(discordAuth(op), "memory.propose"))) return;
+  if (explicit) await capture(op, note, db);
+  for (const call of operations) await captureReceipt(db, op, note.channel, call);
 }

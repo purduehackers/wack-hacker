@@ -10,7 +10,11 @@ import {
   PermissionFlagsBits,
 } from "discord.js";
 
-import { restSourceCheck, sourceCheck } from "../../agent/lib/memory/discord.ts";
+import {
+  restSourceCheck,
+  scheduledSourceCheck,
+  sourceCheck,
+} from "../../agent/lib/memory/discord.ts";
 import { guildId, organizerRole } from "../../shared/access.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { configure } from "./fixture.ts";
@@ -143,6 +147,7 @@ function fixture() {
   const gateway = () => sourceCheck(client, subject, read);
   return {
     auth,
+    scheduled: () => scheduledSourceCheck(read),
     denied,
     add,
     child,
@@ -233,4 +238,61 @@ test("both readers reject missing, edited, automated, forwarded or misattributed
     box.add(item, rest, native);
     for (const check of box.checks()) expect(await check(item)).toBe(false);
   }
+});
+
+test("sibling evidence must be a public thread of the same explicitly shared project", async () => {
+  await using box = fixture();
+  configure(parent, false, true);
+  const sibling = { ...item, channel: "100000000000000099" };
+  const room = { ...box.auth.child, id: sibling.channel };
+  box.auth.responses.set("/channels/" + sibling.channel, room);
+  box.add(sibling);
+  for (const check of box.checks()) {
+    expect(await check({ ...sibling, parent })).toBe(true);
+    expect(await check({ ...sibling, parent: sibling.channel })).toBe(false);
+  }
+  box.denied.add(requester);
+  expect(await box.gateway()({ ...sibling, parent })).toBe(false);
+  box.denied.clear();
+  for (const update of [
+    { type: ChannelType.PrivateThread },
+    { parent_id: sibling.source },
+    { guild_id: sibling.source },
+    { id: parent },
+  ]) {
+    box.auth.responses.set("/channels/" + sibling.channel, { ...room, ...update });
+    for (const check of box.checks()) expect(await check({ ...sibling, parent })).toBe(false);
+  }
+});
+
+test("consolidation checks the bot and parent audience once per pass, without a member role", async () => {
+  await using box = fixture();
+  configure(parent, false, true);
+  const check = box.scheduled();
+  expect(await check({ ...item, parent })).toBe(true);
+  expect(await check({ ...prior, parent })).toBe(true);
+  expect(box.calls.filter((path) => path === "/users/@me")).toHaveLength(1);
+  expect(box.calls.some((path) => path.includes("/members/"))).toBe(false);
+  expect(await check(item)).toBe(false);
+  box.auth.child.parent_id = "100000000000000099";
+  expect(await box.scheduled()({ ...item, parent })).toBe(false);
+  box.auth.child.parent_id = parent;
+  box.auth.overwrites.push({ id: author, type: 1, allow: view, deny: "0" });
+  expect(await box.scheduled()({ ...item, parent })).toBe(false);
+  box.auth.overwrites.pop();
+  box.auth.responses.set("/users/@me", { id: requester, bot: true });
+  expect(await box.scheduled()({ ...item, parent })).toBe(false);
+});
+
+test("public schedules require public visibility and history access", async () => {
+  await using box = fixture();
+  configure(parent, true, true);
+  expect(await box.scheduled()({ ...item, parent })).toBe(false);
+  const everyone = box.auth.overwrites.find((entry) => entry.id === guildId);
+  if (!everyone) return panic("Missing everyone role");
+  everyone.deny = "0";
+  everyone.allow = view;
+  expect(await box.scheduled()({ ...item, parent })).toBe(true);
+  everyone.deny = history;
+  expect(await box.scheduled()({ ...item, parent })).toBe(false);
 });

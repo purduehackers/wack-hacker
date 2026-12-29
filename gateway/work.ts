@@ -2,10 +2,11 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { artifacts } from "../shared/artifacts.ts";
 import { historySource } from "../shared/history.ts";
 import { memoryRef } from "../shared/memory.ts";
 import { progress } from "../shared/progress.ts";
-import { operation, response, subject } from "../shared/wire.ts";
+import { operation, question, response, subject } from "../shared/wire.ts";
 import type { Ledger } from "./ledger.ts";
 import type { Settings } from "./settings.ts";
 
@@ -33,6 +34,7 @@ const snapshot = base.extend({
 export const work = z.discriminatedUnion("phase", [
   request.extend({
     phase: z.literal("received"),
+    answerTo: question.shape.id.optional(),
     control: z.literal(["stop", "amend"]).optional(),
     target: z
       .strictObject({
@@ -50,12 +52,15 @@ export const work = z.discriminatedUnion("phase", [
   }),
   snapshot.extend({
     phase: z.literal("running"),
+    prompt: question.shape.id.optional(),
     session: z.string(),
     accepted: z.int().optional(),
     turn: z.string().optional(),
   }),
   snapshot.extend({
     phase: z.literal("paint"),
+    audit: z.literal(true).optional(),
+    artifacts: artifacts.optional(),
     history: z.array(historySource).max(48).optional(),
     text: z.string(),
     attempt: z.int().optional(),
@@ -134,9 +139,40 @@ export async function contact(config: Settings, body: z.output<typeof operation>
   });
 }
 
+function sameTurn(job: Running, receipt: { session: string; turn?: string | undefined }) {
+  return job.session === receipt.session && (!job.turn || job.turn === receipt.turn);
+}
+
+/** Keep the waiting question pinned to the exact response that reported the pause. */
+function pending(
+  job: Ready | Running,
+  target: z.output<typeof snapshot>,
+  result: Extract<z.output<typeof response>, { kind: "pending" }>,
+): Ready | Running {
+  if (job.phase === "running" && !sameTurn(job, result)) return job;
+  return {
+    ...target,
+    phase: "running",
+    session: result.session,
+    turn: result.turn,
+    prompt:
+      result.progress?.phase === "waiting-for-input" && !result.approval
+        ? result.question?.id
+        : undefined,
+    accepted: job.phase === "running" ? job.accepted : undefined,
+  };
+}
+
 /** Never regress a projection or replace a live turn with a late queue acknowledgement. */
 export function advance(job: Ready | Running, result: z.output<typeof response>): Work {
-  if (result.kind === "amended" || result.kind === "rejected") return job;
+  if (result.kind === "amended" || result.kind === "rejected" || result.kind === "audit")
+    return job;
+  if (
+    result.kind === "answer" &&
+    result.artifacts &&
+    (job.phase !== "running" || !sameTurn(job, result.artifacts))
+  )
+    return job;
   const prior = job.phase === "running" ? job.progress : undefined;
   const state =
     result.kind === "lost"
@@ -157,20 +193,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     memory: result.kind === "answer" && result.memory?.length ? result.memory : job.memory,
     progress: state,
   };
-  if (result.kind === "pending") {
-    if (
-      job.phase === "running" &&
-      (job.session !== result.session || (job.turn && job.turn !== result.turn))
-    )
-      return job;
-    return {
-      ...target,
-      phase: "running",
-      session: result.session,
-      turn: result.turn,
-      accepted: job.phase === "running" ? job.accepted : undefined,
-    };
-  }
+  if (result.kind === "pending") return pending(job, target, result);
   const text =
     result.kind === "answer"
       ? result.text
@@ -179,21 +202,24 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     ...target,
     phase: "paint",
     text,
+    artifacts: result.kind === "answer" ? result.artifacts : undefined,
     history: result.kind === "answer" ? result.history : undefined,
   };
 }
 
-/** Keep a bounded receipt for status after delivery. Exclude answers, user text and session IDs. */
+const delivered = snapshot.extend({ replyId: subject.shape.source.optional() });
+
+/** A direct reply to the final Discord message can safely identify the original source. */
 export async function latest(ledger: Ledger, thread: string) {
   const key = "task:" + thread;
   const raw = await ledger.read(key);
   const parsed = Result.try((): unknown => JSON.parse(raw ?? ""));
-  const task = snapshot.safeParse(Result.isOk(parsed) ? parsed.value : undefined).data;
+  const task = delivered.safeParse(Result.isOk(parsed) ? parsed.value : undefined).data;
   return { key, raw, task };
 }
 
 /** A delayed acknowledgement cannot replace a newer completed task. */
-export async function remember(ledger: Ledger, job: Final) {
+export async function remember(ledger: Ledger, job: Final, replyId?: string) {
   if (!job.objective) return;
   const { key, raw, task } = await latest(ledger, job.thread);
   if (task && !before(task.source, job.source)) return;
@@ -204,6 +230,7 @@ export async function remember(ledger: Ledger, job: Final) {
     raw,
     JSON.stringify({
       source,
+      replyId,
       parent,
       owner,
       channel,

@@ -4,6 +4,8 @@ import { mockModel } from "eve/evals";
 
 import { updates } from "#lib/updates.ts";
 
+import { effects } from "../scripts/tools/effects.ts";
+
 /** One initial proposal precedes the reviews. Recall must use the injected verified evidence. */
 function memory(
   messages: readonly string[],
@@ -23,7 +25,8 @@ function memory(
   if (!last?.startsWith("Review ")) return "Noted.";
   const requests = messages.filter((text) => text.startsWith("Review "));
   if (results >= requests.length + 2) return "Review finished.";
-  const input = { id: last.slice("Review ".length), revision: 0 };
+  const [, id, decision, revision] = last.split(" ");
+  const input = { id: id ?? "", revision: Number(revision ?? 0), ...(decision && { decision }) };
   return { toolCalls: [{ name: "review_memory", input }] };
 }
 
@@ -31,6 +34,30 @@ export default defineAgent({
   defaultTools: false,
   experimental: { harness: updates },
   model: mockModel(({ userMessages, lastUserMessage, tools, toolResults }) => {
+    if (lastUserMessage === "Chart the workbench inventory.") {
+      const input = {
+        type: "bar",
+        title: "Workbench inventory",
+        source: "Fixture",
+        alt: "3 irons and 2 printers.",
+        rows: [
+          { x: "Irons", y: 3 },
+          { x: "Printers", y: 2 },
+        ],
+      };
+      return toolResults.length
+        ? "Here's the inventory."
+        : { toolCalls: [{ name: "render_chart", input }] };
+    }
+    if (lastUserMessage === "Ask about paint.")
+      return toolResults.length
+        ? JSON.stringify(toolResults.at(-1)?.output)
+        : { toolCalls: [{ name: "ask_question", input: { question: "Which color?" } }] };
+    const fixture = effects.find((item) => item.request === lastUserMessage);
+    if (fixture && tools.some((tool) => tool.name === fixture.tool))
+      return toolResults.length
+        ? "Decision received."
+        : { toolCalls: [{ name: fixture.tool, input: fixture.input }] };
     if (tools.some((tool) => tool.name === "review_memory"))
       return memory(userMessages, lastUserMessage, toolResults.length, toolResults.at(-1)?.output);
     if (tools.some((tool) => tool.name === "probe")) {
@@ -50,7 +77,7 @@ export default defineAgent({
         return "I limited it to last year.";
       return "Unexpected correction history.";
     }
-    if (tools.length) return "Unexpected tools";
+    if (tools.some((tool) => tool.name !== "ask_question")) return "Unexpected tools";
     if (
       lastUserMessage === "New request." &&
       !userMessages.some(

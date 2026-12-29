@@ -35,6 +35,7 @@ const policy = z.strictObject({
   environment: z.enum(["social", "community", "help", "organizer", "project"]),
   initiative: z.enum(["off", "observe", "suggest", "assist"]),
   memory: z.enum(["ephemeral", "review", "project"]),
+  projectScope: z.enum(["thread", "parent"]).optional(),
   capabilities: z.array(capability).refine((values) => values.length === new Set(values).size),
   cooldownSeconds: z.int().nonnegative(),
   dailyBudget: z.int().nonnegative(),

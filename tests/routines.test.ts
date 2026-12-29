@@ -87,6 +87,21 @@ test("a speaker can opt out without transferring authority to a routine", () => 
   expect(authorized(job, undefined, project)).toBe(false);
 });
 
+test("a project scope change invalidates queued work without disturbing unscoped plans", () => {
+  const plan = config[destinationId];
+  const [legacy] = deferHelp(input, plan, project);
+  const parent = { ...project, projectScope: "parent" } satisfies ChannelPolicy;
+  const [scoped] = deferHelp(input, plan, parent);
+  if (!legacy || !scoped) return panic("Missing help occurrence");
+  expect(legacy.policyHash).toBe(
+    "4480c730decc37203fda2bf8a42820e8c3c4c9930fe89b80870930373ac359f8",
+  );
+  expect(authorized(legacy, plan, parent)).toBe(false);
+  expect(authorized(scoped, plan, parent)).toBe(true);
+  expect(authorized(scoped, plan, { ...parent, projectScope: "thread" })).toBe(false);
+  expect(authorized(scoped, plan, project)).toBe(false);
+});
+
 test("scheduled work follows Indianapolis wall time through retries and DST", () => {
   expect(scheduled(start - 1, config, () => project)).toEqual([]);
   const jobs = scheduled(start, config, () => project);

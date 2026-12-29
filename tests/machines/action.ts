@@ -34,3 +34,26 @@ export const action = setup({}).createMachine({
     failed: { type: "final" },
   },
 });
+
+const outcomes = {
+  confirmed: "confirmed",
+  failed: "failed",
+  unknown: "unknown",
+  denied: "denied",
+  closed: "closed",
+};
+
+/** A role loss can close the interaction without erasing the provider's receipt. */
+export const resume = setup({}).createMachine({
+  id: "resume",
+  initial: "waiting",
+  states: {
+    waiting: { on: { crash: "crashed", ...outcomes } },
+    crashed: { on: outcomes },
+    confirmed: { type: "final" },
+    failed: { type: "final" },
+    unknown: { type: "final" },
+    denied: { type: "final" },
+    closed: { type: "final" },
+  },
+});

@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 /** Reload policy for each test without affecting other suites or relying on an environment file. */
-export function configure(parent: string, project = false) {
+export function configure(parent: string, project = false, shared = false) {
   const values = {
     DISCORD_CHANNEL_IDS: parent,
     ORGANIZER_CHANNEL_IDS: project ? "" : parent,
@@ -23,6 +23,7 @@ export function configure(parent: string, project = false) {
         environment: project ? "project" : "organizer",
         initiative: "off",
         memory: project ? "project" : "review",
+        projectScope: shared ? "parent" : "thread",
         capabilities: ["memory.propose", "memory.review", "public.read"],
         cooldownSeconds: 0,
         dailyBudget: 0,
@@ -43,9 +44,10 @@ export function configure(parent: string, project = false) {
 export async function fixture() {
   const db = createClient({ url: "file::memory:" });
   clients.push(db);
-  await db.executeMultiple(
-    await Bun.file(join(import.meta.dir, "../../migrations/0003_memory.sql")).text(),
-  );
+  for (const migration of ["0003_memory", "0009_memory"])
+    await db.executeMultiple(
+      await Bun.file(join(import.meta.dir, "../../migrations", migration + ".sql")).text(),
+    );
   const subject: Subject = {
     parent: "810000000000000001",
     thread: "810000000000000002",

@@ -5,6 +5,7 @@ import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
 
 import { revokeSource } from "../agent/lib/memory/store.ts";
 import { guildId } from "../shared/access.ts";
+import { Community } from "./community/runtime.ts";
 import { Discord } from "./discord.ts";
 import { Ledger } from "./ledger.ts";
 import { settings, type Settings } from "./settings.ts";
@@ -87,8 +88,20 @@ function watchEvidence(
   );
 }
 
-async function listen(client: Client<true>, config: Settings, ledger: Ledger, tasks: GatewayDrain) {
+async function listen(
+  client: Client<true>,
+  config: Settings,
+  ledger: Ledger,
+  tasks: GatewayDrain,
+  redis: RedisClient,
+) {
   const gateway = new Discord(client, config, ledger);
+  const community = new Community(client, config, ledger, redis, tasks);
+  community.listen();
+  const onEvent = () => tasks.track(() => gateway.providerEvent());
+  client.on(Events.GuildScheduledEventCreate, onEvent);
+  client.on(Events.GuildScheduledEventUpdate, onEvent);
+  client.on(Events.GuildScheduledEventDelete, onEvent);
   watchEvidence(client, config, ledger, tasks);
   console.info("Discord ready", {
     bot: client.user.id,
@@ -121,6 +134,7 @@ async function listen(client: Client<true>, config: Settings, ledger: Ledger, ta
           break;
         }
         heartbeat = Date.now() + 12_000;
+        void tasks.track(() => community.tick());
         pending = true;
       }
       if (pending && !tasks.draining) {
@@ -140,10 +154,13 @@ async function run(config: Settings, tasks: GatewayDrain) {
   const redis = new RedisClient(config.REDIS_URL);
   const ledger = new Ledger(redis, "wack:" + config.DISCORD_BOT_CLIENT_ID);
   const client = new Client({
-    partials: [Partials.Message],
+    partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
+    rest: { retries: 0 },
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.GuildMessageReactions,
+      GatewayIntentBits.GuildScheduledEvents,
       GatewayIntentBits.MessageContent,
     ],
     allowedMentions: { parse: [], repliedUser: false },
@@ -165,7 +182,7 @@ async function run(config: Settings, tasks: GatewayDrain) {
       process.exitCode = 1;
       return;
     }
-    await listen(client, config, ledger, tasks);
+    await listen(client, config, ledger, tasks, redis);
   });
   tasks.stop();
   ledger.fence();

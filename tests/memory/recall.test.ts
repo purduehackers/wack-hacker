@@ -169,3 +169,28 @@ test("storage failure skips recall and withholds answers that depended on memory
   expect(await stillVisible(subject, [ref], visible, db)).toBe(false);
   expect(await stillVisible(subject, [], visible, db)).toBe(true);
 });
+
+test("parent sharing is explicit at capture and recall and never widens a legacy note", async () => {
+  const { db, subject } = await fixture();
+  const legacy = await approved(db, subject);
+  const other = { ...subject, thread: sibling };
+  configure(subject.parent, false, true);
+  expect(await stillVisible(subject, [legacy], visible, db)).toBe(true);
+  expect(await stillVisible(other, [legacy], visible, db)).toBe(false);
+  const shared = await approved(
+    db,
+    { ...subject, source: peer },
+    "We decided to add a second soldering kit.",
+  );
+  expect(await stillVisible(other, [shared], visible, db)).toBe(true);
+  const preference = await approved(
+    db,
+    { ...subject, source: sibling },
+    "Remember I prefer short workshop instructions.",
+  );
+  expect(await stillVisible(other, [preference], visible, db)).toBe(false);
+  expect(await stillVisible({ ...other, organizer: false }, [shared], visible, db)).toBe(false);
+  configure(subject.parent);
+  expect(await stillVisible(other, [shared], visible, db)).toBe(false);
+  expect(await stillVisible(subject, [legacy], visible, db)).toBe(true);
+});

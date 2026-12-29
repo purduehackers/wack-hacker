@@ -21,6 +21,9 @@ import {
 
 export { actionId, type ActionRecord, type ActionRequest, type ActionRule } from "./approvals.ts";
 
+/** Let the Discord request timeout and the previous gateway lease elapse before inspecting a claim. */
+export const staleDiscordClaimMs = 60_000;
+
 type Resolution = z.output<typeof settlement>;
 type Provider = (idempotencyKey: string) => Promise<Resolution | { status: "unknown" }>;
 type Failure = "invalid" | "missing" | "conflict" | "forbidden" | "unavailable" | "ambiguous";
@@ -45,6 +48,10 @@ const columns = `id, session_id AS sessionId, turn_id AS turnId, call_id AS call
 
 const registered: readonly ActionRule[] = [
   { provider: "memory", tool: "review_memory", risk: "write" },
+  { provider: "reminders", tool: "reminder", risk: "communication" },
+  { provider: "discord", tool: "organizer_action", risk: "communication" },
+  { provider: "discord", tool: "organizer_action", risk: "write" },
+  { provider: "discord", tool: "organizer_action", risk: "high-impact" },
 ];
 const granted = z.literal(true);
 
@@ -216,11 +223,29 @@ export class ActionStore {
     if (now >= proposal.expiresAt) return this.expire(proposal.id);
     const claim = await this.sql({
       sql: `UPDATE action_records SET status = 'executing', updated_at = ?
-        WHERE id = ? AND fingerprint = ? AND status = 'authorized' AND approver_id = ? AND expires_at > ?`,
-      args: [now, proposal.id, proposal.fingerprint, approverId, now],
+        WHERE id = ? AND fingerprint = ? AND status = 'authorized' AND approver_id = ? AND expires_at > ?
+          AND NOT EXISTS (SELECT 1 FROM action_records blocked
+            WHERE blocked.provider = ? AND blocked.tool = ? AND blocked.destination = ?
+            AND blocked.argument_hash = ? AND blocked.status IN ('executing','unknown'))`,
+      args: [
+        now,
+        proposal.id,
+        proposal.fingerprint,
+        approverId,
+        now,
+        proposal.provider,
+        proposal.tool,
+        proposal.destination,
+        proposal.argumentHash,
+      ],
     });
     if (Result.isError(claim)) return claim;
-    if (claim.value.rowsAffected !== 1) return this.read(proposal.id);
+    if (claim.value.rowsAffected !== 1) {
+      const value = await this.read(proposal.id);
+      if (Result.isError(value) || value.value.status !== "authorized") return value;
+      // A conflicting operation already owns the arguments. A future poll cannot retry this call.
+      return this.invalidate(proposal.id);
+    }
     if (
       this.now() >= proposal.expiresAt ||
       request.safeParse(input).data?.fingerprint !== proposal.fingerprint
@@ -262,6 +287,19 @@ export class ActionStore {
     const resolved = settlement.safeParse(result);
     if (!resolved.success) return fail("invalid");
     return this.settle(id, "unknown", resolved.data);
+  }
+
+  /** A replacement gateway may only inspect a stale claim. It never acquires authority to resend. */
+  async quarantineDiscord(id: string): Promise<Outcome> {
+    const now = this.now();
+    const changed = await this.sql({
+      sql: `UPDATE action_records SET status = 'unknown', updated_at = ?
+        WHERE id = ? AND provider = 'discord' AND tool = 'organizer_action'
+          AND status = 'executing' AND updated_at <= ?`,
+      args: [now, id, now - staleDiscordClaimMs],
+    });
+    if (Result.isError(changed)) return changed;
+    return this.read(id);
   }
 
   /** A stop or supersession must not erase evidence of a possible in-flight effect. */
@@ -320,7 +358,7 @@ export class ActionStore {
       sql: `UPDATE action_records SET status = 'confirmed', provider_receipt = id, updated_at = ?
         WHERE status = 'unknown' AND provider = 'memory' AND tool = 'review_memory'
           AND EXISTS (SELECT 1 FROM memory_reviews r JOIN memories m ON m.id = r.memory_id
-            WHERE r.action_id = action_records.id AND r.decision = 'approve' AND r.revision = action_records.revision
+            WHERE r.action_id = action_records.id AND r.decision IN ('approve','dispute','resolve','revoke') AND r.revision = action_records.revision
               AND r.reviewer_id = action_records.approver_id AND m.thread_id = action_records.destination)`,
       args: [now],
     });

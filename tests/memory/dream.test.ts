@@ -292,3 +292,125 @@ test("the scheduled model never sees messages edited or deleted during a gateway
   expect(await status(db, missing.id)).toBe("candidate");
   expect(await status(db, current.id)).toBe("review");
 });
+
+test("a failed audience cannot block other projects during the hourly continuation", async () => {
+  const { db, subject } = await fixture();
+  const missing = await add(db, subject);
+  const waiting = await add(db, { ...subject, source: second, thread: third }, correction);
+  await db.execute({ sql: "UPDATE memories SET created_at=1 WHERE id=?", args: [missing.id] });
+  let calls = 0;
+  const run = async (dailyRun: boolean) =>
+    dream(
+      async ({ candidates }) => {
+        calls++;
+        expect(candidates.map((item) => item.id)).toEqual([waiting.id]);
+        return [{ kind: "review", candidateId: waiting.id }];
+      },
+      { daily: dailyRun, check: async (ref) => ref.source !== subject.source },
+      db,
+    );
+  expect(await run(true)).toBe(false);
+  expect(calls).toBe(0);
+  expect(await run(false)).toBe(true);
+  expect(calls).toBe(1);
+  expect(await status(db, waiting.id)).toBe("review");
+  expect(await status(db, missing.id)).toBe("candidate");
+  expect(await run(false)).toBe(false);
+});
+
+test("an explicitly shared project consolidates siblings and can lose one source", async () => {
+  const { db, subject } = await fixture();
+  configure(subject.parent, false, true);
+  const other = { ...subject, source: second, thread: third };
+  const first = await add(db, subject);
+  const next = await add(db, other, "We agreed to bring a projector to Hack Night.");
+  const content = "We need a projector for Hack Night in the atrium.";
+  expect(
+    await dream(
+      async ({ candidates }) => {
+        expect(candidates).toHaveLength(2);
+        return [{ kind: "propose", sourceIds: [first.id, next.id], content }];
+      },
+      daily,
+      db,
+    ),
+  ).toBe(true);
+  const [proposal] = await reviewQueue(other, db);
+  if (!proposal) return panic("Missing project synthesis");
+  expect(await review(other, proposal, "approve", db)).toBe(true);
+  expect(await publicFacts(db, other)).toEqual([content]);
+  expect(await publicFacts(db, subject)).toEqual([content]);
+  expect(
+    await recall(subject, "Hack Night", async (ref) => ref.channel !== other.thread, db),
+  ).toEqual([]);
+  configure(subject.parent);
+  expect(await publicFacts(db, subject)).toEqual([]);
+  configure(subject.parent, false, true);
+  expect(await revokeSource(second, db)).toBe(1);
+  expect(await publicFacts(db, subject)).toEqual([]);
+});
+
+test("a shared project cannot expand its scope while a plan is in flight", async () => {
+  const { db, subject } = await fixture();
+  configure(subject.parent, false, true);
+  const one = await add(db, subject);
+  const two = await add(db, { ...subject, source: second, thread: third });
+  expect(
+    await dream(
+      async () => {
+        configure(subject.parent);
+        return [{ kind: "merge", sourceIds: [two.id], targetId: one.id }];
+      },
+      daily,
+      db,
+    ),
+  ).toBe(false);
+  expect(await status(db, two.id)).toBe("candidate");
+});
+
+test("a full batch drains each distinct audience before it retries an unanswered one", async () => {
+  const { db, subject } = await fixture();
+  for (let index = 0; index < memoryLimits.candidates; index++) {
+    const thread = "8100000000000001" + String(index).padStart(2, "0");
+    await add(db, { ...subject, thread, source: thread });
+  }
+  const visited = new Set<string>();
+  for (let pass = 0; pass < 5; pass++) {
+    expect(
+      await dream(
+        async ({ candidates }) => {
+          const [item] = candidates;
+          if (!item || candidates.length !== 1) return panic("Expected one audience");
+          visited.add(item.id);
+          return [];
+        },
+        { ...daily, daily: false },
+        db,
+      ),
+    ).toBe(false);
+  }
+  expect(visited.size).toBe(5);
+});
+
+test("identical commitments from two speakers need independent review", async () => {
+  const { db, subject } = await fixture();
+  const request = "I will bring two soldering irons.";
+  await add(db, subject, request);
+  await add(db, { ...subject, source: second, owner: third }, request);
+  const seen = new Set<string>();
+  for (const pass of [true, false]) {
+    expect(
+      await dream(
+        async ({ candidates }) => {
+          const [item] = candidates;
+          if (!item || candidates.length !== 1) return [];
+          seen.add(item.id);
+          return [{ kind: "review", candidateId: item.id }];
+        },
+        { ...daily, daily: pass },
+        db,
+      ),
+    ).toBe(true);
+  }
+  expect(seen.size).toBe(2);
+});

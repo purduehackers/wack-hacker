@@ -34,11 +34,12 @@ export const memoryHit = memoryRef.extend({
   kind: memoryKind,
   content: z.string().trim().min(1).max(memoryLimits.content),
 });
-export type MemoryHit = z.output<typeof memoryHit> & { replaces?: MemoryRef };
+export type MemoryHit = z.output<typeof memoryHit> & { replaces?: MemoryRef; shared?: boolean };
 export type SourceCheck = (source: {
   channel: string;
   source: string;
   owner: string;
+  parent?: string | undefined;
 }) => Promise<boolean>;
 
 const sourceIds = z.array(memoryRef.shape.id).min(1).max(memoryLimits.sources);

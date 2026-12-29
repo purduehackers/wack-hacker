@@ -5,18 +5,13 @@ import { z } from "zod";
 
 import { isConnectionUrl, sessionCapability } from "../../shared/access.ts";
 import { wireNull } from "../../shared/wire.ts";
+import { published } from "../lib/event-feed.ts";
+
+export { published };
 
 const credentials = z.object({
   CMS_MCP_URL: z.string().refine(isConnectionUrl),
   CMS_MCP_TOKEN: z.string().trim().min(1),
-});
-
-export const published = z.object({
-  eventType: z.literal("hack-night"),
-  name: z.string().min(1).max(250),
-  slug: z.string().regex(/^[a-z0-9.-]{1,150}$/u),
-  start: z.iso.datetime({ offset: true }),
-  published: z.literal(true),
 });
 
 /** Payload also reports errors as text. Only show the selected fields of a published event. */

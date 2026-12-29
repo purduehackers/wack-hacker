@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { fileSummary } from "./artifacts.ts";
+
 /** Only these categories can cross the boundary. Provider text stays in the session. */
 export const progress = z.strictObject({
   revision: z.int().nonnegative(),
@@ -22,6 +24,7 @@ export const progress = z.strictObject({
       "lost",
     ])
     .optional(),
+  artifacts: z.array(fileSummary).max(9).optional(),
   milestones: z
     .array(
       z.strictObject({
