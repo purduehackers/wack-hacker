@@ -47,7 +47,7 @@ export function authorized(ctx: Caller) {
 export function denied() {
   return new InvalidInput({
     subject: "workspace authorization",
-    issues: ["Only an authorized organizer can run this call."],
+    issues: ["This session cannot use that workspace."],
   });
 }
 

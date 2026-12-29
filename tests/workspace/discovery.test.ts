@@ -41,7 +41,7 @@ test("Eve skips the default VM and workspace prewarming", () => {
   expect("onSessionIdle" in runtime.implementation).toBe(true);
 });
 
-test("both tools require the current organizer, qualified steering and durable storage", async () => {
+test("both tools require a matching principal, an allowed workspace and durable storage", async () => {
   const member = discordAuth({ ...pilot, organizer: false });
   const prior = {
     TURSO_DATABASE_URL: process.env.TURSO_DATABASE_URL,
@@ -58,6 +58,30 @@ test("both tools require the current organizer, qualified steering and durable s
       expect(await select(context(wireNull))).toBe(wireNull);
       expect(await select(context(organizer, [member]))).toBe(wireNull);
       process.env.TURSO_DATABASE_URL = "file:/tmp/wack.db";
+      expect(await select(context(organizer))).toBe(wireNull);
+    }
+    process.env.TURSO_DATABASE_URL = "libsql://workspace.invalid";
+    process.env.ORGANIZER_CHANNEL_IDS = "";
+    const project = context(member);
+    const same = {
+      ...project,
+      session: { ...project.session, auth: { current: member, initiator: member } },
+    };
+    for (const select of [dynamicEvaluate(bash), dynamicEvaluate(writeFile)]) {
+      process.env.WACK_CHANNEL_POLICY = "{}";
+      expect(await select(same)).toBe(wireNull);
+      process.env.WACK_CHANNEL_POLICY = JSON.stringify({
+        [pilot.parent]: {
+          environment: "project",
+          memory: "project",
+          initiative: "off",
+          capabilities: ["public.create", "workspace.virtual"],
+          cooldownSeconds: 0,
+          dailyBudget: 0,
+        },
+      });
+      expect(await select(same)).not.toBe(wireNull);
+      expect(await select(project)).toBe(wireNull);
       expect(await select(context(organizer))).toBe(wireNull);
     }
   } finally {

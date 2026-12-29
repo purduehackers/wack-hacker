@@ -15,6 +15,7 @@ export class Ledger {
   readonly #token = crypto.randomUUID();
   readonly #lease: string;
   readonly #pending: string;
+  #fenced = false;
 
   constructor(redis: RedisClient, namespace: string) {
     this.#redis = redis;
@@ -23,24 +24,30 @@ export class Ledger {
   }
 
   /** The owner check must share the same Redis operation as the read or mutation. */
-  #run(script: string, id = "", ...args: string[]) {
+  async #run(script: string, id = "", ...args: string[]) {
+    if (this.#fenced) return Result.ok(0);
     const keys = [this.#lease, this.#pending, `${this.#pending}:done:${id}`];
-    return Result.tryPromise(() =>
+    const result = await Result.tryPromise(() =>
       this.#redis.eval(owned + script, keys.length, ...keys, this.#token, id, ...args),
     );
+    return this.#fenced ? Result.ok(0) : result;
   }
 
   async #apply(script: string, ...args: string[]): Promise<boolean> {
     const result = await this.#run(script, ...args);
-    return Result.isOk(result) && result.value === 1;
+    return !this.#fenced && Result.isOk(result) && result.value === 1;
   }
 
   /** Only the leader may log in to Discord. */
   async acquire(): Promise<boolean> {
+    if (this.#fenced) return false;
     const result = await Result.tryPromise(() =>
       this.#redis.set(this.#lease, this.#token, "NX", "EX", 30),
     );
-    return Result.isOk(result) && result.value === "OK";
+    if (Result.isError(result) || result.value !== "OK") return false;
+    if (!this.#fenced) return true;
+    await this.release();
+    return false;
   }
 
   /** A lost heartbeat stops this instance before the next Discord operation. */
@@ -48,9 +55,17 @@ export class Ledger {
     return this.#apply("return redis.call('EXPIRE', KEYS[1], 30)");
   }
 
+  /** Stop late callbacks before the client disconnects, even if Redis is unavailable. */
+  fence() {
+    this.#fenced = true;
+  }
+
   /** A late shutdown cannot release another daemon's lease. */
   async release(): Promise<void> {
-    await this.#apply("return redis.call('DEL', KEYS[1])");
+    this.fence();
+    await Result.tryPromise(() =>
+      this.#redis.eval(owned + "return redis.call('DEL', KEYS[1])", 1, this.#lease, this.#token),
+    );
   }
 
   /** Branches and task summaries share the delivery lease and expire independently. */

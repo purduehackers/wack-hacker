@@ -14,7 +14,8 @@ import { guildId } from "../../shared/access.ts";
 import { memoryKind, memoryLimits, memoryRef } from "../../shared/memory.ts";
 import { discordId } from "../../shared/policy.ts";
 import type { Progress } from "../../shared/progress.ts";
-import { publicEvent } from "../connections/cms.ts";
+import { publicEvent, published } from "../connections/cms.ts";
+import { discordEventReceipt } from "../connections/discord.ts";
 import { historyReceipt } from "./alexandria.ts";
 import { settlement } from "./approvals.ts";
 import { commandResultSchema, writeResultSchema } from "./sandbox/operation.ts";
@@ -41,8 +42,8 @@ const failedRead = z.union([
 ]);
 
 function kind({ name, input }: CallObservation): Milestone["activity"] {
-  if (name === "cms__findEvents") return "cms";
-  if (name === "discord__list_events") return "discord";
+  if (name === "cms__findEvents" || name === "public_events") return "cms";
+  if (name === "discord__list_events" || name === "discord_events") return "discord";
   if (name === "write_file" || name === "bash") return "workspace";
   if (name === "search_history") return "history";
   if (name === "remember") return "memory";
@@ -68,6 +69,10 @@ function lookup(
   if (failedRead.safeParse(call.output).success) return "failed";
   if (activity === "history")
     return historyReceipt.safeParse(call.output).success ? "confirmed" : "unknown";
+  if (call.name === "public_events")
+    return published.safeParse(call.output).success ? "confirmed" : "unknown";
+  if (call.name === "discord_events")
+    return discordEventReceipt.safeParse(call.output).success ? "confirmed" : "unknown";
   if (events.safeParse(call.output).success) return "confirmed";
   if (activity === "discord" && scheduled.safeParse(call.output).success) return "confirmed";
   if (activity === "cms" && publicEvent(call.output).type === "json") return "confirmed";
@@ -142,6 +147,7 @@ export function project(
     .slice(-12);
   const latest = runs(view, { turnId }).at(-1);
   const current = phase(view, task);
+  const pendingChange = task.status === "settled" ? "no-remaining-step" : "recorded";
   return {
     revision: position(view),
     updatedAt: Math.max(
@@ -150,6 +156,7 @@ export function project(
       Date.parse(task.endedAt ?? latest?.endedAt ?? latest?.startedAt ?? task.startedAt ?? "") || 0,
     ),
     changes: updates.entries.length,
+    ...(updates.entries.length > 0 && { changeState: updates.applied ? "applied" : pendingChange }),
     phase: current,
     blocked: current === "waiting-for-approval" || current === "waiting-for-input",
     milestones,

@@ -90,6 +90,8 @@ async function admit(
     return [];
   const note = observation(data.request, data.proposedKind);
   if (note === "discard") return [];
+  // A public project has no private review surface for member preferences.
+  if (!subject.organizer && note.kind === "preference") return [];
   const now = Date.now();
   const duration = note.kind === "observation" ? memoryLimits.observationMs : memoryLimits.reviewMs;
   const expires = Math.min(data.expiresAt ?? now + duration, now + duration);

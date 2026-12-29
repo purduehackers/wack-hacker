@@ -1,5 +1,5 @@
 /** @fileoverview Exercise the Discord delivery loop against local Eve and Redis endpoints. */
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
@@ -120,8 +120,9 @@ test.skipIf(!url)("replay and recovery produce one terminal thread reply", async
   await gateway.receive(box.message);
   expect(calls).toEqual(["start /discord"]);
   expect(box.paints).toEqual([]);
-  await new Discord(box.client, settings, box.ledger).sweep();
-  for (let i = 0; i < 100 && (await box.ledger.entries()).length; i++) await Bun.sleep(5);
+  const successor = new Discord(box.client, settings, box.ledger);
+  await successor.sweep();
+  await successor.drain();
   expect(await box.ledger.entries()).toEqual([]);
   await gateway.receive(box.message);
   expect(calls).toEqual(["start /discord", "read /discord"]);
@@ -134,4 +135,52 @@ test.skipIf(!url)("replay and recovery produce one terminal thread reply", async
       reply: { messageReference: source, failIfNotExists: true },
     },
   ]);
+});
+
+test.skipIf(!url)("a slow Redis reservation cannot extend the nonce window", async () => {
+  await using box = fixture();
+  using cleanup = new DisposableStack();
+  const gateway = new Discord(
+    box.client,
+    {
+      DISCORD_BOT_TOKEN: "test",
+      DISCORD_BOT_CLIENT_ID: bot,
+      DISCORD_CHANNEL_IDS: [parent],
+      ORGANIZER_CHANNEL_IDS: [],
+      REDIS_URL: box.redisUrl,
+      AGENT_URL: "http://127.0.0.1:3000",
+      AGENT_INGRESS_SECRET: crypto.randomUUID(),
+    },
+    box.ledger,
+  );
+  const beginning = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(beginning + 89_000);
+  cleanup.defer(() => clock.mockRestore());
+  const replace = box.ledger.replace.bind(box.ledger);
+  const delayed = spyOn(box.ledger, "replace").mockImplementation(async (...args) => {
+    const saved = await replace(...args);
+    clock.mockReturnValue(beginning + 91_000);
+    return saved;
+  });
+  cleanup.defer(() => delayed.mockRestore());
+  expect(await box.ledger.acquire()).toBe(true);
+  const raw = JSON.stringify({
+    phase: "paint",
+    parent,
+    source,
+    owner: box.message.author.id,
+    organizer: false,
+    channel: box.message.channelId,
+    thread: box.message.channelId,
+    text: "Already sent",
+    at: beginning,
+    attempt: beginning,
+  });
+  expect(await box.ledger.admit(source, raw)).toBe(true);
+  expect(await gateway.sweep()).toBe(true);
+  await gateway.drain();
+  expect(delayed).toHaveBeenCalledTimes(1);
+  expect(box.paints).toHaveLength(0);
+  expect(await box.ledger.outcome(source)).toBe("uncertain");
+  expect(await box.ledger.entries()).toEqual([]);
 });

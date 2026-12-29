@@ -96,6 +96,9 @@ test("retention is opt-in and follows authenticated channel and project policy",
   expect(await capture(subject, input, db)).toBeUndefined();
   configure(subject.parent, true);
   const member = { ...subject, organizer: false };
+  expect(
+    await capture(member, { ...input, request: "Remember I prefer concise workshop notes." }, db),
+  ).toBeUndefined();
   const candidate = await capture(member, input, db);
   if (!candidate) return panic("No project memory");
   expect(await reviewProposal(member, candidate, db)).toBeUndefined();

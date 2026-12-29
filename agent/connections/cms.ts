@@ -1,3 +1,4 @@
+/** @fileoverview Only published Hack Night details may leave the CMS connection. */
 import { Result } from "better-result";
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 import { z } from "zod";
@@ -5,7 +6,12 @@ import { z } from "zod";
 import { isConnectionUrl, sessionCapability } from "../../shared/access.ts";
 import { wireNull } from "../../shared/wire.ts";
 
-const published = z.object({
+const credentials = z.object({
+  CMS_MCP_URL: z.string().refine(isConnectionUrl),
+  CMS_MCP_TOKEN: z.string().trim().min(1),
+});
+
+export const published = z.object({
   eventType: z.literal("hack-night"),
   name: z.string().min(1).max(250),
   slug: z.string().regex(/^[a-z0-9.-]{1,150}$/u),
@@ -26,17 +32,21 @@ export function publicEvent(output: unknown) {
   return { type: "error-text" as const, value: "Couldn't verify the next published Hack Night." };
 }
 
+/** The events website and the CMS must never compete for the same lookup. */
+export function cmsConfigured() {
+  return credentials.safeParse(process.env).success;
+}
+
 export default defineDynamic(({ session, now }) => {
-  const url = process.env.CMS_MCP_URL;
-  const token = process.env.CMS_MCP_TOKEN?.trim();
+  const provider = credentials.safeParse(process.env).data;
   if (
     session.schedule ||
     session.parent ||
-    !isConnectionUrl(url) ||
-    !token ||
+    !provider ||
     !sessionCapability(session.auth, "public.read")
   )
     return wireNull;
+  const { CMS_MCP_URL: url, CMS_MCP_TOKEN: token } = provider;
   return defineMcpClientConnection({
     url,
     description: "Read the next published Hack Night on the Purdue Hackers events website.",

@@ -15,8 +15,16 @@ import { z } from "zod";
 
 import { discordAuth, recheckCapability, sessionCapability } from "../../shared/access.ts";
 import { memoryRef, type MemoryHit, type MemoryRef } from "../../shared/memory.ts";
+import { publicProjectReview } from "../../shared/policy.ts";
 import { type Approval, type Decision, subject, type Subject } from "../../shared/wire.ts";
-import { actionId, actionStore, type ActionRecord, type ActionRequest } from "./actions.ts";
+import {
+  ActionFailure,
+  actionId,
+  actionStore,
+  ActionStore,
+  type ActionRecord,
+  type ActionRequest,
+} from "./actions.ts";
 import { request as fingerprint } from "./approvals.ts";
 import { restSourceCheck } from "./memory/discord.ts";
 import { validProposalSources } from "./memory/recall.ts";
@@ -82,7 +90,13 @@ function expires(events: readonly ReceivedEvent[], id: string) {
 async function proposal(scope: Subject, entry: Interaction, sessionId: string, expiresAt: number) {
   const store = actionStore();
   const ref = memoryRef.safeParse(entry.call?.input).data;
-  if (!store || !ref || !entry.call || !scope.organizer || process.env.WACK_MEMORY_REVIEW !== "1")
+  if (
+    !store ||
+    !ref ||
+    !entry.call ||
+    (!scope.organizer && !publicProjectReview(scope.parent)) ||
+    process.env.WACK_MEMORY_REVIEW !== "1"
+  )
     return closed;
   const ids = {
     sessionId,
@@ -93,6 +107,17 @@ async function proposal(scope: Subject, entry: Interaction, sessionId: string, e
   };
   const existing = await store.read(ids);
   if (Result.isError(existing) && existing.error.reason !== "missing") return unavailable;
+  // A committed rejection removed the text. Recovery can only replay the original denial.
+  if (
+    Result.isOk(existing) &&
+    existing.value.status === "denied" &&
+    existing.value.interactionId === entry.interactionId &&
+    existing.value.principalId === scope.owner &&
+    existing.value.approverId === scope.owner &&
+    existing.value.destination === scope.thread &&
+    existing.value.tool === "review_memory"
+  )
+    return { declined: existing.value };
   const hit = await reviewProposal(scope, ref);
   if (!hit || !(await validProposalSources(scope, ref, restSourceCheck(scope)))) {
     await store.invalidate(actionId(ids));
@@ -108,7 +133,7 @@ async function proposal(scope: Subject, entry: Interaction, sessionId: string, e
     await store.invalidate(record.value.id);
     return closed;
   }
-  return { input, record: record.value, text: prompt(hit) };
+  return { input, record: record.value, text: prompt(hit), ref };
 }
 
 /** Resend a recorded decision after a crash using the same Eve idempotency key. */
@@ -165,9 +190,9 @@ export async function pendingApproval(
   const result = await proposal(scope, waiting, session.id, expires(events, waiting.interactionId));
   if (result === unavailable) return unavailable;
   if (result !== closed) {
-    const { record, text } = result;
-    if (record.status === "pending")
-      return { id: record.id, review: "requester", text, expiresAt: record.expiresAt };
+    const record = result.declined ?? result.record;
+    if (record.status === "pending" && result.text)
+      return { id: record.id, review: "requester", text: result.text, expiresAt: record.expiresAt };
     if (
       record.approverId &&
       (await check(scope)(record.approverId)) &&
@@ -177,6 +202,32 @@ export async function pendingApproval(
   }
   await closeIfOpen(session, view, waiting);
   return closed;
+}
+
+/** Eve skips denied tools. Commit the rejection and the bound button decision in one transaction. */
+async function decide(store: ActionStore, op: Decision, input: ActionRequest, ref: MemoryRef) {
+  const allowed = check(op);
+  if (op.decision === "approve") return store.decide(input, op.actor, true, allowed);
+  if (!(await allowed(op.actor))) return store.invalidate(op.id);
+  const rejected = await review(op, ref, "reject", undefined, {
+    id: op.id,
+    async reserve(tx) {
+      const result = await new ActionStore(tx).decide(
+        input,
+        op.actor,
+        false,
+        async (actor) => actor === op.actor,
+      );
+      return (
+        Result.isOk(result) &&
+        result.value.status === "denied" &&
+        result.value.approverId === op.actor
+      );
+    },
+  });
+  return rejected
+    ? store.read(op.id)
+    : Result.err(new ActionFailure({ reason: "unavailable", message: "Rejection unavailable" }));
 }
 
 /** Rebuild every field from the live Eve call and database before recording a click. */
@@ -197,9 +248,14 @@ export async function respond(session: Session, view: SessionView, op: Decision)
   const bound = await store.read(op.id);
   if (Result.isError(bound) || bound.value.interactionId !== waiting.interactionId) return rejected;
   const result = await proposal(op, waiting, session.id, bound.value.expiresAt);
-  if (result === closed || result === unavailable || result.record.status !== "pending")
+  if (
+    result === closed ||
+    result === unavailable ||
+    result.declined ||
+    result.record.status !== "pending"
+  )
     return rejected;
-  const saved = await store.decide(result.input, op.actor, op.decision === "approve", check(op));
+  const saved = await decide(store, op, result.input, result.ref);
   if (Result.isError(saved) || !(await settle(session, op, saved.value))) return rejected;
   return Response.json({ kind: "pending", session: session.id, turn: op.turn });
 }
@@ -207,6 +263,17 @@ export async function respond(session: Session, view: SessionView, op: Decision)
 /** Cancellation invalidates unfinished decisions. In-flight writes retain their receipts. */
 export async function cancelApprovals(sessionId: string, turnId: string) {
   await actionStore()?.invalidateTurn(sessionId, turnId);
+}
+
+/** Public project sessions can request a role check without inheriting the organizer identity. */
+export function reviewSession(auth: SessionInfo["auth"]) {
+  const current = auth.current;
+  return (
+    sessionCapability(auth, "memory.review") ||
+    (current?.attributes.organizer === "false" &&
+      publicProjectReview(z.string().safeParse(current.attributes.channelId).data ?? "") &&
+      sessionCapability(auth, "memory.propose"))
+  );
 }
 
 /** Eve retains the requesting principal during execution. A click cannot change the tool scope. */
@@ -217,7 +284,7 @@ export function reviewer(session: SessionInfo) {
     !session.parent &&
     !session.schedule &&
     process.env.WACK_MEMORY_REVIEW === "1" &&
-    sessionCapability(session.auth, "memory.review");
+    reviewSession(session.auth);
   return subject.safeParse(
     allowed && {
       source: session.turn.metadata?.source,

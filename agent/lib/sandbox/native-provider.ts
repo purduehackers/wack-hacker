@@ -3,7 +3,6 @@ import { Writable } from "node:stream";
 
 import type { Sandbox } from "@vercel/sandbox";
 import { Result } from "better-result";
-import { z } from "zod";
 
 import { InvalidInput } from "./failure.ts";
 import type { NativeProgram } from "./native-program.ts";
@@ -12,6 +11,8 @@ export interface NativeTarget {
   name: string;
   audience: string;
 }
+
+type BoundComputer = NativeTarget & { generation: string; create: boolean };
 
 interface Session {
   networkPolicy?: Sandbox["networkPolicy"];
@@ -41,6 +42,8 @@ type Computer = Pick<
   | "mounts"
   | "networkId"
   | "tags"
+  | "currentSnapshotId"
+  | "sourceSnapshotId"
   | "timeout"
 > & { currentSession(): Session };
 
@@ -61,7 +64,7 @@ function unavailable() {
   );
 }
 
-function matches(box: Computer, target?: NativeTarget) {
+function matches(box: Computer, target?: BoundComputer) {
   return (
     box.networkPolicy === "deny-all" &&
     !box.networkId &&
@@ -69,12 +72,15 @@ function matches(box: Computer, target?: NativeTarget) {
     !Object.keys(box.credentials ?? {}).length &&
     box.timeout === sessionMs &&
     box.persistent === Boolean(target) &&
-    (!target || (box.name === target.name && box.tags?.audience === target.audience))
+    (!target ||
+      (box.name === target.name &&
+        box.tags?.audience === target.audience &&
+        box.tags.generation === target.generation))
   );
 }
 
 /** Never replace the organizer computer after a lost snapshot or a policy mismatch. */
-async function connect(provider: Provider, target: NativeTarget | undefined, signal: AbortSignal) {
+async function connect(provider: Provider, target: BoundComputer | undefined, signal: AbortSignal) {
   const options = {
     baseUrl,
     signal,
@@ -84,26 +90,24 @@ async function connect(provider: Provider, target: NativeTarget | undefined, sig
     resources: { vcpus: 1 },
   };
   if (!target) return Result.ok(await provider.create({ ...options, persistent: false }));
-  const { name, audience } = target;
-  const prior = await Result.tryPromise(() =>
-    provider.get({ baseUrl, name, signal, resume: false }),
-  );
-  if (Result.isOk(prior)) {
-    if (!matches(prior.value, target)) return unavailable();
-    return Result.ok(await provider.get({ baseUrl, name, signal, resume: true }));
+  const { name, audience, generation } = target;
+  if (!target.create) {
+    const prior = await provider.get({ baseUrl, name, signal, resume: false });
+    const snapshot = prior.currentSnapshotId;
+    if (!snapshot || !matches(prior, target)) return unavailable();
+    const resumed = await provider.get({ baseUrl, name, signal, resume: true });
+    if (!matches(resumed, target) || resumed.sourceSnapshotId !== snapshot) return unavailable();
+    return Result.ok(resumed);
   }
-  const missing = z.object({ response: z.object({ status: z.literal(404) }) });
-  if (!missing.safeParse(prior.error.cause).success) return unavailable();
-  return Result.ok(
-    await provider.create({
-      ...options,
-      name,
-      persistent: true,
-      tags: { audience },
-      snapshotExpiration: 0,
-      keepLastSnapshots: { count: 1 },
-    }),
-  );
+  const created = await provider.create({
+    ...options,
+    name,
+    persistent: true,
+    tags: { audience, generation },
+    snapshotExpiration: 0,
+    keepLastSnapshots: { count: 1 },
+  });
+  return matches(created, target) ? Result.ok(created) : unavailable();
 }
 
 const bootstrap = `set -eu
@@ -148,7 +152,7 @@ async function execute(
 
 /** The SDK runs only on the Eve service. No SDK initialization occurs during discovery. */
 export async function openNative(
-  target: NativeTarget | undefined,
+  target: BoundComputer | undefined,
   signal: AbortSignal,
   sdk?: Provider,
 ) {

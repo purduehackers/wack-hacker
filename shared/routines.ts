@@ -102,7 +102,8 @@ export function authorized(job: Occurrence, config: Plan | undefined, channel: C
     channel.initiative === "assist" &&
     !job.sourceId &&
     !job.speakerId &&
-    channel.environment === (job.routineId === "project-checkin" ? "project" : "community")
+    (channel.environment === "project" ||
+      (job.routineId === "hack-night-reminder" && channel.environment === "community"))
   );
 }
 

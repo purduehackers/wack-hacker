@@ -49,8 +49,8 @@ function fixture() {
   };
 }
 
-test("all eleven approval paths reach a terminal receipt", () => {
-  expect(paths).toHaveLength(11);
+test("all approval paths reach a terminal receipt", () => {
+  expect(paths).toHaveLength(13);
   expect(new Set(paths.map(({ state }) => state.value))).toEqual(
     new Set(["denied", "expired", "invalidated", "confirmed", "failed"]),
   );
@@ -86,6 +86,9 @@ for (const { steps } of paths) {
           break;
         case "revoke":
           await store.dispatch(request, deny, blocked);
+          break;
+        case "cancel":
+          await store.invalidateTurn(request.sessionId, request.turnId);
           break;
         case "expire":
           box.expire();

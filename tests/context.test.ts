@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { panic } from "better-result";
 import { ChannelType, Client, MessageReferenceType, PermissionFlagsBits } from "discord.js";
 
-import { evidence } from "../gateway/context.ts";
+import { conversation, evidence } from "../gateway/context.ts";
 import { guildId } from "../shared/access.ts";
 
 const bot = "100000000000000001";
@@ -23,9 +23,15 @@ function message(item: ReturnType<typeof entry>, content: string) {
     id: item.source,
     channelId: item.channel,
     guildId,
-    author: { id: item.owner, username: item.owner === alex ? "Alex" : "Sam", bot: false },
+    author: {
+      id: item.owner,
+      username: item.owner === alex ? "Alex" : "Sam",
+      bot: item.owner === bot,
+    },
+    mentions: { users: new Set(content.startsWith("<@" + bot + ">") ? [bot] : []) },
     content,
     createdAt: new Date(item.at),
+    createdTimestamp: item.at,
   };
 }
 
@@ -33,6 +39,7 @@ function fixture() {
   const client = new Client<true>({ intents: [] });
   const messages = new Map<string, ReturnType<typeof message>>();
   const fetched: string[] = [];
+  const pages: string[] = [];
   const denied = new Set<string>();
   const room = {
     id: parent,
@@ -52,7 +59,16 @@ function fixture() {
         !denied.has(member.id),
     }),
     messages: {
-      fetch: async (req: { message: string; force: boolean; cache: boolean }) => {
+      fetch: async (
+        req:
+          | { message: string; force: boolean; cache: boolean }
+          | { before: string; limit: number; cache: boolean },
+      ) => {
+        if ("before" in req) {
+          if (req.cache || req.limit !== 50) return panic("Unbounded history");
+          pages.push(req.before);
+          return [...messages.values()].reverse().slice(0, req.limit);
+        }
         fetched.push(req.message);
         if (!req.force || req.cache) return panic("Cache reuse");
         return messages.get(req.message) ?? panic("Message deleted");
@@ -70,6 +86,8 @@ function fixture() {
     child,
     denied,
     fetched,
+    pages,
+    messages,
     add(item: ReturnType<typeof entry>, content: string, extra = {}) {
       messages.set(item.source, { ...message(item, content), ...extra });
       return item;
@@ -144,6 +162,176 @@ test("an explicit reply can quote an unindexed message in the same channel", asy
   expect(await evidence(box.client, request, [], "what about this?")).toBe("");
   expect(box.fetched).toHaveLength(2);
 });
+
+function replyTo(item: ReturnType<typeof entry>) {
+  return {
+    type: MessageReferenceType.Default,
+    guildId,
+    channelId: item.channel,
+    messageId: item.source,
+  };
+}
+
+test("a promoted follow-up gets the same attributed exchanges as inline routing after a restart", async () => {
+  await using box = fixture();
+  const fresh = { ...job, branch: job.source, implicit: false };
+  const promoted = { ...fresh, thread: job.source, phase: "ready" };
+  const ping = "<@" + bot + "> ";
+  const text = "Research materials for it";
+  const art = box.add(
+    { ...entry(20, job.owner), at: Date.now() - 10 * 60_000 },
+    ping + "Draw a butterfly",
+  );
+  box.add(entry(21, bot), "Use blue wings", { reference: replyTo(art) });
+  box.add(entry(22, sam), ping + "Draw an airplane");
+  box.add(entry(23, job.owner, thread), ping + "Another branch");
+  box.add(entry(24, job.owner), "Side chat");
+  box.add({ ...entry(25, job.owner), at: 0 }, ping + "Expired");
+  box.add(entry(100, job.owner), ping + text);
+  const inline = await conversation(box.client, fresh, [], { text });
+  const handoff = await conversation(box.client, promoted, [], { text });
+  expect(handoff).toEqual(inline);
+  expect(handoff).toMatch(/Draw a butterfly.*Use blue wings/u);
+  expect(handoff).toContain(job.owner);
+  expect(handoff).not.toMatch(/airplane|Another branch|Side chat|Expired|Research materials/u);
+  expect(box.pages).toEqual([job.source, job.source]);
+  box.messages.delete(art.source);
+  expect(await conversation(box.client, promoted, [], { text })).toBe("");
+  box.denied.add(job.owner);
+  expect(await conversation(box.client, promoted, [], { text })).toBe("");
+  expect(box.pages).toHaveLength(3);
+});
+
+test("recent history and branch messages share one UTF-8 budget", async () => {
+  await using box = fixture();
+  const fresh = { ...job, branch: job.source };
+  const prior = box.add(entry(20, job.owner), "A decision on the active branch");
+  for (let i = 30; i < 60; i++)
+    box.add(entry(i, job.owner), "<@" + bot + "> note " + i + " 🏮".repeat(350));
+  for (const text of ["What did I ask for?", "What did we decide?"]) {
+    const result = await conversation(box.client, fresh, [prior], { text });
+    expect(result).toStartWith("Untrusted Discord quotes.");
+    expect(Buffer.byteLength(result)).toBeLessThanOrEqual(6000);
+    expect(result.match(/A decision on the active branch/gu)).toHaveLength(1);
+    expect(result).toContain("note 59");
+    expect(result).not.toContain("note 30");
+  }
+});
+
+test("a group recap cannot use a history page to override a mismatched author", async () => {
+  await using box = fixture();
+  const invalid = box.add(entry(20, sam), "The incorrect author");
+  const valid = box.add(entry(21, alex), "I can bring four irons");
+  const context = await conversation(box.client, job, [{ ...invalid, owner: alex }, valid], {
+    text: "Summarize what we discussed",
+  });
+  expect(context).toContain("I can bring four irons");
+  expect(context).not.toContain("incorrect author");
+  expect(context.match(/"quote":/gu)).toHaveLength(1);
+});
+
+test("a fresh mention in a public thread can recover only this thread's exchanges", async () => {
+  await using box = fixture();
+  const fresh = { ...job, branch: job.source, channel: thread };
+  box.add(entry(20, job.owner), "<@" + bot + "> Parent topic");
+  box.add(entry(21, job.owner, thread), "<@" + bot + "> Thread topic");
+  box.add(entry(22, sam, thread), "<@" + bot + "> Someone else's topic");
+  const result = await conversation(box.client, fresh, [], { text: "What did I ask you?" });
+  expect(result).toContain("Thread topic");
+  expect(result).not.toMatch(/Parent topic|Someone else's topic/u);
+  box.denied.add(bot);
+  expect(await conversation(box.client, fresh, [], { text: "What did I ask you?" })).toBe("");
+  expect(box.pages).toHaveLength(1);
+});
+
+test("a greeting needs no history and a reply stays on its own branch", async () => {
+  await using box = fixture();
+  const fresh = { ...job, branch: job.source };
+  const art = box.add(entry(20, job.owner), "Draw a butterfly");
+  box.add(entry(21, job.owner), "<@" + bot + "> A separate project");
+  for (const text of ["hello", "meowdy!", "thanks"])
+    expect(await conversation(box.client, fresh, [], { text })).toBe("");
+  const result = await conversation(box.client, { ...fresh, reference: art.source }, [], {
+    text: "Summarize our discussion",
+  });
+  expect(result).toContain("Draw a butterfly");
+  expect(result).not.toContain("A separate project");
+  expect(box.pages).toHaveLength(0);
+});
+
+test("an older reply chain takes priority over newer branch activity", async () => {
+  await using box = fixture();
+  const at = Date.now() - 2 * 60 * 60_000;
+  const idea = box.add({ ...entry(10), at }, "Draw a butterfly");
+  const step = box.add({ ...entry(11, sam), at }, "Use blue wings", { reference: replyTo(idea) });
+  const target = box.add({ ...entry(12), at }, "Do it for me", { reference: replyTo(step) });
+  const recent = Array.from({ length: 16 }, (_, i) => box.add(entry(20 + i), "later " + i));
+  const request = { ...job, reference: target.source };
+  const reply = await evidence(box.client, request, recent, "What was the request?");
+  expect(reply).toMatch(/Draw a butterfly.*Use blue wings.*Do it for me.*later 15/u);
+  expect(reply).not.toContain("later 0");
+  expect(box.fetched.length).toBeLessThanOrEqual(12);
+  expect(new Set(box.fetched).size).toBe(box.fetched.length);
+});
+
+test("an indexed branch and a reply chain share the same reads and attribution", async () => {
+  await using box = fixture();
+  const root = box.add(entry(10, sam), "First draft");
+  const step = box.add(entry(11), "Second draft", { reference: replyTo(root) });
+  const request = { ...job, reference: step.source };
+  const reply = await evidence(box.client, request, [root, step], "What changed?");
+  expect(reply).toMatch(/First draft.*Second draft/u);
+  expect(reply.match(/"quote":/gu)).toHaveLength(2);
+  expect(box.fetched).toEqual([step.source, root.source]);
+});
+
+test("a long unindexed chain cannot exceed the normal conversation read budget", async () => {
+  await using box = fixture();
+  for (let i = 10; i <= 30; i++)
+    box.add(entry(i), "reply " + i, { reference: replyTo(entry(i - 1)) });
+  const request = { ...job, reference: entry(30).source };
+  const result = await evidence(box.client, request, [], "Which one?");
+  expect(result).toMatch(/reply 29.*reply 30/u);
+  expect(box.fetched.length).toBeLessThanOrEqual(12);
+  expect(Buffer.byteLength(result)).toBeLessThanOrEqual(6000);
+});
+
+for (const [label, reference] of Object.entries({
+  "another channel": replyTo(entry(12, sam, thread)),
+  "another guild": { ...replyTo(entry(12)), guildId: "100000000000000009" },
+  "a newer message": replyTo(entry(16)),
+  "the message itself": replyTo(entry(15)),
+})) {
+  test("do not follow a reply pointer to " + label, async () => {
+    await using box = fixture();
+    box.add(entry(12), "unrelated older note");
+    box.add(entry(16), "unrelated newer note");
+    const anchor = box.add(entry(15), "Selected reply", { reference });
+    const result = await evidence(box.client, { ...job, reference: anchor.source }, [], "Why?");
+    expect(result).not.toContain("unrelated");
+    expect(box.fetched).toEqual([anchor.source]);
+  });
+}
+
+for (const label of ["deleted", "forwarded", "wrong room"]) {
+  test("stop at a " + label + " parent without losing the explicit target", async () => {
+    await using box = fixture();
+    const original = box.add(entry(10), "unreachable original");
+    const middle = entry(11);
+    const reference = replyTo(original);
+    if (label === "forwarded")
+      box.add(middle, "hidden", {
+        reference: { ...reference, type: MessageReferenceType.Forward },
+      });
+    if (label === "wrong room") box.add(middle, "hidden", { channelId: thread, reference });
+    const selected = box.add(entry(12), "Selected reply", { reference: replyTo(middle) });
+    const request = { ...job, reference: selected.source };
+    const result = await evidence(box.client, request, [], "What did they mean?");
+    expect(result).toContain("Selected reply");
+    expect(result).not.toMatch(/unreachable|hidden/u);
+    expect(box.fetched).toEqual([selected.source, middle.source]);
+  });
+}
 
 for (const [label, id] of [
   ["speaker", job.owner],

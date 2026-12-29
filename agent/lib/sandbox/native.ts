@@ -14,7 +14,7 @@ import {
   type NativeTask,
 } from "./native-program.ts";
 import { openNative, type NativeTarget } from "./native-provider.ts";
-import { reserveNative, settleNative, type NativeOperation } from "./native-store.ts";
+import { bindComputer, reserveNative, settleNative, type NativeOperation } from "./native-store.ts";
 import { hash } from "./operation.ts";
 import { WorkspaceStore } from "./store.ts";
 
@@ -85,7 +85,9 @@ async function execute(job: Job, session: string, services: Services) {
   };
   const program = await nativeProgram(task, session, new WorkspaceStore(db), job.script);
   if (Result.isError(program) || signal.aborted) return finish(denied);
-  const opened = await openNative(target, signal, sdk);
+  const computer = target && (await bindComputer(db, operation, target));
+  if (computer && Result.isError(computer)) return finish(unavailable);
+  const opened = await openNative(computer?.value, signal, sdk);
   if (Result.isError(opened)) return finish(unavailable);
   const vm = opened.value;
   const ran = await Result.tryPromise(async () => {

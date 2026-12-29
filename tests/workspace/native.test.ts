@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { type Client, createClient } from "@libsql/client";
 import { panic, Result } from "better-result";
 import { emptySessionView } from "eve/events";
+import { z } from "zod";
 
 import { nativeRequest, organizerRequest } from "../../agent/lib/sandbox/native-program.ts";
 import { type openNative } from "../../agent/lib/sandbox/native-provider.ts";
+import { reconcileNative, retireComputer } from "../../agent/lib/sandbox/native-store.ts";
 import { runNative } from "../../agent/lib/sandbox/native.ts";
 import { hash, workspaceScope } from "../../agent/lib/sandbox/operation.ts";
 import { WorkspaceStore } from "../../agent/lib/sandbox/store.ts";
@@ -79,7 +81,7 @@ function caller(callId = "invoke", current = organizer) {
 async function fixture() {
   const db = createClient({ url: "file::memory:" });
   clients.push(db);
-  for (const migration of ["0002_workspace_receipts", "0006_native"]) {
+  for (const migration of ["0002_workspace_receipts", "0006_native", "0007_native_lifecycle"]) {
     const url = join(import.meta.dir, "../../migrations/", migration + ".sql");
     await db.executeMultiple(await Bun.file(url).text());
   }
@@ -104,6 +106,8 @@ async function fixture() {
     name,
     persistent: true,
     tags: { audience: pilot.parent },
+    currentSnapshotId: "snapshot",
+    sourceSnapshotId: "snapshot",
     timeout: 60_000,
     credentials: undefined,
     mounts: undefined,
@@ -114,6 +118,7 @@ async function fixture() {
   const sdk: Provider = {
     async create(options) {
       creates.push(options);
+      if (options?.persistent) Object.assign(box, { tags: options.tags });
       return options?.persistent ? box : { ...box, persistent: false };
     },
     async get(options) {
@@ -208,9 +213,7 @@ test("project, public, steering and stale callers cannot select a shared machine
 
 test("a named machine boots once and resumes only under the original policy", async () => {
   const services = await fixture();
-  const first = mock(services.sdk.get.bind(services.sdk)).mockRejectedValueOnce({
-    response: { status: 404 },
-  });
+  const first = mock(services.sdk.get.bind(services.sdk));
   services.sdk.get = first;
   expect((await runNative(list, caller(), services)).status).toBe("completed");
   expect(services.creates[0]).toMatchObject({
@@ -226,10 +229,77 @@ test("a named machine boots once and resumes only under the original policy", as
   expect(services.calls[1]?.cwd).toBe("/wack/projects/hack-night");
   first.mockRejectedValueOnce({ response: { status: 410 } });
   expect((await runNative(list, caller("lost"), services)).status).toBe("unavailable");
+  first.mockRejectedValueOnce({ response: { status: 404 } });
+  expect((await runNative(list, caller("missing"), services)).status).toBe("unavailable");
   services.sdk.get = async () => ({ ...services.box, networkPolicy: "allow-all" });
   expect((await runNative(list, caller("drift"), services)).status).toBe("unavailable");
   expect(services.creates).toHaveLength(1);
   expect(services.stops).toHaveLength(2);
+});
+
+test("an identity change or lost snapshot cannot attach another filesystem", async () => {
+  const services = await fixture();
+  expect((await runNative(list, caller(), services)).status).toBe("completed");
+  for (const replacement of [
+    { tags: { ...services.box.tags, audience: actor.principalId } },
+    { tags: { ...services.box.tags, generation: crypto.randomUUID() } },
+    { currentSnapshotId: undefined },
+    { sourceSnapshotId: "other" },
+  ]) {
+    services.sdk.get = async () => ({ ...services.box, ...replacement });
+    expect((await runNative(list, caller(crypto.randomUUID()), services)).status).toBe(
+      "unavailable",
+    );
+  }
+  expect(services.creates).toHaveLength(1);
+  expect(services.calls).toHaveLength(2);
+  expect(services.stops).toHaveLength(1);
+});
+
+test("a lost create acknowledgement pins the same generation for recovery", async () => {
+  const services = await fixture();
+  const original = services.sdk.create.bind(services.sdk);
+  services.sdk.create = async (options) => {
+    await original(options);
+    return panic("lost response");
+  };
+  expect((await runNative(list, caller(), services)).status).toBe("unavailable");
+  expect((await runNative(list, caller("recovery"), services)).status).toBe("completed");
+  expect(services.creates).toHaveLength(1);
+  expect(services.gets.map((get) => get.resume)).toEqual([false, true]);
+});
+
+test("the database rejects a new audience or a previous unbound computer before provider access", async () => {
+  const services = await fixture();
+  expect((await runNative(list, caller(), services)).status).toBe("completed");
+  await services.db.execute("UPDATE native_computers SET audience = '100000000000000009'");
+  expect((await runNative(list, caller("other-room"), services)).status).toBe("unavailable");
+  await services.db.execute("DELETE FROM native_computers");
+  expect((await runNative(list, caller("legacy"), services)).status).toBe("unavailable");
+  expect(services.gets).toBeEmpty();
+  expect(services.creates).toHaveLength(1);
+});
+
+test("retirement is generation-bound and cannot interrupt an active command", async () => {
+  const services = await fixture();
+  const original = services.session.stop.bind(services.session);
+  const target = () => ({
+    name,
+    audience: pilot.parent,
+    generation: services.box.tags?.generation ?? "",
+  });
+  services.session.stop = async (options) => {
+    expect(await retireComputer(services.db, target())).toBe(false);
+    return original(options);
+  };
+  expect((await runNative(list, caller(), services)).status).toBe("completed");
+  expect(await retireComputer(services.db, { ...target(), generation: crypto.randomUUID() })).toBe(
+    false,
+  );
+  expect(await retireComputer(services.db, target())).toBe(true);
+  expect((await runNative(list, caller("retired"), services)).status).toBe("unavailable");
+  expect(services.gets).toBeEmpty();
+  expect(services.creates).toHaveLength(1);
 });
 
 test("access changes at startup or before output block the command or its result", async () => {
@@ -295,6 +365,22 @@ test("shared programs require deployment pins and never accept arbitrary argumen
   expect(services.calls[1]?.args[3]).toContain("sha256sum -c");
 });
 
+async function storedOperation(db: Client) {
+  const query = await db.execute(
+    "SELECT operation_key AS key, fingerprint, effect_key AS effect, workspace FROM native_operations",
+  );
+  return (
+    z
+      .object({
+        key: z.string(),
+        fingerprint: z.string(),
+        effect: z.string(),
+        workspace: z.string(),
+      })
+      .safeParse(query.rows[0]).data ?? panic("missing operation")
+  );
+}
+
 test("a fresh call ID cannot repeat an uncertain shared mutation", async () => {
   const services = await fixture();
   const task = { kind: "script", project: "hack-night", script: "update.sh" } as const;
@@ -303,7 +389,45 @@ test("a fresh call ID cannot repeat an uncertain shared mutation", async () => {
   expect(await runNative({ task }, caller(), services)).toEqual({ status: "unknown" });
   await services.db.execute("UPDATE native_operations SET expires_at = 0");
   expect(await runNative({ task }, caller("new"), services)).toEqual({ status: "unknown" });
+  const operation = await storedOperation(services.db);
+  const confirmed = { status: "completed", exitCode: 0 } as const;
+  const witness = hash("inspected provider record");
+  expect(await reconcileNative(services.db, operation, confirmed, "")).toBe(false);
+  expect(
+    await reconcileNative(
+      services.db,
+      { ...operation, fingerprint: hash("changed") },
+      confirmed,
+      witness,
+    ),
+  ).toBe(false);
+  expect(await reconcileNative(services.db, operation, confirmed, witness)).toBe(true);
+  expect(await reconcileNative(services.db, operation, { status: "absent" }, witness)).toBe(false);
+  expect(await runNative({ task }, caller(), services)).toEqual({
+    status: "recorded",
+    exitCode: 0,
+  });
   expect(services.calls).toHaveLength(2);
+});
+
+test("proof of an absent write can only release the effect after its lease expires", async () => {
+  const services = await fixture();
+  const task = { kind: "script", project: "hack-night", script: "update.sh" } as const;
+  process.env.WACK_NATIVE_SCRIPTS = JSON.stringify({ "update.sh": hash("reviewed") });
+  const stop = services.session.stop.bind(services.session);
+  services.session.stop = async () => panic("lost acknowledgement");
+  expect(await runNative({ task }, caller(), services)).toEqual({ status: "unknown" });
+  const operation = await storedOperation(services.db);
+  const absent = { status: "absent" } as const;
+  const evidence = hash("provider confirmed no effect");
+  expect(await reconcileNative(services.db, operation, absent, evidence)).toBe(false);
+  await services.db.execute("UPDATE native_operations SET expires_at = 0");
+  expect(await reconcileNative(services.db, operation, absent, evidence)).toBe(true);
+  expect(await runNative({ task }, caller(), services)).toEqual({ status: "unavailable" });
+  expect(services.calls).toHaveLength(2);
+  services.session.stop = stop;
+  expect((await runNative({ task }, caller("fresh"), services)).status).toBe("completed");
+  expect(services.calls).toHaveLength(4);
 });
 
 test("imports pin bounded non-executable text in the same session and cannot overwrite", async () => {

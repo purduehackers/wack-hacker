@@ -12,6 +12,7 @@ import {
   effectiveCapabilities,
   organizerDestination,
   policySettings,
+  publicProjectReview,
 } from "./policy.ts";
 import type { Subject } from "./wire.ts";
 
@@ -197,6 +198,7 @@ async function currentAccess(
   subject: z.output<typeof coordinates>,
   history: boolean,
   read: DiscordReader,
+  review = false,
 ) {
   const { channelId, threadId, organizer } = subject.attributes;
   const clientId = discordId.safeParse(process.env.DISCORD_BOT_CLIENT_ID).data;
@@ -238,11 +240,11 @@ async function currentAccess(
     )
       return false;
   }
+  if (!canView(user, guildRoles, parent.permission_overwrites, required)) return false;
+  if (organizer === "false") return !review || user.roles.includes(organizerRole);
   return (
-    canView(user, guildRoles, parent.permission_overwrites, required) &&
-    (organizer === "false" ||
-      (user.roles.includes(organizerRole) &&
-        organizerAudience(parent.permission_overwrites, guildRoles, self.id)))
+    user.roles.includes(organizerRole) &&
+    organizerAudience(parent.permission_overwrites, guildRoles, self.id)
   );
 }
 
@@ -264,10 +266,19 @@ export async function recheckCapability(
   read: DiscordReader = discordRead,
 ): Promise<boolean> {
   const subject = coordinates.safeParse(auth).data;
-  if (!subject || !hasCapability(auth, name)) return false;
-  const history = name === "history.search" || name === "memory.propose";
-  const result = await Result.tryPromise(() => currentAccess(subject, history, read));
-  return Result.isOk(result) && result.value && hasCapability(auth, name);
+  if (!subject) return false;
+  const review = name === "memory.review";
+  /** A project review is a live role check. Never promote the underlying public session. */
+  const eligible = () =>
+    hasCapability(auth, name) ||
+    (review &&
+      subject.attributes.organizer === "false" &&
+      publicProjectReview(subject.attributes.channelId) &&
+      hasCapability(auth, "memory.propose"));
+  if (!eligible()) return false;
+  const history = review || name === "history.search" || name === "memory.propose";
+  const result = await Result.tryPromise(() => currentAccess(subject, history, read, review));
+  return Result.isOk(result) && result.value && eligible();
 }
 
 /** Keep credentials out of endpoints. Local fixtures use a loopback server. */

@@ -91,6 +91,7 @@ test("a replacement gateway reclaims stale attempts without extending the nonce 
   expect(move(expired, { ...claim, claim: "retry", now: 90_101 })).toBe(expired);
   const released = move(next, { type: "release", claim: "new" });
   expect(released).toMatchObject({ phase: "pending", attempt: 100 });
+  expect(move(next, { type: "release", claim: "new", now: 90_100 }).phase).toBe("uncertain");
   expect(move(released, { ...claim, now: 90_100 }).phase).toBe("uncertain");
 });
 

@@ -5,6 +5,7 @@ import { panic } from "better-result";
 import { getPathsFromEvents, getSimplePaths } from "xstate/graph";
 
 import { capture } from "../../agent/lib/memory/capture.ts";
+import { dream } from "../../agent/lib/memory/dream.ts";
 import { recall, stillVisible } from "../../agent/lib/memory/recall.ts";
 import { expire, review, reviewProposal, revokeSource } from "../../agent/lib/memory/store.ts";
 import type { MemoryRef } from "../../shared/memory.ts";
@@ -16,7 +17,7 @@ function events(...types: string[]) {
 }
 
 const paths = getSimplePaths(memory, {
-  events: events("submit", "approve", "reject", "dispute", "revoke", "expire", "delete"),
+  events: events("submit", "approve", "reject", "dispute", "revoke", "expire", "delete", "merge"),
   toState: (state) => state.status === "done",
 });
 // A simple path cannot revisit verified after a reviewer resolves a dispute.
@@ -24,10 +25,10 @@ paths.push(
   ...getPathsFromEvents(memory, events("submit", "approve", "dispute", "resolve", "revoke")),
 );
 
-test("review paths cover discarded, rejected, expired and revoked commitments", () => {
-  expect(paths).toHaveLength(12);
+test("review paths cover discarded, rejected, expired, merged and revoked commitments", () => {
+  expect(paths).toHaveLength(13);
   expect(new Set(paths.map(({ state }) => state.value))).toEqual(
-    new Set(["discarded", "rejected", "expired", "revoked"]),
+    new Set(["discarded", "rejected", "expired", "revoked", "merged"]),
   );
 });
 
@@ -40,16 +41,13 @@ for (const { steps } of paths) {
     const { db, subject } = await fixture();
     const member = { ...subject, organizer: false };
     const expiresAt = Date.now() + 86_400_000;
-    const candidate = await capture(
-      subject,
-      {
-        channel: subject.thread,
-        request: "I will run Hack Night in the atrium tomorrow",
-        outcome: "Saved commitment.",
-        expiresAt,
-      },
-      db,
-    );
+    const input = {
+      channel: subject.thread,
+      request: "I will run Hack Night in the atrium tomorrow",
+      outcome: "Saved commitment.",
+      expiresAt,
+    };
+    const candidate = await capture(subject, input, db);
     if (!candidate) return panic("Missing commitment candidate");
     const ref = { ...candidate };
     let prepared: MemoryRef | undefined;
@@ -80,6 +78,19 @@ for (const { steps } of paths) {
           expect(await revokeSource(subject.source, db)).toBe(1);
           ref.revision++;
           break;
+        case "merge": {
+          const target = await capture({ ...subject, source: "810000000000000005" }, input, db);
+          if (!target) return panic("Missing duplicate candidate");
+          expect(
+            await dream(
+              async () => [{ kind: "merge", sourceIds: [ref.id], targetId: target.id }],
+              { daily: true, check: async () => true },
+              db,
+            ),
+          ).toBe(true);
+          ref.revision++;
+          break;
+        }
         default:
           return panic("Unhandled memory event " + event.type);
       }

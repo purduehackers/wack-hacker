@@ -5,6 +5,8 @@ export const progress = z.strictObject({
   revision: z.int().nonnegative(),
   updatedAt: z.int().nonnegative(),
   changes: z.int().nonnegative(),
+  // Only the state of the latest revision can describe the requester's current instructions.
+  changeState: z.enum(["recorded", "applied", "no-remaining-step"]).optional(),
   blocked: z.boolean(),
   // Older Redis snapshots have only the blocked flag.
   phase: z

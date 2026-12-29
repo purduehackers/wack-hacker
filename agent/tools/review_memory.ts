@@ -1,11 +1,11 @@
 /** @fileoverview An organizer must confirm the current proposal in Discord before verification. */
 import { defineDynamic, defineTool } from "eve/tools";
 
-import { recheckCapability, sessionCapability } from "../../shared/access.ts";
+import { recheckCapability } from "../../shared/access.ts";
 import { memoryRef } from "../../shared/memory.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { actionStore } from "../lib/actions.ts";
-import { reviewer, verifyMemory } from "../lib/interactions.ts";
+import { reviewer, reviewSession, verifyMemory } from "../lib/interactions.ts";
 import { readReviewQueue } from "../lib/memory/store.ts";
 
 const tool = defineTool({
@@ -57,12 +57,20 @@ const tool = defineTool({
   },
 });
 
-export default defineDynamic(({ session }) =>
-  process.env.WACK_MEMORY_REVIEW === "1" &&
-  !session.parent &&
-  !session.schedule &&
-  sessionCapability(session.auth, "memory.review") &&
-  actionStore()
-    ? tool
-    : wireNull,
-);
+export default defineDynamic(async ({ session, turn, memo }) => {
+  if (
+    process.env.WACK_MEMORY_REVIEW !== "1" ||
+    session.parent ||
+    session.schedule ||
+    !reviewSession(session.auth) ||
+    !actionStore()
+  )
+    return wireNull;
+  const current = session.auth.current;
+  if (current?.attributes.organizer === "true") return tool;
+  // The discovery check lasts one turn. Execution and button handling refresh it independently.
+  const eligible = await memo([turn?.id, current?.principalId], () =>
+    recheckCapability(current, "memory.review"),
+  );
+  return eligible ? tool : wireNull;
+});

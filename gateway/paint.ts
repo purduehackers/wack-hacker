@@ -63,7 +63,8 @@ export type PaintEvent =
   | { type: "close" }
   | { type: "claim"; claim: string; now: number }
   | { type: "ack"; claim: string; now: number; messageId: string }
-  | { type: "release" | "discard"; claim: string };
+  | { type: "release"; claim: string; now?: number }
+  | { type: "discard"; claim: string };
 
 /** A new approval needs its own nonce even when the Discord task has not changed. */
 export function pendingCard(targetId: string): PaintRecord {
@@ -100,8 +101,15 @@ export function repaint(row: PaintRecord, event: PaintEvent): PaintRecord {
   if (row.phase === "applied") return row;
   if (event.type === "claim") return claimCard(row, event.claim, event.now);
   if (row.phase !== "claimed" || row.claim !== event.claim) return row;
-  if (event.type !== "ack")
-    return relinquish(row, event.type === "discard" ? "discarded" : "pending");
+  if (event.type === "discard") return relinquish(row, "discarded");
+  if (event.type === "release") {
+    if (
+      event.now !== undefined &&
+      (row.attempt === undefined || !retryable(row.attempt, event.now))
+    )
+      return relinquish(row, "uncertain");
+    return relinquish(row, "pending");
+  }
   if (
     row.claimedAt === undefined ||
     event.now < row.claimedAt ||

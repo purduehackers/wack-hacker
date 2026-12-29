@@ -105,7 +105,14 @@ test("scheduled work follows Indianapolis wall time through retries and DST", ()
   const friday = Date.parse("2027-01-15T23:05:00Z");
   const [event] = scheduled(friday, config, () => ({ ...project, environment: "community" }));
   expect(event?.routineId).toBe("hack-night-reminder");
-  expect(scheduled(friday, config, () => project)).toEqual([]);
+  const [projectReminder] = scheduled(friday, config, () => project);
+  expect(projectReminder?.routineId).toBe("hack-night-reminder");
+  const checkinsOnly = {
+    [destinationId]: { revision: 2, routines: ["project-checkin" as const], optOuts: [] },
+  };
+  expect(scheduled(friday, checkinsOnly, () => project)).toEqual([]);
+  expect(scheduled(friday, config, () => ({ ...project, environment: "organizer" }))).toEqual([]);
+  expect(scheduled(start, config, () => ({ ...project, environment: "community" }))).toEqual([]);
   expect(localDay(Date.parse("2027-03-15T03:59:59Z"))).toBe("2027-03-14");
   expect(localDay(Date.parse("2027-03-15T04:00:00Z"))).toBe("2027-03-15");
 });

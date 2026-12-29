@@ -4,10 +4,11 @@ import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../shared/access.ts";
+import { publicProjectReview } from "../shared/policy.ts";
 import { approval, type Approval, decision } from "../shared/wire.ts";
 import { modes } from "./features.ts";
 import type { Ledger } from "./ledger.ts";
-import { closedCard, paintRecord, pendingCard, repaint, reviewCard } from "./paint.ts";
+import { closedCard, paintRecord, pendingCard, repaint, retryable, reviewCard } from "./paint.ts";
 import type { Settings } from "./settings.ts";
 import { contact, decode, type Running } from "./work.ts";
 
@@ -45,13 +46,13 @@ function current(record: Card, job: Running) {
   return record.session === job.session && record.turn === job.turn;
 }
 
-function eligible(record: Card, button: Button) {
+function eligible(record: Card, button: Button, now: number) {
   const state = record.paint;
   return (
     !state.terminal &&
     state.phase === "applied" &&
     state.messageId === button.message.id &&
-    record.expiresAt > Date.now()
+    record.expiresAt > now
   );
 }
 
@@ -69,21 +70,30 @@ export class Interactions {
   readonly #config: Settings;
   readonly #ledger: Ledger;
   readonly #check: typeof recheckCapability;
+  readonly #now: () => number;
   readonly #pollAt = new Map<string, number>();
 
-  constructor(client: Client<true>, config: Settings, ledger: Ledger, check = recheckCapability) {
+  constructor(
+    client: Client<true>,
+    config: Settings,
+    ledger: Ledger,
+    check = recheckCapability,
+    now = Date.now,
+  ) {
     this.#client = client;
     this.#config = config;
     this.#ledger = ledger;
     this.#check = check;
+    this.#now = now;
   }
 
   #enabled(job: Running) {
     return (
       this.#config.WACK_MEMORY_REVIEW === "1" &&
-      job.organizer &&
       this.#config.DISCORD_CHANNEL_IDS.includes(job.parent) &&
-      this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent) &&
+      (job.organizer
+        ? this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent)
+        : publicProjectReview(job.parent, this.#config)) &&
       modes(this.#config.WACK_CONVERSATION, job.parent).threading === "live"
     );
   }
@@ -97,7 +107,7 @@ export class Interactions {
     return (
       !!job.progress?.blocked &&
       this.#enabled(job) &&
-      (this.#pollAt.get(job.source) ?? 0) > Date.now()
+      (this.#pollAt.get(job.source) ?? 0) > this.#now()
     );
   }
 
@@ -123,7 +133,7 @@ export class Interactions {
     this.#pollAt.delete(job.source);
     const done = await this.#project(job, request, stamp);
     if (done && request)
-      this.#pollAt.set(job.source, Math.min(request.expiresAt, Date.now() + 15_000));
+      this.#pollAt.set(job.source, Math.min(request.expiresAt, this.#now() + 15_000));
     return done;
   }
 
@@ -136,7 +146,7 @@ export class Interactions {
     if (prior && (!current(prior, job) || (stamp !== undefined && revision < prior.revision)))
       return true;
     const active =
-      request && request.expiresAt > Date.now() && this.#enabled(job) ? request : undefined;
+      request && request.expiresAt > this.#now() && this.#enabled(job) ? request : undefined;
     if (prior && (prior.paint.targetId === active?.id || !active || !finished(prior)))
       return this.#refresh(job, raw, prior, active, revision);
     if (!active) return true;
@@ -174,7 +184,7 @@ export class Interactions {
   /** Store the nonce window before sending. Only the matching claim can acknowledge the revision. */
   async #render(job: Running, raw: string | undefined, record: Card, request?: Approval) {
     const claim = crypto.randomUUID();
-    const paint = repaint(record.paint, { type: "claim", claim, now: Date.now() });
+    const paint = repaint(record.paint, { type: "claim", claim, now: this.#now() });
     const claimed = { ...record, paint };
     const saved = JSON.stringify(claimed);
     if (saved !== raw && !(await this.#save(job, raw, claimed))) return false;
@@ -188,15 +198,18 @@ export class Interactions {
       )
         return "retry" as const;
       if (!(await this.#ledger.cas(key(job), saved, saved, 86_400))) return "retry" as const;
+      // The Discord nonce can expire while the writer checks permissions.
+      const now = this.#now();
+      if (paint.attempt === undefined || !retryable(paint.attempt, now)) return "retry" as const;
       if (paint.terminal && paint.messageId)
         return channel.messages.edit(paint.messageId, closedCard());
-      if (request && request.expiresAt > Date.now()) return channel.send(reviewCard(request));
+      if (request && request.expiresAt > now) return channel.send(reviewCard(request));
       return "retry" as const;
     });
     const message = Result.isOk(update) && update.value !== "retry" && update.value;
     const result = message
-      ? repaint(paint, { type: "ack", claim, messageId: message.id, now: Date.now() })
-      : repaint(paint, { type: "release", claim });
+      ? repaint(paint, { type: "ack", claim, messageId: message.id, now: this.#now() })
+      : repaint(paint, { type: "release", claim, now: this.#now() });
     return (
       (await this.#save(job, saved, { ...record, paint: result })) && result.phase === "applied"
     );
@@ -231,7 +244,10 @@ export class Interactions {
     const { source, session, turn, owner, parent, thread, organizer } = job;
     if (!turn) return false;
     const actor = button.user.id;
-    if (!eligible(record, button) || (actor === job.owner) !== (record.review === "requester"))
+    if (
+      !eligible(record, button, this.#now()) ||
+      (actor === job.owner) !== (record.review === "requester")
+    )
       return false;
     if (
       !(await this.#check(discordAuth(job), "memory.review")) ||
@@ -242,7 +258,7 @@ export class Interactions {
     if (
       !(await this.#ledger.replace(source, raw, raw)) ||
       !(await this.#ledger.cas(key(job), stored, stored, 86_400)) ||
-      !eligible(record, button)
+      !eligible(record, button, this.#now())
     )
       return false;
     this.#pollAt.delete(source);

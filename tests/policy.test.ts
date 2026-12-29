@@ -26,6 +26,7 @@ import {
   channelPolicy,
   effectiveCapabilities,
   organizerDestination,
+  publicProjectReview,
   type ChannelPolicy,
 } from "../shared/policy.ts";
 import { wireNull } from "../shared/wire.ts";
@@ -159,9 +160,43 @@ test("only project policy offers bounded public proposals, never review or organ
   process.env.ORGANIZER_CHANNEL_IDS = "";
   const member = discordAuth({ ...pilot, organizer: false });
   configure({ environment: "project", memory: "project" });
-  expect(capabilities(member)).toEqual(["public.read", "public.create", "memory.propose"]);
+  expect(capabilities(member)).toEqual([
+    "public.read",
+    "public.create",
+    "workspace.virtual",
+    "memory.propose",
+  ]);
   configure({ environment: "project", memory: "ephemeral" });
   expect(hasCapability(member, "memory.propose")).toBe(false);
+});
+
+test("public virtual work requires explicit project, creation and workspace access at every layer", () => {
+  process.env.ORGANIZER_CHANNEL_IDS = "";
+  const member = discordAuth({ ...pilot, organizer: false });
+  const both = ["workspace.virtual", "public.create"] satisfies ChannelPolicy["capabilities"];
+  configure({ environment: "project", capabilities: both });
+  expect(hasCapability(member, "workspace.virtual")).toBe(true);
+  for (const environment of ["social", "help", "community"] as const) {
+    configure({ environment, capabilities: both });
+    expect(hasCapability(member, "workspace.virtual")).toBe(false);
+  }
+  for (const name of both) {
+    configure({ environment: "project", capabilities: [name] });
+    expect(hasCapability(member, "workspace.virtual")).toBe(false);
+    const setup = {
+      principal: { kind: "member", userId: owner } as const,
+      audience: "public" as const,
+      channel: { ...policy, environment: "project" as const },
+      workflow: both,
+      provider: both,
+    };
+    expect(effectiveCapabilities({ ...setup, workflow: [name] })).not.toContain(
+      "workspace.virtual",
+    );
+    expect(effectiveCapabilities({ ...setup, provider: [name] })).not.toContain(
+      "workspace.virtual",
+    );
+  }
 });
 
 const rolesPath = "/guilds/" + guildId + "/roles";
@@ -196,6 +231,59 @@ function discordFixture() {
   ]);
   return { records, read: async (path: string) => records.get(path) };
 }
+
+test("project review checks the live organizer role without granting it to the public session", async () => {
+  process.env.ORGANIZER_CHANNEL_IDS = "";
+  const current = discordAuth({ ...pilot, organizer: false });
+  const { records, read } = discordFixture();
+  records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
+  const project = { environment: "project", memory: "project" } as const;
+  configure(project);
+  expect(publicProjectReview(parent)).toBe(true);
+  expect(hasCapability(current, "memory.review")).toBe(false);
+  expect(await recheckCapability(current, "memory.review", read)).toBe(true);
+  expect(await recheckCapability(organizer, "memory.review", read)).toBe(false);
+  for (const name of [
+    "history.search",
+    "organization.read",
+    "organization.draft",
+    "organization.write",
+  ] as const)
+    expect(await recheckCapability(current, name, read)).toBe(false);
+  for (const [path, value] of [
+    [userPath, { user: { id: owner }, roles: [] }],
+    [threadPath, { ...childRoom, parent_id: other }],
+    [threadPath, { ...childRoom, type: 12 }],
+    [botPath, { user: { id: bot }, roles: [] }],
+    [
+      rolesPath,
+      [
+        { id: guildId, permissions: "1024" },
+        { id: organizerRole, permissions: "0" },
+      ],
+    ],
+  ] as const) {
+    const prior = records.get(path);
+    records.set(path, value);
+    expect(await recheckCapability(current, "memory.review", read)).toBe(false);
+    records.set(path, prior);
+  }
+  for (const patch of [
+    { memory: "ephemeral" },
+    { memory: "review" },
+    { environment: "community" },
+    { capabilities: ["memory.propose"] },
+    { capabilities: ["memory.review"] },
+  ] satisfies Partial<ChannelPolicy>[]) {
+    configure({ ...project, ...patch });
+    expect(publicProjectReview(parent)).toBe(false);
+    expect(await recheckCapability(current, "memory.review", read)).toBe(false);
+  }
+  configure(project);
+  process.env.ORGANIZER_CHANNEL_IDS = parent;
+  expect(publicProjectReview(parent)).toBe(false);
+  expect(await recheckCapability(current, "memory.review", read)).toBe(false);
+});
 
 test("sensitive operations and final delivery refresh the actual role, guild and thread", async () => {
   configure();

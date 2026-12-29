@@ -41,7 +41,8 @@ Expire ==
     /\ phase' = IF phase = "candidate" THEN "discarded" ELSE "expired"
     /\ UNCHANGED <<first, second, support, canWrite, sourceLive, member, queued, leaked, lifetime>>
 
-\* The original remains separate when no destination can see both inputs.
+\* Merge follows the derived record. RetireInput follows a source row
+\* redacted in the same transaction. These are two views of the merge.
 Merge(id) ==
     /\ phase = "candidate" /\ ~Due
     /\ Readers(first) \cap Readers(id) # {}
@@ -49,6 +50,12 @@ Merge(id) ==
     /\ support' = IF Fault = "duplicate" THEN support + 1 ELSE Cardinality({first, id})
     /\ phase' = "review"
     /\ UNCHANGED <<first, canWrite, sourceLive, member, queued, leaked, lifetime>>
+
+RetireInput(id) ==
+    /\ phase = "candidate" /\ ~Due
+    /\ Readers(first) \cap Readers(id) # {}
+    /\ phase' = "merged"
+    /\ UNCHANGED <<first, second, support, canWrite, sourceLive, member, queued, leaked, lifetime>>
 
 \* Only knowledge operations survive validation, even if a proposal
 \* tries to change operational permissions.
@@ -98,6 +105,7 @@ Audience ==
 CanRead(d) ==
     /\ phase = "verified" \/ (Fault = "review" /\ phase = "review")
        \/ (Fault = "revoked" /\ phase = "revoked")
+       \/ (Fault = "merged" /\ phase = "merged")
     /\ sourceLive \/ Fault = "source"
     /\ ~Due \/ Fault = "expiry"
     /\ d \in Audience
@@ -130,6 +138,7 @@ Deliver ==
 Schedule ==
     \/ Expire
     \/ \E id \in Sources : Merge(id)
+    \/ \E id \in Sources : RetireInput(id)
     \/ \E op \in {"discard", "review", "authorize"} : Dream(op)
 Next ==
     \/ Tick \/ Schedule

@@ -7,11 +7,12 @@ import { defineEval, type EveEvalContext } from "eve/evals";
 import type { z } from "zod";
 
 import { actionStore } from "../agent/lib/actions.ts";
+import { capture } from "../agent/lib/memory/capture.ts";
 import { restSourceCheck } from "../agent/lib/memory/discord.ts";
 import { recall } from "../agent/lib/memory/recall.ts";
 import { reviewQueue } from "../agent/lib/memory/store.ts";
-import { type Decision, type operation, response } from "../shared/wire.ts";
-import { decision, reviewer } from "./tools/review.ts";
+import { type Decision, type operation, response, type Subject } from "../shared/wire.ts";
+import { decision, project, reviewer as organizer, secondSource } from "./tools/review.ts";
 
 const first = {
   source: "100000000000000001",
@@ -62,7 +63,8 @@ async function interrupt(t: EveEvalContext, answer: Decision) {
   const result = await post(t, answer);
   assert(Result.isOk(result) && result.value.status === 503);
   const receipt = await actionStore()?.read(answer.id);
-  assert(receipt && Result.isOk(receipt) && receipt.value.status === "authorized");
+  const expected = answer.decision === "approve" ? "authorized" : "denied";
+  assert(receipt && Result.isOk(receipt) && receipt.value.status === expected);
 }
 
 /** The requester's role can change between seeing a card and clicking it. */
@@ -98,7 +100,7 @@ async function cancel(t: EveEvalContext) {
 }
 
 /** Listing a candidate exposes its reference without approving or disclosing its text. */
-async function propose(t: EveEvalContext) {
+async function propose(t: EveEvalContext, reviewer: Subject) {
   const send = gateway(t);
   const receipt = await send({ ...reviewer, action: "start", text: decision });
   assert(receipt.kind === "pending");
@@ -128,14 +130,20 @@ async function propose(t: EveEvalContext) {
 }
 
 /** Only the requester's button may resume the paused turn and execute the call. */
-async function review(t: EveEvalContext) {
-  const { send, candidate, receipt, session, subject } = await propose(t);
-  const text = "Review " + candidate.id;
+async function review(t: EveEvalContext, reviewer: Subject) {
+  const { send, candidate, receipt, session, subject } = await propose(t, reviewer);
+  const alternative = await capture(
+    { ...reviewer, source: secondSource(reviewer.organizer) },
+    { channel: reviewer.thread, request: decision, outcome: "Candidate for rejection." },
+  );
+  assert(alternative);
+  const declineId = alternative.id;
   async function respond(
     source: string,
     choice: "approve" | "deny" | "stop" | "revoke",
     stale?: string,
   ) {
+    const text = "Review " + (choice === "deny" ? declineId : candidate.id);
     const start = { ...reviewer, source, action: "start", text } as const;
     assert.deepEqual(await send(start), receipt);
     const paused = await session.nextTurn();
@@ -177,13 +185,10 @@ async function review(t: EveEvalContext) {
       assert(
         cancelled.kind === "pending" && cancelled.progress?.phase === "cancellation-requested",
       );
-    } else if (choice === "approve") {
+    } else {
       await interrupt(t, answer);
       const resumed = await send(read);
       assert(resumed.kind === "pending" && resumed.turn === task.turn && !resumed.approval);
-    } else {
-      const accepted = await send(answer);
-      assert(accepted.kind === "pending" && accepted.session === task.session);
     }
     await session.nextTurn();
     const final = await send(read);
@@ -220,6 +225,16 @@ async function review(t: EveEvalContext) {
   const answer = await send({ ...follow, action: "read", session: receipt.session });
   assert(answer.kind === "answer" && answer.text === "In the atrium.");
   assert.deepEqual(answer.memory, memory);
+  session.maxToolCalls(6);
+  // Only the queue lookup and the approved call may complete.
+  session.calledTool("review_memory", { count: 2 });
+}
+
+/** Keep the six-call budget in each independent review room, plus the two probes. */
+async function reviews(t: EveEvalContext) {
+  await review(t, organizer);
+  await review(t, project);
+  t.maxToolCalls(2 + 2 * 6);
 }
 
 export default defineEval({
@@ -264,7 +279,6 @@ export default defineEval({
     await answer({ ...other, action: "read", session: second.session }, "Got it.");
     t.succeeded();
     t.calledTool("probe", { count: 1 });
-    t.maxToolCalls(8);
 
     const target = { ...first, source: "100000000000000008" };
     assert.deepEqual(
@@ -306,6 +320,7 @@ export default defineEval({
     await live.result();
     const final = await answer(current, "I limited it to last year.");
     assert.equal(final.changes, 1);
+    assert.equal(final.changeState, "applied");
     assert(final.revision > running.progress.revision);
     assert.equal(final.milestones.length, 1);
     assert.deepEqual(await send(winner), { kind: "amended", revision: 1 });
@@ -319,6 +334,6 @@ export default defineEval({
     await chat.nextTurn();
     await answer({ ...fresh, action: "read", session }, "Fresh context.");
     await cancel(t);
-    await review(t);
+    await reviews(t);
   },
 });

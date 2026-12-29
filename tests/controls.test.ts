@@ -27,6 +27,8 @@ const cases: [string, ReturnType<typeof control>][] = [
   ["Were the roles assigned?", "status"],
   ["Was the action approved?", "status"],
   ["Did you save the decision?", "status"],
+  ["Did you apply my correction?", "status"],
+  ["Was my latest change applied?", "status"],
   ["Are you still working?", "status"],
   ["Are you finished?", "status"],
   ["Where are we?", "status"],
@@ -171,6 +173,33 @@ test("confirmed reads stay visible alongside failure and uncertainty after a cor
   expect(text).toContain("can't verify");
   expect(text).toContain("received your change");
   expect(text).toContain("<t:1800000008:R>");
+});
+
+test("only the requester gets a receipt for the latest change, separate from any external effect", () => {
+  for (const changeState of ["recorded", "applied", "no-remaining-step"] as const) {
+    const snapshot = { ...active, progress: { ...progress, changeState } };
+    const text = status(snapshot, "requester", "status");
+    if (changeState === "recorded") expect(text).toContain("received your change");
+    if (changeState === "applied") expect(text).toContain("step included your latest change");
+    if (changeState === "no-remaining-step") expect(text).toContain("ended before");
+    expect(status(snapshot, "public", "status")).not.toContain("change");
+    expect(status(snapshot, "requester", "Did the email go out?")).toBe(
+      "I can't confirm it was sent.",
+    );
+  }
+});
+
+test("a newly accepted revision overrides a previous step's receipt until the next poll", () => {
+  const snapshot = { ...active, progress: { ...progress, changeState: "applied" as const } };
+  const question = "Did you apply my correction?";
+  expect(status(snapshot, "requester", question)).toContain("step included");
+  expect(status({ ...snapshot, accepted: 2 }, "requester", question)).toBe(
+    "I received your change.",
+  );
+  expect(status(snapshot, "public", question)).toBe("I can't verify that change.");
+  expect(status(snapshot, "requester", "Did you apply my change to the roles?")).toBe(
+    "I can't confirm that happened.",
+  );
 });
 
 test("no unconfirmed call implies a successful lookup", () => {

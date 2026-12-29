@@ -3,7 +3,7 @@ import type { Client, Transaction } from "@libsql/client";
 import { Result } from "better-result";
 import { z } from "zod";
 
-import { discordAuth, guildId, hasCapability } from "../../../shared/access.ts";
+import { discordAuth, guildId, hasCapability, recheckCapability } from "../../../shared/access.ts";
 import { database } from "../../../shared/database.ts";
 import {
   memoryHit,
@@ -92,24 +92,33 @@ export async function atomic(db: Client, change: (tx: Transaction) => Promise<bo
   return Result.isOk(result) && result.value;
 }
 
-function reviewer(subject: Subject) {
-  return audience(subject) !== "off" && hasCapability(discordAuth(subject), "memory.review");
+async function reviewer(subject: Subject) {
+  if (audience(subject) === "off") return false;
+  const auth = discordAuth(subject);
+  if (subject.organizer) return hasCapability(auth, "memory.review");
+  return process.env.WACK_MEMORY_REVIEW === "1" && recheckCapability(auth, "memory.review");
+}
+
+/** Project cards are public. A member preference can never appear on one, even for its author. */
+function reviewable(subject: Subject, item: MemoryRow) {
+  return inScope(subject, item) && (subject.organizer || item.scope_type === "project");
 }
 
 /** Distinguish storage failure from a successful query with no pending reviews. */
 export async function readReviewQueue(subject: Subject, db = database()) {
   let pending: MemoryHit[] | undefined;
-  if (db && reviewer(subject)) {
+  if (db && (await reviewer(subject))) {
     const query = await Result.tryPromise(() =>
       db.execute({
         sql: `SELECT * FROM memories m WHERE guild_id = ? AND parent_id = ? AND thread_id = ?
-          AND status IN ('candidate','review') AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
+          AND status IN ('candidate','review') AND organizer=? AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
           ORDER BY created_at DESC, id LIMIT ?`,
         args: [
           guildId,
           subject.parent,
           subject.thread,
-          subject.owner,
+          Number(subject.organizer),
+          subject.organizer ? subject.owner : "",
           Date.now(),
           memoryLimits.items,
         ],
@@ -118,7 +127,7 @@ export async function readReviewQueue(subject: Subject, db = database()) {
     if (Result.isOk(query))
       pending = query.value.rows.flatMap((entry) => {
         const item = row.safeParse(entry).data;
-        return item && inScope(subject, item) ? [project(item)] : [];
+        return item && reviewable(subject, item) ? [project(item)] : [];
       });
   }
   return pending;
@@ -134,7 +143,7 @@ async function current(tx: Transaction, subject: Subject, ref: MemoryRef) {
     sql: `SELECT * FROM memories m WHERE guild_id = ? AND id = ? AND revision = ? AND ${backed}`,
     args: [guildId, ref.id, ref.revision, Date.now()],
   });
-  return row.refine((item) => inScope(subject, item)).safeParse(query.rows[0]).data;
+  return row.refine((item) => reviewable(subject, item)).safeParse(query.rows[0]).data;
 }
 
 /** Opening the same card after a crash must not change its payload or invalidate the original binding. */
@@ -143,7 +152,7 @@ async function openProposal(
   ref: MemoryRef,
   db = database(),
 ): Promise<MemoryHit[]> {
-  if (!db || !reviewer(subject)) return [];
+  if (!db || !(await reviewer(subject))) return [];
   let proposal: MemoryHit | undefined;
   const ok = await atomic(db, async (tx) => {
     const item = await current(tx, subject, ref);
@@ -219,14 +228,16 @@ export async function review(
   ref: MemoryRef,
   decision: Decision,
   db = database(),
-  actionId?: string,
+  action?: string | { id: string; reserve(tx: Transaction): Promise<boolean> },
 ) {
-  if (!db || !reviewer(subject)) return false;
+  if (!db || !(await reviewer(subject))) return false;
   return atomic(db, async (tx) => {
     const item = await current(tx, subject, ref);
     if (!item) return false;
     const status = transition(item, decision);
     if (!status) return false;
+    if (action instanceof Object && !(await action.reserve(tx))) return false;
+    const actionId = action instanceof Object ? action.id : action;
     const now = Date.now();
     if (decision === "approve" && !(await replace(tx, subject, item, now))) return false;
     await record(tx, item, subject.owner, decision, { now, actionId });

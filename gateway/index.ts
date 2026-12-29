@@ -9,20 +9,59 @@ import { Discord } from "./discord.ts";
 import { Ledger } from "./ledger.ts";
 import { settings, type Settings } from "./settings.ts";
 
-const shutdown = new AbortController();
-process.once("SIGTERM", () => shutdown.abort());
-process.once("SIGINT", () => shutdown.abort());
-const server = Bun.serve({
-  port: 8080,
-  fetch(request) {
-    if (URL.parse(request.url)?.pathname !== "/live")
-      return new Response("Not found", { status: 404 });
-    return new Response(shutdown.signal.aborted ? "draining" : "alive");
-  },
-});
+/** Stop intake first. A listener can still launch a background operation before it settles. */
+export class GatewayDrain {
+  readonly #closing = Promise.withResolvers<void>();
+  readonly #active = new Set<Promise<unknown>>();
+  #draining = false;
+
+  get draining() {
+    return this.#draining;
+  }
+
+  get shutdown() {
+    return this.#closing.promise;
+  }
+
+  stop() {
+    this.#draining = true;
+    this.#closing.resolve();
+  }
+
+  async track(work: () => Promise<void>) {
+    if (this.#draining) return;
+    const task = Result.tryPromise(work);
+    this.#active.add(task);
+    const result = await task;
+    this.#active.delete(task);
+    if (Result.isError(result)) console.warn("Discord operation deferred");
+  }
+
+  /** One renewal covers this wait and leaves ten seconds of the daemon grace period for cleanup. */
+  async drain(ledger: Ledger, gateway: Pick<Discord, "drain">, timeoutMs = 20_000) {
+    this.stop();
+    const deadline = Promise.withResolvers<boolean>();
+    const timer = setTimeout(() => deadline.resolve(false), timeoutMs);
+    const settle = async () => {
+      if (!(await ledger.renew())) return false;
+      await Promise.allSettled(this.#active);
+      await gateway.drain();
+      return true;
+    };
+    const result = await Result.tryPromise(() => Promise.race([settle(), deadline.promise]));
+    clearTimeout(timer);
+    ledger.fence();
+    return Result.isOk(result) && result.value;
+  }
+}
 
 /** Edits invalidate the old quote. Recall independently verifies the source after an outage. */
-function watchEvidence(client: Client<true>, config: Settings, ledger: Ledger) {
+function watchEvidence(
+  client: Client<true>,
+  config: Settings,
+  ledger: Ledger,
+  tasks: GatewayDrain,
+) {
   const tracked = new Set(
     Object.entries(config.WACK_CHANNEL_POLICY ?? {})
       .filter(([, policy]) => policy.memory !== "ephemeral")
@@ -35,16 +74,69 @@ function watchEvidence(client: Client<true>, config: Settings, ledger: Ledger) {
     const parent = room.isThread() ? room.parentId : room.id;
     if (parent && tracked.has(parent) && (await ledger.renew())) await revokeSource(source);
   }
-  client.on(Events.MessageDelete, (message) => invalidate(message.channelId, message.id));
+  client.on(Events.MessageDelete, (message) =>
+    tasks.track(() => invalidate(message.channelId, message.id)),
+  );
   client.on(Events.MessageUpdate, (_, message) => {
-    if (message.editedTimestamp) void invalidate(message.channelId, message.id);
+    if (message.editedTimestamp) void tasks.track(() => invalidate(message.channelId, message.id));
   });
-  client.on(Events.MessageBulkDelete, async (batch) => {
-    for (const message of batch.values()) await invalidate(message.channelId, message.id);
-  });
+  client.on(Events.MessageBulkDelete, (batch) =>
+    tasks.track(async () => {
+      for (const message of batch.values()) await invalidate(message.channelId, message.id);
+    }),
+  );
 }
 
-async function run(config: Settings) {
+async function listen(client: Client<true>, config: Settings, ledger: Ledger, tasks: GatewayDrain) {
+  const gateway = new Discord(client, config, ledger);
+  watchEvidence(client, config, ledger, tasks);
+  console.info("Discord ready", {
+    bot: client.user.id,
+    channels: config.DISCORD_CHANNEL_IDS.length,
+  });
+  let pending = true;
+  client.on(Events.InteractionCreate, (interaction) => {
+    if (!interaction.isButton()) return;
+    void tasks.track(async () => {
+      await gateway.interact(interaction);
+      pending = true;
+    });
+  });
+  client.on(Events.MessageCreate, (message) =>
+    tasks.track(async () => {
+      const result = await Result.tryPromise(() => gateway.receive(message));
+      if (Result.isError(result)) console.warn("Discord intake failed");
+      if (result.isErr() || result.value) pending = true;
+    }),
+  );
+  const monitor = tasks.track(async () => {
+    let heartbeat = Date.now();
+    while (!tasks.draining) {
+      // Renew the writer lease even when the bot has no work.
+      if (Date.now() >= heartbeat) {
+        if (!(await ledger.renew())) {
+          ledger.fence();
+          console.error("Lost the gateway lease");
+          process.exitCode = 1;
+          break;
+        }
+        heartbeat = Date.now() + 12_000;
+        pending = true;
+      }
+      if (pending && !tasks.draining) {
+        pending = false;
+        if (await gateway.sweep()) pending = true;
+      }
+      await Bun.sleep(750);
+    }
+  });
+  await Promise.race([monitor, tasks.shutdown]);
+  if (!tasks.draining) process.exitCode = 1;
+  if (!(await tasks.drain(ledger, gateway)))
+    console.warn("Gateway fenced with unfinished operations");
+}
+
+async function run(config: Settings, tasks: GatewayDrain) {
   const redis = new RedisClient(config.REDIS_URL);
   const ledger = new Ledger(redis, "wack:" + config.DISCORD_BOT_CLIENT_ID);
   const client = new Client({
@@ -57,14 +149,13 @@ async function run(config: Settings) {
     allowedMentions: { parse: [], repliedUser: false },
   });
   const running = await Result.tryPromise(async () => {
-    while (!shutdown.signal.aborted && !(await ledger.acquire())) await Bun.sleep(2000);
-    if (shutdown.signal.aborted) return;
+    while (!tasks.draining && !(await ledger.acquire())) await Bun.sleep(2000);
+    if (tasks.draining) return;
     client.on(Events.Error, () => console.warn("Discord gateway error"));
     await client.login(config.DISCORD_BOT_TOKEN);
     const deadline = Date.now() + 15_000;
-    while (!client.isReady() && !shutdown.signal.aborted && Date.now() < deadline)
-      await Bun.sleep(100);
-    if (shutdown.signal.aborted) return;
+    while (!client.isReady() && !tasks.draining && Date.now() < deadline) await Bun.sleep(100);
+    if (tasks.draining) return;
     if (
       !client.isReady() ||
       client.user.id !== config.DISCORD_BOT_CLIENT_ID ||
@@ -74,45 +165,10 @@ async function run(config: Settings) {
       process.exitCode = 1;
       return;
     }
-    const gateway = new Discord(client, config, ledger);
-    watchEvidence(client, config, ledger);
-    console.info("Discord ready", {
-      bot: client.user.id,
-      channels: config.DISCORD_CHANNEL_IDS.length,
-    });
-    let pending = true;
-    let heartbeat = Date.now();
-    client.on(Events.InteractionCreate, async (interaction) => {
-      if (shutdown.signal.aborted || !interaction.isButton()) return;
-      const result = await Result.tryPromise(() => gateway.interact(interaction));
-      if (Result.isError(result)) console.warn("Discord interaction deferred");
-      pending = true;
-    });
-    client.on(Events.MessageCreate, async (message) => {
-      if (shutdown.signal.aborted) return;
-      const result = await Result.tryPromise(() => gateway.receive(message));
-      if (Result.isError(result)) console.warn("Discord intake failed");
-      if (result.isErr() || result.value) pending = true;
-    });
-    while (!shutdown.signal.aborted) {
-      // Renew the writer lease even when the bot has no work.
-      if (Date.now() >= heartbeat) {
-        if (!(await ledger.renew())) {
-          console.error("Lost the gateway lease");
-          process.exitCode = 1;
-          break;
-        }
-        heartbeat = Date.now() + 12_000;
-        pending = true;
-      }
-      if (pending) {
-        pending = false;
-        if (await gateway.sweep()) pending = true;
-      }
-      await Bun.sleep(750);
-    }
+    await listen(client, config, ledger, tasks);
   });
-  shutdown.abort();
+  tasks.stop();
+  ledger.fence();
   await Result.tryPromise(() => client.destroy());
   await ledger.release();
   redis.close();
@@ -122,20 +178,33 @@ async function run(config: Settings) {
   }
 }
 
-if (process.env.WACK_GATEWAY_ENABLED === "1") {
-  const parsed = settings.safeParse(process.env);
-  if (parsed.success) await run(parsed.data);
-  else {
-    console.error(
-      "Invalid gateway configuration",
-      parsed.error.issues.map((issue) => issue.path.join(".")),
-    );
-    process.exitCode = 1;
+async function main() {
+  const tasks = new GatewayDrain();
+  process.once("SIGTERM", () => tasks.stop());
+  process.once("SIGINT", () => tasks.stop());
+  const server = Bun.serve({
+    port: 8080,
+    fetch(request) {
+      if (URL.parse(request.url)?.pathname !== "/live")
+        return new Response("Not found", { status: 404 });
+      return new Response(tasks.draining ? "draining" : "alive");
+    },
+  });
+  if (process.env.WACK_GATEWAY_ENABLED === "1") {
+    const parsed = settings.safeParse(process.env);
+    if (parsed.success) await run(parsed.data, tasks);
+    else {
+      console.error(
+        "Invalid gateway configuration",
+        parsed.error.issues.map((issue) => issue.path.join(".")),
+      );
+      process.exitCode = 1;
+    }
+  } else {
+    console.log("Gateway disabled. No Discord login.");
+    await tasks.shutdown;
   }
-} else {
-  console.log("Gateway disabled. No Discord login.");
-  await new Promise<void>((resolve) =>
-    shutdown.signal.addEventListener("abort", () => resolve(), { once: true }),
-  );
+  await server.stop(true);
 }
-await server.stop(true);
+
+if (import.meta.main) await main();

@@ -28,10 +28,12 @@ Set `REDIS_TEST_URL` to a disposable Redis server on `127.0.0.1` to include the 
 ## Configure an isolated pilot
 
 1. Use [.env.example](.env.example) locally. Keep credentials outside the repo. Set a shared random `AGENT_INGRESS_SECRET` of at least 32 characters, a dedicated Redis URL and Gateway access. For local testing point `AGENT_URL` at the loopback URL printed by Eve. Vercel supplies that variable through the service binding.
-2. Use a separate Discord application and approved test channel in the PH guild. Configure the bot ID and token, Message Content intent, and permissions for reading history, messages, public threads, reactions and files. List parent channels explicitly in `DISCORD_CHANNEL_IDS`. Leave `ORGANIZER_CHANNEL_IDS` empty for chat only. Privileged channels must be in both lists and suitable for the results.
-3. For the event comparison, set a dedicated Discord MCP bot token with minimal visibility and a CMS MCP key with read-only Events access. Missing URL or token pairs disable the corresponding service. The two credentials are separate from the gateway token.
+2. Use a separate Discord application and approved test channel in the PH guild. Configure the bot ID and token, Message Content intent, and permissions for reading history, messages, public threads, reactions and files. List parent channels explicitly in `DISCORD_CHANNEL_IDS`. Leave `ORGANIZER_CHANNEL_IDS` empty for a public-only pilot. Privileged channels must be in both lists and suitable for the results.
+3. For the event comparison, set a dedicated Discord MCP bot token with minimal visibility and a CMS MCP key with read-only Events access. Public event lookups can use the published website and Discord’s public scheduled events when a dedicated connection is unavailable. The two credentials are separate from the gateway token.
 4. For durable memory, routine receipts or workspaces, follow the [pilot database instructions](docs/architecture.md#release-and-recovery). Chat and MCP reads work without Turso.
 5. Enable `WACK_GATEWAY_ENABLED=1` only on the isolated gateway. Ask the bot “Are the next Hack Night times the same on the website and Discord?” in an organizer test channel. In the thread, participants can ask for `status`. Only the requester can say `stop` or narrow a running task with “Actually, only use last year.”
+
+See the [implementation audit](docs/implementation-audit.md) for pilot settings, verification coverage and remaining work.
 
 ## Conversation controls
 

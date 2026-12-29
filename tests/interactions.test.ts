@@ -381,6 +381,73 @@ review("a retry reuses the nonce and a cancelled review stays closed after recov
   expect(box.calls).toHaveLength(0);
 });
 
+review(
+  "a retry claimed at 89 seconds cannot dispatch after two seconds of authorization",
+  async () => {
+    await using box = await fixture();
+    const start = Date.now();
+    const request = { ...proposal, expiresAt: start + 600_000 };
+    let now = start;
+    const checks: number[] = [];
+    const worker = new Interactions(
+      box.client,
+      box.settings,
+      box.ledger,
+      async () => {
+        checks.push(now - start);
+        if (checks.length === 2) now += 2000;
+        return true;
+      },
+      () => now,
+    );
+    box.lost.add("send");
+    await worker.sync(box.job, request, 1);
+    expect(box.posts).toHaveLength(1);
+    now += 89_000;
+    await worker.sync(box.job, request, 1);
+    expect(now - start).toBe(91_000);
+    expect(checks).toEqual([0, 89_000]);
+    expect(box.posts).toHaveLength(1);
+    expect(await box.ledger.read("review:" + subject.source)).toContain('"phase":"uncertain"');
+    await worker.sync(box.job, request, 1);
+    await worker.receive(click());
+    expect(box.posts).toHaveLength(1);
+    expect(box.calls).toHaveLength(0);
+  },
+);
+
+review(
+  "only an authorized organizer in an opted-in public project can confirm its memory",
+  async () => {
+    await using box = await fixture(false);
+    box.settings.ORGANIZER_CHANNEL_IDS = [];
+    box.settings.WACK_CHANNEL_POLICY = {
+      [subject.parent]: {
+        environment: "project",
+        initiative: "off",
+        memory: "project",
+        capabilities: ["memory.propose", "memory.review"],
+        cooldownSeconds: 0,
+        dailyBudget: 0,
+      },
+    };
+    const worker = box.worker();
+    box.denied.add(subject.owner);
+    await worker.sync(box.job, proposal, 1);
+    expect(box.posts).toHaveLength(0);
+    box.denied.clear();
+    await worker.sync(box.job, proposal, 1);
+    expect(box.posts).toHaveLength(1);
+    await worker.receive(click(peer));
+    box.denied.add(subject.owner);
+    await worker.receive(click());
+    expect(box.calls).toHaveLength(0);
+    box.denied.clear();
+    await worker.receive(click());
+    expect(box.calls).toMatchObject([{ organizer: false, actor: subject.owner, id: proposal.id }]);
+  },
+);
+
 review("only a live blocked turn backs off, and a decision wakes it immediately", async () => {
   await using box = await fixture();
   const worker = box.worker();

@@ -1,11 +1,12 @@
 ---- MODULE Routine ----
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 
 \* One occurrence pinned to policy revision 0. Two workers share the same
 \* receipt and a two-post channel budget with competing occurrences.
 CONSTANT Fault
-VARIABLES phase, worker, sends, spent, enabled, revision, grant, answered, window
-context == <<spent, enabled, revision, grant, answered, window>>
+VARIABLES phase, worker, sends, sender, charges, spent, enabled, revision, grant, answered, window
+policy == <<enabled, revision, grant, answered, window>>
+context == <<sender, charges, spent, policy>>
 vars == <<phase, worker, sends, context>>
 Limit == 2
 
@@ -13,6 +14,8 @@ Init ==
     /\ phase = "scheduled"
     /\ worker = 1
     /\ sends = 0
+    /\ sender = 0
+    /\ charges = {}
     /\ spent = 0
     /\ enabled = TRUE
     /\ revision = 0
@@ -21,8 +24,10 @@ Init ==
     /\ window = "open"
 
 Terminal == phase \in {"completed", "unknown", "failed", "skipped", "cancelled", "expired"}
+Claimed == phase \in {"claimed", "investigating", "prepared"}
 Relevant == enabled /\ revision = 0 /\ grant /\ ~answered /\ window = "open"
-Eligible == Relevant /\ spent < Limit
+Reserved == charges # {}
+Eligible == Relevant /\ (Reserved \/ spent < Limit)
 
 Move(fromPhase, toPhase) ==
     /\ phase = fromPhase
@@ -34,28 +39,48 @@ Claim == Eligible /\ Move("eligible", "claimed")
 Investigate == Eligible /\ Move("claimed", "investigating")
 Prepare == Eligible /\ Move("investigating", "prepared")
 
+\* Redis reserves the daily budget before SQL records submission. A
+\* replacement worker inherits the reservation for this occurrence.
+Reserve ==
+    /\ phase = "prepared" /\ Relevant
+    /\ (~Reserved \/ (worker \notin charges /\ Fault = "double-charge"))
+    /\ (spent < Limit \/ Fault = "budget")
+    /\ charges' = charges \cup {worker}
+    /\ spent' = spent + 1
+    /\ UNCHANGED <<phase, worker, sends, sender, policy>>
+
+Submit == Relevant /\ Reserved /\ Move("prepared", "submitted")
+
+\* A person can answer while the SQL commit is in flight. Even after
+\* submission the gateway can withdraw without ever calling Discord.
+Withdraw ==
+    /\ sends = 0 /\ ~Relevant
+    /\ Move("submitted", "cancelled")
+
 \* The triggering speaker is an organizer. Only the routine's own grant
-\* permits delivery. Reserve the budget and record submission atomically.
+\* permits delivery. Freeze the decision at the call to Discord.
 SpeakerGrant == TRUE
 Publish ==
-    /\ phase = "prepared"
+    /\ phase = "submitted"
+    /\ sender # worker
     /\ (enabled \/ Fault = "disabled")
     /\ (revision = 0 \/ Fault = "policy")
     /\ (grant \/ (Fault = "principal" /\ SpeakerGrant))
     /\ (~answered \/ Fault = "relevance")
     /\ (window = "open" \/ Fault = "window")
-    /\ (spent < Limit \/ Fault = "budget")
-    /\ phase' = "submitted"
     /\ sends' = sends + 1
-    /\ spent' = spent + 1
-    /\ UNCHANGED <<worker, enabled, revision, grant, answered, window>>
+    /\ sender' = worker
+    /\ UNCHANGED <<phase, worker, charges, spent, policy>>
 
-Settle ==
+Acknowledge == sends = 1 /\ Move("submitted", "completed")
+
+\* A lost lease after submission cannot tell whether the request was
+\* sent. In either case the SQL record becomes unknown and blocks replay.
+Timeout ==
     /\ phase = "submitted"
-    /\ phase' \in {"completed", "unknown", "failed"}
+    /\ phase' = "unknown"
     /\ UNCHANGED <<worker, sends, context>>
 
-\* A skipped record retains the policy, budget and relevance that caused it.
 Skip ==
     /\ ~Terminal /\ phase # "submitted" /\ ~Eligible
     /\ phase' = CASE ~enabled -> "cancelled"
@@ -63,25 +88,25 @@ Skip ==
                   [] OTHER -> "skipped"
     /\ UNCHANGED <<worker, sends, context>>
 
+Fail ==
+    /\ Claimed /\ sends = 0
+    /\ phase' = "failed"
+    /\ UNCHANGED <<worker, sends, context>>
+
 Crash ==
-    /\ worker = 1
-    /\ phase \in {"claimed", "investigating", "prepared"}
+    /\ worker = 1 /\ Claimed
     /\ phase' = "abandoned"
     /\ UNCHANGED <<worker, sends, context>>
 
-\* The replacement worker can reclaim abandoned work. Redelivery after
-\* submission, including a lost acknowledgement, must find the receipt.
 Recover ==
     /\ worker = 1
-    /\ phase \in {"abandoned", "submitted", "unknown", "completed", "failed"}
-    /\ (sends = 0 \/ Fault = "duplicate")
+    /\ phase = "abandoned"
+       \/ (Fault = "duplicate" /\ sends = 1 /\ phase \in {"submitted", "unknown", "completed"})
     /\ worker' = 2
-    /\ phase' = "eligible"
+    /\ phase' = "claimed"
     /\ UNCHANGED <<sends, context>>
 
-\* Interleave any of these changes before submission. Freeze the context
-\* there so the invariant sees the actual decision, even after settlement.
-Pending == ~Terminal /\ sends = 0 /\ UNCHANGED <<phase, worker, sends>>
+Pending == ~Terminal /\ sends = 0 /\ UNCHANGED <<phase, worker, sends, sender, charges>>
 HumanAnswers ==
     /\ Pending /\ ~answered
     /\ answered' = TRUE
@@ -108,7 +133,9 @@ Compete ==
     /\ UNCHANGED <<enabled, revision, grant, answered, window>>
 
 Environment == HumanAnswers \/ Disable \/ Revise \/ Revoke \/ Close \/ Compete
-Advance == Admit \/ Claim \/ Investigate \/ Prepare \/ Publish \/ Settle \/ Skip \/ Recover
+Advance ==
+    \/ Admit \/ Claim \/ Investigate \/ Prepare \/ Reserve \/ Submit
+    \/ Withdraw \/ Publish \/ Acknowledge \/ Timeout \/ Skip \/ Fail \/ Recover
 Next == Advance \/ Crash \/ Environment \/ (Terminal /\ UNCHANGED vars)
 Unfair == Init /\ [][Next]_vars
 \* Eventually an available worker runs, abandoned leases expire, and each
@@ -117,8 +144,11 @@ Spec == Unfair /\ WF_vars(Advance)
 
 Safe ==
     /\ sends <= 1
-    /\ sends <= spent /\ spent <= Limit
-    /\ sends > 0 => Relevant
-    /\ phase \in {"submitted", "completed", "unknown", "failed"} => sends = 1
+    /\ Cardinality(charges) <= 1 /\ Cardinality(charges) <= spent /\ spent <= Limit
+    /\ sends <= Cardinality(charges)
+    /\ (sends > 0 => Relevant /\ Reserved)
+    /\ (phase \in {"submitted", "completed", "unknown"} => Reserved)
+    /\ (phase = "completed" => sends = 1)
+    /\ (phase \in {"cancelled", "skipped", "expired", "failed"} => sends = 0)
 Progress == <>Terminal
 ====

@@ -10,7 +10,7 @@ import {
 } from "eve/events";
 
 import { milestone, project } from "../agent/lib/progress.ts";
-import { changes, updateKind } from "../agent/lib/updates.ts";
+import { changes, stepKind, updateKind } from "../agent/lib/updates.ts";
 import { guildId } from "../shared/access.ts";
 import { memoryLimits } from "../shared/memory.ts";
 import { progress as schema } from "../shared/progress.ts";
@@ -35,7 +35,7 @@ test("a planned call, a started call and a blocked attempt are distinct", () => 
   expect(milestone({ ...call, state: "blocked" }).state).toBe("attempted");
 });
 
-test("only the two allowlisted public reads can confirm external lookups", () => {
+test("only the two allowlisted MCP reads can confirm external lookups", () => {
   for (const name of ["cms__findEvents", "discord__list_events"]) {
     const observation = completed(name, { events: ["secret"] });
     expect(milestone(observation)).toEqual({
@@ -76,10 +76,39 @@ test("MCP failures returned as plain text cannot confirm a lookup", () => {
     eventType: "hack-night",
     published: true,
   };
-  expect(milestone(completed("cms__findEvents", event)).state).toBe("confirmed");
-  expect(milestone(completed("cms__findEvents", { ...event, published: false })).state).toBe(
-    "unknown",
-  );
+  for (const name of ["cms__findEvents", "public_events"]) {
+    expect(milestone(completed(name, event))).toEqual({
+      activity: "cms",
+      state: "confirmed",
+      at: Date.parse(call.startedAt),
+    });
+    expect(milestone(completed(name, { ...event, published: false })).state).toBe("unknown");
+    expect(milestone(completed(name, { error: "Couldn't verify" })).state).toBe("failed");
+  }
+  expect(milestone(completed("public_events", { events: ["secret"] })).state).toBe("unknown");
+});
+
+test("a public Discord lookup needs an exact listing or a verified empty result", () => {
+  const id = "100000000000000009";
+  const event = {
+    id,
+    guild_id: guildId,
+    name: "Hack Night",
+    scheduled_start_time: call.startedAt,
+    source: "https://discord.com/events/" + guildId + "/" + id,
+  };
+  for (const listings of [[], [event]]) {
+    expect(milestone(completed("discord_events", { events: listings }))).toMatchObject({
+      activity: "discord",
+      state: "confirmed",
+    });
+  }
+  for (const invalid of [
+    { ...event, source: "unrelated" },
+    { ...event, description: "extra" },
+  ])
+    expect(milestone(completed("discord_events", { events: [invalid] })).state).toBe("unknown");
+  expect(milestone(completed("discord_events", { error: "unavailable" })).state).toBe("failed");
 });
 
 test("only revalidated history evidence establishes a successful search", () => {
@@ -284,6 +313,7 @@ test("an owner change after a confirmed write preserves both that receipt and an
     revision: 8,
     updatedAt: 6000,
     changes: 1,
+    changeState: "recorded",
     blocked: true,
     phase: "waiting-for-approval",
     milestones: [
@@ -293,4 +323,78 @@ test("an owner change after a confirmed write preserves both that receipt and an
   });
   expect(changes(view, "other", task.turnId).entries).toHaveLength(0);
   expect(changes(view, "session", "other").entries).toHaveLength(0);
+});
+
+const binding = {
+  session: "session",
+  turn: "turn",
+  owner: "100000000000000001",
+  source: "100000000000000002",
+  correction: "100000000000000003",
+  revision: 0,
+};
+const update = {
+  ...binding,
+  actor: binding.owner,
+  action: "amend",
+  parent: "100000000000000004",
+  thread: "100000000000000005",
+  organizer: true,
+  text: "Only last year.",
+};
+const runId = "run";
+const receipt = { ...binding, run: runId };
+const started: Fact[] = [
+  {
+    type: "turn.started",
+    data: { turnId: binding.turn, cause: { deliveryId: "source" }, follows: wireNull },
+  },
+  { type: "data.emitted", data: { kind: updateKind, value: update } },
+  { type: "model.requested", data: { runId, owner: { turnId: binding.turn } } },
+  { type: "model.started", data: { runId, modelId: "model", attempt: 0 } },
+];
+const settled = { type: "model.settled", data: { runId, outcome: "completed" } } as const;
+
+function included(value: JsonValue): Fact {
+  return { type: "data.emitted", data: { kind: stepKind, value, id: runId } };
+}
+
+function revisionStatus(tail: Fact[], done = false) {
+  const view = replay([...started, ...tail]);
+  const task = { turnId: binding.turn, status: done ? "settled" : "running" } as const;
+  const result = project(view, task, changes(view, binding.session, binding.turn));
+  expect(schema.safeParse(result).success).toBe(true);
+  expect(JSON.stringify(result)).not.toContain(binding.source);
+  return result.changeState;
+}
+
+test("a change is applied only when the bound model step completes", () => {
+  expect(revisionStatus([])).toBe("recorded");
+  expect(revisionStatus([included(receipt)])).toBe("recorded");
+  expect(revisionStatus([settled])).toBe("recorded");
+  expect(revisionStatus([settled], true)).toBe("no-remaining-step");
+  expect(revisionStatus([included(receipt), settled])).toBe("applied");
+  expect(revisionStatus([included(receipt), settled], true)).toBe("applied");
+  for (const outcome of ["failed", "abandoned", "interrupted"] as const) {
+    const failed: Fact = { type: "model.settled", data: { runId, outcome } };
+    expect(revisionStatus([included(receipt), failed], true)).toBe("no-remaining-step");
+  }
+});
+
+test("a stale, replaced or mismatched receipt cannot confirm a different correction", () => {
+  for (const mismatch of [
+    { session: "old" },
+    { owner: update.parent },
+    { turn: "old" },
+    { source: update.parent },
+    { correction: update.parent },
+    { revision: 1 },
+    { run: "old" },
+  ])
+    expect(revisionStatus([included({ ...receipt, ...mismatch }), settled])).toBe("recorded");
+  expect(revisionStatus([included(receipt), included({}), settled])).toBe("recorded");
+  const next = { ...update, revision: 1, correction: "100000000000000006" };
+  const later: Fact = { type: "data.emitted", data: { kind: updateKind, value: next } };
+  expect(revisionStatus([included(receipt), later, settled])).toBe("recorded");
+  expect(revisionStatus([included(receipt), later, settled], true)).toBe("no-remaining-step");
 });

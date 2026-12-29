@@ -14,9 +14,9 @@ import { recall, stillVisible } from "../agent/lib/memory/recall.ts";
 import { capabilities, discordAuth, organizerRole, recheckAudience } from "../shared/access.ts";
 import { recheckHistory } from "../shared/history.ts";
 import type { MemoryHit } from "../shared/memory.ts";
-import { channelPolicy, organizerDestination } from "../shared/policy.ts";
+import { channelPolicy, organizerDestination, publicProjectReview } from "../shared/policy.ts";
 import type { Subject } from "../shared/wire.ts";
-import { conversation, groupRequest, originOf, recentChat } from "./context.ts";
+import { conversation, originOf } from "./context.ts";
 import { control, status } from "./controls.ts";
 import { modes } from "./features.ts";
 import { Initiative } from "./initiative.ts";
@@ -103,6 +103,7 @@ export class Discord {
   readonly #interactions: Interactions;
   readonly #changing = new Set<string>();
   readonly #busy = new Set<string>();
+  readonly #operations = new Set<Promise<unknown>>();
   readonly #typing = new Map<string, { channel: string; at: number }>();
 
   constructor(client: Client<true>, config: Settings, ledger: Ledger, model?: LanguageModel) {
@@ -143,11 +144,23 @@ export class Discord {
     return records;
   }
 
+  async #track(operation: Promise<unknown>) {
+    this.#operations.add(operation);
+    const result = await Result.tryPromise(() => operation);
+    this.#operations.delete(operation);
+    if (Result.isError(result)) console.warn("Discord background operation deferred");
+  }
+
+  /** A handler can start a typing pulse during shutdown. */
+  async drain() {
+    while (this.#operations.size) await Promise.allSettled(this.#operations);
+  }
+
   /** The same loop repairs lost admissions and picks up live work after a deployment. */
   async sweep() {
-    void this.#initiative.sweep();
+    void this.#track(this.#initiative.sweep());
     const pending = await this.#pending();
-    for (const { job, raw } of pending) void this.#handle(job, raw);
+    for (const { job, raw } of pending) void this.#track(this.#handle(job, raw));
     return pending.length > 0;
   }
 
@@ -184,7 +197,8 @@ export class Discord {
       this.#flags(job.parent).milestones === "live" && "progress" in task
         ? task.progress
         : undefined;
-    return answer(job, status({ ...task, done: !live, progress }, "public", text));
+    const viewer = job.owner === task.owner ? "requester" : "public";
+    return answer(job, status({ ...task, done: !live, progress }, viewer, text));
   }
 
   async #change(job: Received, data: RequestData, stop: boolean, live?: Running) {
@@ -364,17 +378,6 @@ export class Discord {
       branch && (!inThread || active || inlineRequested(data.text))
         ? await conversation(this.#client, job, branch.refs, data)
         : "";
-    const local = social(data.text);
-    const recent =
-      branch?.id === job.source &&
-      !inThread &&
-      !job.reference &&
-      !job.implicit &&
-      !groupRequest(data.text) &&
-      (local.kind === "decide" || local.kind === "clarify") &&
-      !needsWork(data.text)
-        ? await recentChat(data, this.#client.user.id)
-        : undefined;
     const origin = originOf(data);
     const grants = capabilities(discordAuth(this.#subject(job, data)));
     const work =
@@ -390,7 +393,6 @@ export class Discord {
       origin,
       environment: { capabilities: grants, knowledge, ...(work && { work }) },
       context,
-      recent,
       speaker: job.owner,
       thread: inThread && !active,
       social: this.#flags(job.parent).social === "live",
@@ -400,7 +402,7 @@ export class Discord {
     console.info("Discord decision", {
       trigger: origin.trigger,
       room: origin.room,
-      history: context ? "quotes" : recent?.length ? "recent" : "none",
+      history: context ? "quotes" : "none",
       outcome: decision.kind,
       ms: Date.now() - started,
     });
@@ -444,6 +446,11 @@ export class Discord {
       const winner = await this.#paths.reserve(parent, branch.id, source);
       if (winner !== source) return "retry" as const;
     }
+    if (subject.organizer && !(await recheckAudience(discordAuth(subject)))) {
+      if (branch) await this.#paths.release(parent, branch.id, source);
+      return "ignore" as const;
+    }
+    if (!(await this.#ledger.renew())) return "retry" as const;
     const thread = await promote(data.message, title);
     if (
       thread.type !== ChannelType.PublicThread ||
@@ -478,7 +485,7 @@ export class Discord {
     if (action !== "other" && flags.followups !== "live") return "ignore" as const;
     const response = social(text);
     if (flags.inline === "live" && response.kind !== "silent" && response.kind !== "react")
-      void this.#indicate(job);
+      void this.#track(this.#indicate(job));
     if (action === "protected")
       return answer(job, "That can't authorize or retry an action. I left the task alone.");
     if (job.ambiguous)
@@ -537,7 +544,7 @@ export class Discord {
         decision.text,
         decision.kind === "clarify" || decision.text.endsWith("?"),
       );
-      return knowledge.length ? { ...reply, ...subject, memory: references(knowledge) } : reply;
+      return { ...reply, ...subject, ...(knowledge.length && { memory: references(knowledge) }) };
     }
     if (flags.threading !== "live") return "ignore" as const;
     if (live?.progress?.blocked)
@@ -590,9 +597,16 @@ export class Discord {
     const target = lookup.value;
     if (!target?.isSendable()) return;
     const stamp = job.attempt ?? Date.now();
-    if (!retryable(stamp, Date.now())) return;
+    if (!retryable(stamp, Date.now())) {
+      await this.#finish(job.source, raw, "uncertain");
+      return;
+    }
     const saved = JSON.stringify({ ...job, attempt: stamp });
     if (!(await this.#ledger.replace(job.source, raw, saved))) return;
+    if (!retryable(stamp, Date.now())) {
+      await this.#finish(job.source, saved, "uncertain");
+      return;
+    }
     const post = await target.send(paint(job.text, job.source, job.channel === job.thread));
     if (!post.id) return;
     console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
@@ -631,7 +645,7 @@ export class Discord {
     this.#typing.set(job.source, pulse);
     await Result.tryPromise(async () => {
       const target = await this.#client.channels.fetch(channel);
-      if (this.#typing.get(job.source) !== pulse) return;
+      if (!(await this.#ledger.renew()) || this.#typing.get(job.source) !== pulse) return;
       if (target?.type === ChannelType.GuildText || target?.type === ChannelType.PublicThread)
         await target.sendTyping();
     });
@@ -674,9 +688,12 @@ export class Discord {
       job.branch && this.#flags(parent).context === "live"
         ? await this.#paths.get(parent, job.branch)
         : undefined;
-    const context = branch ? await conversation(this.#client, job, branch.refs, data) : "";
+    const context =
+      job.branch && this.#flags(parent).context === "live"
+        ? await conversation(this.#client, job, branch?.refs ?? [], data)
+        : "";
     if (!(await this.#ledger.renew())) return "retry" as const;
-    void this.#indicate(job);
+    void this.#track(this.#indicate(job));
     return contact(this.#config, {
       action: "start",
       origin: originOf(data),
@@ -741,7 +758,7 @@ export class Discord {
       return;
     }
     if (job.phase === "running" && this.#changing.has(job.source)) return;
-    if (job.phase === "running" && !job.progress?.blocked) void this.#indicate(job);
+    if (job.phase === "running" && !job.progress?.blocked) void this.#track(this.#indicate(job));
     const result =
       job.phase === "ready"
         ? await this.#start(job, raw)
@@ -759,7 +776,8 @@ export class Discord {
       (job.progress?.blocked ||
         (receipt.kind === "pending" && receipt.approval) ||
         next.phase === "paint" ||
-        (this.#config.WACK_MEMORY_REVIEW === "1" && job.organizer)) &&
+        (this.#config.WACK_MEMORY_REVIEW === "1" &&
+          (job.organizer || publicProjectReview(job.parent, this.#config)))) &&
       !(await this.#interactions.sync(
         job,
         receipt.kind === "pending" ? receipt.approval : undefined,

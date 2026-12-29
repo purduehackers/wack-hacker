@@ -31,6 +31,13 @@ Admit(writer) ==
 
 Terminal == {"delivered", "retired", "uncertain"}
 
+\* The gateway retires a live turn without rendering its text when
+\* its owner or destination loses access before the next poll.
+LoseDestination ==
+  /\ phase = "running"
+  /\ phase' = "retired"
+  /\ UNCHANGED <<lease, admissions, task, revision, correction, actor, branch, bad>>
+
 \* Paint checks how terminal receipts arise. Waiting in running, retries
 \* with the same source and polls without progress are stuttering steps.
 Advance ==
@@ -95,7 +102,7 @@ Apply ==
   /\ UNCHANGED <<lease, admissions, phase, task, revision, actor, branch>>
 
 Next ==
-  \/ Restart \/ Admit(1) \/ Admit(2) \/ Advance
+  \/ Restart \/ Admit(1) \/ Admit(2) \/ Advance \/ LoseDestination
   \/ Pin \/ ReplaceTask \/ CompetingAmendment \/ Record \/ Apply \/ Stop
   \/ UNCHANGED vars
 

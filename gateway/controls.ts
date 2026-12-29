@@ -13,6 +13,8 @@ const progressQuery =
   /^(?:(?:any |what['’]s the )?(?:status|progress|news|updates?|results)(?:$| (?:yet|on|so far|please)\b)|how(?:'s|’s| is| are) (?:it|that|things|you|the .+) (?:going|coming|doing)|what (?:have you|did you) (?:find|found|learn|discover)|are (?:we|you) (?:done|finished|still working)|where are (?:we|you)|did you finish|have you (?:finished|found))\b/iu;
 const receiptQuery =
   /^(?:did|has|have|was|were|is|are) .{0,72}\b(?:send|sent|post|posted|publish|published|receive|received|go through|go out|gone out|assign|assigned|change|changed|updated|created|deleted|approve|approved|save|saved|reviewed|get (?:the )?roles?)\b/iu;
+const changeQuery =
+  /^(?:did you (?:get|see|receive|apply|use|include|record) my (?:latest )?(?:change|correction)|was my (?:latest )?(?:change|correction) (?:applied|received|recorded))$/iu;
 
 /** Classification alone gives no authority. The gateway must bind the actor to the exact live turn. */
 export function control(input: string): "stop" | "status" | "amend" | "protected" | "other" {
@@ -20,7 +22,8 @@ export function control(input: string): "stop" | "status" | "amend" | "protected
   if (stop.test(text)) return "stop";
   const request = text.replace(/^(?:actually|please|status and),? /iu, "");
   if (protectedReply.test(request)) return "protected";
-  if (progressQuery.test(request) || receiptQuery.test(request)) return "status";
+  if (progressQuery.test(request) || changeQuery.test(request) || receiptQuery.test(request))
+    return "status";
   if (mutation.test(request) && (/^actually\b/iu.test(text) || correction.test(request)))
     return "protected";
   if (correction.test(request) || /^actually,? (?:use|search|look|include|check)\b/iu.test(text))
@@ -35,6 +38,7 @@ interface Task {
   organizer: boolean;
   at: number;
   turn?: string | undefined;
+  accepted?: number | undefined;
   progress?: Progress | undefined;
   done?: boolean | undefined;
   objective?: string | undefined;
@@ -98,21 +102,34 @@ function findings(progress: Progress, privileged: boolean) {
   return lines;
 }
 
+/** Eve can accept a new amendment before the next progress poll reflects it. */
+function changeStatus(projection: Progress, accepted = 0) {
+  if (accepted > projection.changes) return "I received your change.";
+  if (projection.changeState === "applied") return "A later step included your latest change.";
+  if (projection.changeState === "no-remaining-step")
+    return "The task ended before I could confirm a step with your latest change.";
+  return "I received your change.";
+}
+
 /** Shared Discord replies must omit private objectives, raw outputs, identifiers and diagnostics. */
 export function status(task: Task, viewer: Viewer, question: string): string {
   if (/\b(?:email|mail|sent|send)\b/iu.test(question)) return "I can't confirm it was sent.";
-  if (
-    receiptQuery.test(question.trim().replace(/^(?:actually|please),? /iu, "")) ||
-    /\b(?:roles?|publishing|published|posted)\b/iu.test(question)
-  )
+  const projection = task.progress;
+  const change =
+    viewer === "requester" && projection && (projection.changes || task.accepted)
+      ? changeStatus(projection, task.accepted)
+      : undefined;
+  const request = question.trim().replace(/^(?:actually|please|status and),? /iu, "");
+  if (changeQuery.test(request.replace(/[.!? ]+$/u, "")))
+    return change ?? "I can't verify that change.";
+  if (receiptQuery.test(request) || /\b(?:roles?|publishing|published|posted)\b/iu.test(question))
     return "I can't confirm that happened.";
   const lines = [phase(task)];
-  const projection = task.progress;
   if (projection) {
     lines.push(
       ...findings(projection, viewer === "internal" || (task.organizer && viewer === "organizer")),
     );
-    if (viewer === "requester" && projection.changes) lines.push("I received your change.");
+    if (change) lines.push(change);
     if (viewer === "internal") lines.push("Revision " + projection.revision + ".");
   }
   const updated = Math.floor(Math.max(projection?.updatedAt ?? 0, task.at) / 1000);

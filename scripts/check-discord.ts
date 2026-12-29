@@ -11,14 +11,14 @@ import { Result } from "better-result";
 import { guildId, organizerRole } from "../shared/access.ts";
 import { wireNull } from "../shared/wire.ts";
 import { migrate } from "./migrate.ts";
-import { decision, reviewer } from "./tools/review.ts";
+import { decision, project, reviewer, secondSource } from "./tools/review.ts";
 
 const bot = "100000000000000019";
 
 /** Route Discord reads to loopback while retaining the real membership and permission checks. */
 function discordFixture(revoked: string) {
-  const { parent, thread, owner } = reviewer;
-  const paths = new Map([
+  const { parent, owner } = reviewer;
+  const paths = new Map<string, unknown>([
     ["/users/@me", { id: bot, bot: true }],
     ["/guilds/" + guildId + "/members/" + owner, { user: { id: owner }, roles: [organizerRole] }],
     ["/guilds/" + guildId + "/members/" + bot, { user: { id: bot, bot: true }, roles: [] }],
@@ -42,19 +42,28 @@ function discordFixture(revoked: string) {
         ],
       },
     ],
-    ["/channels/" + thread, { id: thread, type: 11, guild_id: guildId, parent_id: parent }],
     [
-      "/channels/" + thread + "/messages/" + reviewer.source,
-      {
-        id: reviewer.source,
-        channel_id: thread,
+      "/channels/" + project.parent,
+      { id: project.parent, type: 0, guild_id: guildId, permission_overwrites: [] },
+    ],
+  ]);
+  for (const scope of [reviewer, project]) {
+    paths.set("/channels/" + scope.thread, {
+      id: scope.thread,
+      type: 11,
+      guild_id: guildId,
+      parent_id: scope.parent,
+    });
+    for (const id of [scope.source, secondSource(scope.organizer)])
+      paths.set("/channels/" + scope.thread + "/messages/" + id, {
+        id,
+        channel_id: scope.thread,
         author: { id: owner },
         type: 0,
         edited_timestamp: wireNull,
         content: decision,
-      },
-    ],
-  ] as const);
+      });
+  }
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -70,30 +79,46 @@ function discordFixture(revoked: string) {
   });
 }
 
-/** Cancellation, revocation and denial must leave only the approved operation's receipt. */
-async function receipts(db: Client) {
+/** A rejection retires its proposal and retains the decision alongside the approved receipt. */
+async function receipts(db: Client, destination: string) {
   const scope = {
     tool: "review_memory",
     approver_id: reviewer.owner,
-    destination: reviewer.thread,
+    destination,
   };
   const [memories, actions, reviews] = await db.batch(
     [
-      "SELECT status FROM memories",
-      "SELECT tool, status, approver_id, destination FROM action_records ORDER BY status",
-      `SELECT reviewer_id, decision FROM memory_reviews r JOIN action_records a
-      ON a.id=r.action_id AND a.provider_receipt=r.action_id AND a.status='confirmed'`,
+      {
+        sql: "SELECT status,content FROM memories WHERE thread_id=? ORDER BY status",
+        args: [destination],
+      },
+      {
+        sql: "SELECT tool, status, approver_id, destination FROM action_records WHERE destination=? ORDER BY status",
+        args: [destination],
+      },
+      {
+        sql: `SELECT reviewer_id, decision FROM memory_reviews r JOIN action_records a
+      ON a.id=r.action_id WHERE a.destination=? AND ((a.provider_receipt=r.action_id AND a.status='confirmed')
+      OR (a.provider_receipt IS NULL AND a.status='denied')) ORDER BY decision`,
+        args: [destination],
+      },
     ],
     "read",
   );
-  assert.deepEqual(memories?.rows, [{ status: "verified" }]);
+  assert.deepEqual(memories?.rows, [
+    { status: "rejected", content: "[removed]" },
+    { status: "verified", content: decision },
+  ]);
   assert.deepEqual(actions?.rows, [
     { ...scope, status: "confirmed" },
     { ...scope, status: "denied" },
     { ...scope, status: "invalidated", approver_id: wireNull },
     { ...scope, status: "invalidated", approver_id: wireNull },
   ]);
-  assert.deepEqual(reviews?.rows, [{ reviewer_id: reviewer.owner, decision: "approve" }]);
+  assert.deepEqual(reviews?.rows, [
+    { reviewer_id: reviewer.owner, decision: "approve" },
+    { reviewer_id: reviewer.owner, decision: "reject" },
+  ]);
 }
 
 /** Simulate losing the worker after the approval commits and before Eve sees the response. */
@@ -103,7 +128,7 @@ async function interruptApproval(cwd: string) {
   const marker = "if (Result.isError(saved) ||";
   const interrupted = source.replace(
     marker,
-    'if (Result.isOk(saved) && saved.value.status === "authorized") return new Response("Interrupted", { status: 503 });\n' +
+    'if (Result.isOk(saved) && ["authorized","denied"].includes(saved.value.status)) return new Response("Interrupted", { status: 503 });\n' +
       marker,
   );
   assert.notEqual(interrupted, source);
@@ -164,11 +189,19 @@ const result = await Result.tryPromise(async () => {
       AGENT_INGRESS_SECRET: crypto.randomUUID(),
       DISCORD_BOT_CLIENT_ID: bot,
       DISCORD_BOT_TOKEN: "offline",
-      DISCORD_CHANNEL_IDS: reviewer.parent,
+      DISCORD_CHANNEL_IDS: [reviewer.parent, project.parent].join(","),
       ORGANIZER_CHANNEL_IDS: reviewer.parent,
       WACK_MEMORY_REVIEW: "1",
       EVAL_REVOKED_MARKER: revoked,
       WACK_CHANNEL_POLICY: JSON.stringify({
+        [project.parent]: {
+          environment: "project",
+          initiative: "off",
+          memory: "project",
+          capabilities: ["memory.review", "memory.propose"],
+          cooldownSeconds: 0,
+          dailyBudget: 0,
+        },
         [reviewer.parent]: {
           environment: "organizer",
           initiative: "off",
@@ -186,7 +219,8 @@ const result = await Result.tryPromise(async () => {
   assert.equal(await child.exited, 0);
 
   assert.equal(await Bun.file(opened).exists(), false, "Unexpected workspace access");
-  await receipts(db);
+  await receipts(db, reviewer.thread);
+  await receipts(db, project.thread);
 });
 if (Result.isError(result)) {
   console.error(result.error.cause);

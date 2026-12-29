@@ -1,5 +1,5 @@
 /** @fileoverview Rehearse a multiplayer conversation with local Discord, model and Eve fixtures. */
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 import { MockLanguageModelV4 } from "ai/test";
 import { panic, Result } from "better-result";
@@ -10,6 +10,7 @@ import type { z } from "zod";
 import { Discord } from "../gateway/discord.ts";
 import { Ledger } from "../gateway/ledger.ts";
 import type { Settings } from "../gateway/settings.ts";
+import * as access from "../shared/access.ts";
 import { guildId } from "../shared/access.ts";
 import { operation } from "../shared/wire.ts";
 
@@ -516,7 +517,11 @@ rehearsal("only the expected speaker can answer an open question without a reply
 
 rehearsal("revoking the requester role blocks organizer output after a restart", async () => {
   await using box = await fixture("organizer");
+  using cleanup = new DisposableStack();
+  const audience = spyOn(access, "recheckAudience").mockResolvedValue(true);
+  cleanup.defer(() => audience.mockRestore());
   await box.say(ray, ping + "Research workshop costs");
+  expect(audience).toHaveBeenCalled();
   expect(box.calls[0]).toMatchObject({ action: "start", organizer: true });
   box.roles.clear();
   await box.restart();
@@ -529,6 +534,22 @@ rehearsal("revoking the requester role blocks organizer output after a restart",
     owner: ray,
   });
 });
+
+rehearsal(
+  "a newly public organizer room cannot receive an inline answer or a task title",
+  async () => {
+    await using box = await fixture("organizer");
+    using cleanup = new DisposableStack();
+    const audience = spyOn(access, "recheckAudience").mockResolvedValue(false);
+    cleanup.defer(() => audience.mockRestore());
+    await box.say(ray, ping + "Any synth workshop ideas?");
+    await box.say(ray, ping + "Research workshop costs");
+    expect(audience).toHaveBeenCalledTimes(2);
+    expect(box.paints).toHaveLength(0);
+    expect(box.threads).toHaveLength(0);
+    expect(box.calls).toHaveLength(0);
+  },
+);
 
 rehearsal("an explicit save in an ephemeral channel never promises a durable memory", async () => {
   await using box = await fixture();

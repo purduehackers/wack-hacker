@@ -1,7 +1,15 @@
 /** @fileoverview Corrections are data on one live turn. They never steer or start a run. */
 import { Result } from "better-result";
-import { data, emptySessionView, foldEvents, position, type SessionView, turns } from "eve/events";
-import { defineHarness, defineState } from "eve/experimental/harness";
+import {
+  data,
+  emptySessionView,
+  foldEvents,
+  position,
+  runs,
+  type SessionView,
+  turns,
+} from "eve/events";
+import { defineHarness, defineState, type HarnessRequestContext } from "eve/experimental/harness";
 import { sessions } from "eve/server";
 import { z } from "zod";
 
@@ -13,7 +21,18 @@ import { restSourceCheck } from "./memory/discord.ts";
 import { readMemories } from "./memory/recall.ts";
 
 export const updateKind = "discord.amendment";
+export const stepKind = "discord.amendment.step";
 const cursor = defineState("discord.corrections", () => ({ turn: "", start: 0, tail: 0 }));
+const stepReceipt = amendment
+  .pick({
+    session: true,
+    turn: true,
+    owner: true,
+    source: true,
+    correction: true,
+    revision: true,
+  })
+  .extend({ run: z.string().min(1) });
 
 const refs = z.array(memoryRef).max(memoryLimits.items);
 function decodeMemory(raw: unknown) {
@@ -69,7 +88,69 @@ export function changes(view: SessionView, session: string, turn: string) {
     entries.push(change);
     at = Date.parse(event.timing.startedAt ?? "") || at;
   }
-  return { entries, at };
+  return { entries, at, applied: applied(view, entries.at(-1)) };
+}
+
+/** Only a model run that completed with this exact revision in its input can acknowledge it. */
+function applied(view: SessionView, latest: Amendment | undefined) {
+  if (!latest) return false;
+  const steps = runs(view, { turnId: latest.turn });
+  return data(view, { kind: stepKind }).some((event) => {
+    const receipt = stepReceipt.safeParse(event.value).data;
+    return (
+      receipt?.session === latest.session &&
+      receipt.turn === latest.turn &&
+      receipt.source === latest.source &&
+      receipt.owner === latest.owner &&
+      receipt.correction === latest.correction &&
+      receipt.revision === latest.revision &&
+      steps.some((step) => step.runId === receipt.run && step.outcome === "completed")
+    );
+  });
+}
+
+/** An unsuccessful attempt can share its run ID with a retry that has different inputs. */
+async function resetAttempt(ctx: HarnessRequestContext) {
+  if (ctx.purpose !== "turn" || ctx.attempt <= 1 || !ctx.turn) return;
+  const run = runs(ctx.view, { turnId: ctx.turn.id }).at(-1);
+  if (run?.status === "running")
+    await sessions.emitData(ctx.session.id, stepKind, {}, { id: run.runId });
+}
+
+/** Save the run ID at request time. A correction can arrive while this very run is in flight. */
+async function includeChanges(ctx: HarnessRequestContext) {
+  const { session, turn } = ctx;
+  const auth = session.auth.current;
+  if (!auth || !turn) return [];
+  const { entries } = await currentChanges(session.id, turn.id);
+  const selected = entries.filter(
+    (op) =>
+      op.actor === auth.principalId &&
+      op.source === turn.metadata?.source &&
+      op.parent === auth.attributes.channelId &&
+      op.thread === auth.attributes.threadId &&
+      String(op.organizer) === auth.attributes.organizer,
+  );
+  const latest = selected.at(-1);
+  const run = runs(ctx.view, { turnId: turn.id }).at(-1);
+  if (latest && run?.status === "running") {
+    const { owner, source, correction, revision } = latest;
+    await sessions.emitData(
+      session.id,
+      stepKind,
+      {
+        session: session.id,
+        turn: turn.id,
+        owner,
+        source,
+        correction,
+        revision,
+        run: run.runId,
+      },
+      { id: run.runId },
+    );
+  }
+  return selected.map(({ correction, text }) => ({ correction, text }));
 }
 
 /** Project the owner's current instructions once into each model context without editing history. */
@@ -85,6 +166,7 @@ export const updates = defineHarness({
     return below();
   },
   async request(ctx, below) {
+    await resetAttempt(ctx);
     const request = await guardHistory(ctx, await below());
     const { session, turn } = ctx;
     const auth = session.auth.current;
@@ -156,17 +238,7 @@ export const updates = defineHarness({
           .filter(Boolean)
           .join("\n"),
       });
-    const { entries } = await currentChanges(session.id, turn.id);
-    const revisions = entries
-      .filter(
-        (op) =>
-          op.actor === auth.principalId &&
-          op.source === turn.metadata?.source &&
-          op.parent === auth.attributes.channelId &&
-          op.thread === auth.attributes.threadId &&
-          String(op.organizer) === auth.attributes.organizer,
-      )
-      .map(({ correction, text }) => ({ correction, text }));
+    const revisions = await includeChanges(ctx);
     if (!revisions.length) return { ...request, messages };
     const content =
       "My corrections to this request, oldest first. Keep completed work. Check any uncertain result before a retry.\n" +

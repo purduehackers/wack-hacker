@@ -119,6 +119,21 @@ export function organizerDestination(
   return environment === "organizer" || environment === "project";
 }
 
+/** A public review can target project proposals only. Discord must authenticate the reviewer. */
+export function publicProjectReview(
+  parent: string,
+  settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
+): boolean {
+  if (!settings || settings.ORGANIZER_CHANNEL_IDS.includes(parent)) return false;
+  const channel = channelPolicy(parent, settings);
+  return (
+    channel.environment === "project" &&
+    channel.memory === "project" &&
+    channel.capabilities.includes("memory.propose") &&
+    channel.capabilities.includes("memory.review")
+  );
+}
+
 interface Scope {
   principal: Principal;
   organizer?: boolean;
@@ -141,6 +156,13 @@ function allowedByPrincipal(scope: Scope, name: Capability) {
     );
   if (!discordId.safeParse(principal.userId).success) return false;
   if (open || name === "workspace.native") return true;
+  if (name === "workspace.virtual" && scope.audience === "public")
+    return (
+      channel.environment === "project" &&
+      channel.capabilities.includes("public.create") &&
+      scope.workflow.includes("public.create") &&
+      scope.provider.includes("public.create")
+    );
   if (name === "memory.propose" || name === "memory.review") {
     if (channel.memory === "ephemeral") return false;
     if (

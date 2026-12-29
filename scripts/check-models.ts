@@ -11,11 +11,26 @@ const directory = join(import.meta.dir, "../verification");
 const contract = 'SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Progress\nCONSTANT Fault = "none"';
 
 const coverage = new Map([
-  ["Control", ["delivered", "uncertain", "retired"]],
-  ["Effect", ["confirmed", "invalidated", "expired"]],
-  ["Paint", ["retired", "uncertain", "applied"]],
-  ["Memory", ["superseded", "revoked", "expired"]],
-  ["Routine", ["completed", "unknown", "cancelled"]],
+  ["Control", ["delivered", "uncertain", "retired", "retired"]],
+  ["Effect", ["confirmed", "invalidated", "expired", "invalidated", "invalidated"]],
+  ["Paint", ["retired", "uncertain", "applied", "uncertain"]],
+  ["Memory", ["superseded", "revoked", "expired", "merged"]],
+  ["Routine", ["completed", "unknown", "cancelled", "cancelled", "completed"]],
+]);
+
+// Two paths may end in the same phase while relying on different authorization checks.
+const requiredSteps = new Map([
+  ["Control", ["Pin Stop Advance", "LoseDestination"]],
+  ["Effect", ["Approve Revoke Invalidate", "Approve Cancel", "Evaluate Cancel"]],
+  ["Paint", ["Send LoseAck Supersede", "Send LoseAck Claim Elapsed Finish"]],
+  ["Memory", ["RetireInput"]],
+  [
+    "Routine",
+    [
+      "Submit HumanAnswers Withdraw",
+      "Reserve Crash Recover Investigate Prepare Submit Publish Acknowledge",
+    ],
+  ],
 ]);
 
 // A checker error or an unrelated violation cannot count as the expected counterexample.
@@ -58,15 +73,17 @@ const witnesses = {
     expiry: "Review Tick Read",
     membership: "Review LoseMembership Read",
     revoked: "Review Invalidate Read",
+    merged: "RetireInput Read",
   },
   Routine: {
-    relevance: "Prepare HumanAnswers Publish",
-    disabled: "Prepare Disable Publish",
-    budget: "Prepare Compete Compete Publish",
-    policy: "Prepare Revise Publish",
-    principal: "Prepare Revoke Publish",
-    window: "Prepare Close Publish",
-    duplicate: "Publish Recover Claim Investigate Prepare Publish",
+    relevance: "Submit HumanAnswers Publish",
+    disabled: "Submit Disable Publish",
+    budget: "Prepare Compete Compete Reserve",
+    "double-charge": "Reserve Crash Recover Investigate Prepare Reserve",
+    policy: "Submit Revise Publish",
+    principal: "Submit Revoke Publish",
+    window: "Submit Close Publish",
+    duplicate: "Publish Recover Investigate Prepare Submit Publish",
   },
 };
 
@@ -134,21 +151,32 @@ function complete(result: CheckResult) {
   assert.equal(expanded, result.distinctStates);
 }
 
-/** Each model needs distinct paths to its expected outcomes. An unchanged observation can stutter. */
+/** Check both the outcomes and the causes. Cancellation cannot stand in for a lost permission. */
 async function replay(name: string, source: string, config: string) {
   const expected = coverage.get(name);
-  assert.equal(expected?.length, 3, name + " needs three conformance traces");
+  assert.ok(expected && new Set(expected).size >= 3, name + " needs three distinct outcomes");
   const paths = traces(name);
   assert.deepEqual(
-    paths.map((trace) => trace.at(-1)?.phase),
+    paths.map((trace) => trace.at(-1)?.state.phase),
     expected,
     name + " traces",
   );
+  const required = requiredSteps.get(name);
+  assert.ok(required?.length, name + " needs action coverage");
+  const steps = paths.map((trace) => trace.map((step) => step.action).join(" "));
+  for (const suffix of required)
+    assert.ok(
+      steps.some((sequence) => sequence.endsWith(" " + suffix)),
+      name + " missing " + suffix,
+    );
   for (const trace of paths) {
     assert.ok(trace.length > 1);
     for (const [index, observation] of trace.entries()) {
-      assert.ok(observation.phase);
-      if (index > 0) assert.notDeepEqual(observation, trace[index - 1]);
+      assert.ok(observation.state.phase);
+      if (index > 0) {
+        assert.ok(observation.action);
+        assert.notDeepEqual(observation.state, trace[index - 1]?.state);
+      }
     }
     const result = await explore({ source, config, trace });
     assert.equal(result.status, "success", name);

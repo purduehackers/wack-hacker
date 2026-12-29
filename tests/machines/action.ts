@@ -8,7 +8,13 @@ export const action = setup({}).createMachine({
   states: {
     proposed: { on: { submit: "pending", block: "denied" } },
     pending: {
-      on: { approve: "authorized", reject: "denied", expire: "expired", revise: "invalidated" },
+      on: {
+        approve: "authorized",
+        reject: "denied",
+        expire: "expired",
+        revise: "invalidated",
+        cancel: "invalidated",
+      },
     },
     authorized: {
       on: {
@@ -16,6 +22,7 @@ export const action = setup({}).createMachine({
         edit: "invalidated",
         revoke: "invalidated",
         expire: "invalidated",
+        cancel: "invalidated",
       },
     },
     executing: { on: { confirm: "confirmed", fail: "failed", timeout: "unknown" } },

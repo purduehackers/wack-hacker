@@ -19,8 +19,12 @@ function apply(row: PaintRecord, event: string) {
   if (event === "ack") return repaint(row, { type: "ack", claim, messageId, now: start + 1 });
   if (event === "release" || event === "discard") return repaint(row, { type: event, claim });
   if (event === "close") return repaint(row, { type: "close" });
-  if (event === "timeout")
-    return repaint(row, { type: "claim", claim: "late", now: start + 90_000 });
+  if (event === "timeout") {
+    const deadline = start + 90_000;
+    const expired = repaint(row, { type: "claim", claim: "late", now: deadline });
+    if (row.claim) expect(repaint(row, { type: "release", claim, now: deadline })).toEqual(expired);
+    return expired;
+  }
   return panic("Unexpected paint event " + event);
 }
 
