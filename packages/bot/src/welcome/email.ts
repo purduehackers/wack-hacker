@@ -5,7 +5,7 @@ import { LabelBuilder, ModalBuilder, TextInputBuilder, TextInputStyle } from "di
 import { z } from "zod";
 
 import { welcomePrefix } from "./cards.ts";
-import type { WelcomeDeps, WelcomeSession } from "./sessions.ts";
+import { countUp, type WelcomeDeps, type WelcomeSession } from "./sessions.ts";
 
 /** Request the settings link only when a member submits the form. */
 export function emailModal() {
@@ -43,6 +43,9 @@ export async function requestEmail(email: string, send: Send = fetch) {
   return response.unwrapOr(false);
 }
 
+const EMAIL_ATTEMPTS = 3;
+const settings = "[notification settings](https://events.purduehackers.com/notifications)";
+
 /** Only the events site knows whether the member subsequently enabled notifications. */
 export async function submitEmail(deps: WelcomeDeps, state: WelcomeSession, email: string) {
   const text = "email";
@@ -51,12 +54,19 @@ export async function submitEmail(deps: WelcomeDeps, state: WelcomeSession, emai
     return { text, reply: "that email looks a little off!! check the address and try again." };
   const claimed = await deps.redis.set(`welcome:email:${state.session}`, "1", { nx: true, ex: 60 });
   if (claimed !== "OK") return { text, reply: "give it a minute before requesting another link!!" };
+  // Each attempt emails an address the member typed, so cap how many one session can trigger.
+  if (
+    (await countUp(deps.redis, `welcome:email-attempts:${state.session}`, 604_800)) > EMAIL_ATTEMPTS
+  )
+    return {
+      text,
+      reply: `that’s a few tries already!! you can still set it up from ${settings} :)`,
+    };
   if (!(await deps.requestEmail(parsed.data)))
     return {
       text,
       milestone: "email_failed" as const,
-      reply:
-        "i couldn’t request the link just now. try [notification settings](https://events.purduehackers.com/notifications) or try again in a minute!!",
+      reply: `i couldn’t request the link just now. try ${settings} or try again in a minute!!`,
     };
   return {
     text,

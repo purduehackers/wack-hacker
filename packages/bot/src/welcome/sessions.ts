@@ -53,10 +53,17 @@ const active = z.strictObject({
 
 export type WelcomeSession = z.output<typeof active>;
 export interface WelcomeDeps {
-  redis: Pick<RedisClient, "get" | "set" | "del" | "sismember">;
+  redis: Pick<RedisClient, "get" | "set" | "del" | "sismember" | "incrby" | "expire">;
   agent: WelcomeAgent;
   requestEmail: (email: string) => Promise<boolean>;
   scheduleReminder?: (user: string, session: string) => Promise<void>;
+}
+
+/** Count an action across overlapping gateways. The first increment starts the window. */
+export async function countUp(redis: WelcomeDeps["redis"], key: string, seconds: number) {
+  const count = await redis.incrby(key, 1);
+  if (count === 1) await redis.expire(key, seconds);
+  return count;
 }
 
 function sessionKey(user: string) {
@@ -89,6 +96,7 @@ export async function endSession(deps: WelcomeDeps, user: string) {
   if (!state) return;
   await deps.redis.del(sessionKey(user));
   await deps.agent.record({ kind: "record", session: state.session, milestones: ["stopped"] });
+  await deps.agent.forget(state.session);
 }
 
 /** A pending join must never trigger a DM after the member has left. */
@@ -150,8 +158,8 @@ export async function sendWelcome(deps: WelcomeDeps, member: WelcomeMember) {
   const registration = await registrationFor(deps.redis, member.id);
   if (!registration || registration.joined !== member.joinedTimestamp) return;
   const { session, joined } = registration;
-  if ((await deps.redis.set(`welcome:sent:${session}`, "1", { nx: true, px: WEEK_MS })) !== "OK")
-    return;
+  const claim = `welcome:sent:${session}`;
+  if ((await deps.redis.set(claim, "1", { nx: true, px: WEEK_MS })) !== "OK") return;
   const card = welcomeCard(initialChoices);
   const delivery = await Result.tryPromise(() =>
     member.send({
@@ -161,11 +169,10 @@ export async function sendWelcome(deps: WelcomeDeps, member: WelcomeMember) {
     }),
   );
   if (Result.isError(delivery)) {
-    await deps.agent.record({
-      kind: "record",
-      session,
-      milestones: ["screened", deliveryError(delivery.error.cause)],
-    });
+    const outcome = deliveryError(delivery.error.cause);
+    // A later member update or gateway replay can retry an unexpected failure.
+    if (outcome === "failed") await deps.redis.del(claim);
+    await deps.agent.record({ kind: "record", session, milestones: ["screened", outcome] });
     return;
   }
   await saveSession(deps.redis, member.id, {

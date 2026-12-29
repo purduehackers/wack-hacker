@@ -2,7 +2,7 @@
 
 import { welcomeMilestones, welcomeTurns, type Db } from "@repo/shared/db";
 import type { WelcomeRecord } from "@repo/shared/welcome";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, lt } from "drizzle-orm";
 
 /** Discord may resend the same action. Both inserts have stable keys. */
 export async function recordWelcome(db: Db, event: WelcomeRecord, at: number) {
@@ -34,4 +34,14 @@ export async function recentWelcome(db: Db, session: string) {
     .orderBy(desc(welcomeTurns.at))
     .limit(6);
   return rows.reverse();
+}
+
+/** Milestones carry no DM text, so this deletes only the transcript. */
+export async function forgetWelcome(db: Db, session: string) {
+  await db.delete(welcomeTurns).where(eq(welcomeTurns.session, session));
+}
+
+/** The retention job deletes every turn recorded before the cutoff. */
+export async function pruneWelcome(db: Db, before: number) {
+  await db.delete(welcomeTurns).where(lt(welcomeTurns.at, before));
 }

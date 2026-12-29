@@ -1,12 +1,17 @@
 /** @fileoverview Use Wack's model for private welcome replies without exposing guild tools. */
 
 import type { Db } from "@repo/shared/db";
-import { welcomeAnswer, welcomeRequest, type WelcomeChat } from "@repo/shared/welcome";
+import {
+  TRANSCRIPT_RETENTION_MS,
+  welcomeAnswer,
+  welcomeRequest,
+  type WelcomeChat,
+} from "@repo/shared/welcome";
 import { generateText, Output } from "ai";
 import { Result } from "better-result";
 
 import { AGENT_MODEL } from "../model.ts";
-import { recentWelcome, recordWelcome } from "./store.ts";
+import { forgetWelcome, pruneWelcome, recentWelcome, recordWelcome } from "./store.ts";
 
 const INSTRUCTIONS = `You are Wack Hacker, welcoming a new person to Purdue Hackers in a private Discord DM.
 We help each other make ambitious projects at Purdue, from a first prototype to something people can use.
@@ -49,7 +54,9 @@ export async function welcomeResponse(request: Request, db: Db, answer = answerW
   const event = parsed.data;
   const response = await Result.tryPromise(async () => {
     if (event.kind === "chat") return Response.json(await answer(db, event));
-    await recordWelcome(db, event, Date.now());
+    if (event.kind === "forget") await forgetWelcome(db, event.session);
+    else if (event.kind === "prune") await pruneWelcome(db, Date.now() - TRANSCRIPT_RETENTION_MS);
+    else await recordWelcome(db, event, Date.now());
     return Response.json({ recorded: true });
   });
   // SDK and database errors can contain the entire conversation.

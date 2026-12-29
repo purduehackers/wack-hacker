@@ -186,7 +186,7 @@ function configuredGateway(redis: RedisClient) {
   const schedules = [...configuredSchedules(redis)];
   if (env.WELCOME_ENABLED)
     schedules.push(
-      attachWelcome(client, {
+      ...attachWelcome(client, {
         redis,
         requestEmail,
         agent: welcomeAgent(env.AGENT_URL, env.AGENT_INGRESS_SECRET, consoleReporter),

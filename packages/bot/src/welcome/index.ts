@@ -1,6 +1,6 @@
 /** @fileoverview Keep welcome DMs separate from all guild message handlers and slash commands. */
 
-import { DISCORD_GUILD_ID } from "@repo/shared/discord";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
 import { Transient } from "@repo/shared/errors";
 import type { RedisClient } from "@repo/shared/redis";
 import type { Reporter } from "@repo/shared/result/observe";
@@ -15,6 +15,7 @@ import {
   type StringSelectMenuInteraction,
 } from "discord.js";
 
+import type { Schedule } from "../framework/schedules.ts";
 import type { CmsClient } from "../integrations/cms.ts";
 import { welcomeActivity } from "./activity.ts";
 import { acceptsEmail, welcomePrefix } from "./cards.ts";
@@ -47,6 +48,8 @@ function recommendFor(client: Client<true>, deps: Gateway, user: string): Welcom
 }
 
 const farewell = "see you around!! :)";
+const retry = "something went wrong on my end!! try that again :)";
+const outsideWindow = `hey!! i only chat here during your first week. come say hi in [#introductions](https://discord.com/channels/${DISCORD_GUILD_ID}/${DISCORD_IDS.channels.INTRODUCTIONS}) or ask anyone in the server :)`;
 
 async function openEmailForm(deps: Gateway, button: ButtonInteraction) {
   const state = await readSession(deps.redis, button.user.id);
@@ -66,6 +69,9 @@ async function onEmail(deps: Gateway, modal: ModalMessageModalSubmitInteraction)
     id: modal.id,
     input: { via: "form", email, message: modal.message.id },
     recommend: recommendFor(modal.client, deps, modal.user.id),
+    fail: async () => {
+      await modal.followUp({ content: retry });
+    },
     deliver: async (card) => {
       // Keep the previous recommendation visible in the DM.
       const next = await modal.followUp(card);
@@ -90,6 +96,9 @@ async function onComponent(
       values: component.isStringSelectMenu() ? component.values : [],
     },
     recommend: recommendFor(component.client, deps, component.user.id),
+    fail: async () => {
+      await component.followUp({ content: retry });
+    },
     deliver: async (card) => {
       if (component.customId !== welcomePrefix + "skip")
         return (await component.editReply(card)).id;
@@ -103,6 +112,12 @@ async function onComponent(
 async function onChat(deps: Gateway, message: Message) {
   const { channel } = message;
   if (channel.type !== ChannelType.DM || !message.content.trim() || message.system) return;
+  if (!(await readSession(deps.redis, message.author.id))) {
+    const hint = `welcome:dm-hint:${message.author.id}`;
+    if ((await deps.redis.set(hint, "1", { nx: true, ex: 86_400 })) === "OK")
+      await channel.send(outsideWindow);
+    return;
+  }
   await welcomeTurn(deps, {
     user: message.author.id,
     channel: channel.id,
@@ -113,6 +128,9 @@ async function onChat(deps: Gateway, message: Message) {
       const sent = await channel.send({ ...card, nonce: message.id, enforceNonce: true });
       await Result.tryPromise(() => channel.messages.edit(previous, { components: [] }));
       return sent.id;
+    },
+    fail: async () => {
+      await channel.send(retry);
     },
     finish: async (previous) => {
       await Result.tryPromise(() => channel.messages.edit(previous, { components: [] }));
@@ -158,26 +176,44 @@ function activityDelivery(
   };
 }
 
-/** Serialize a member's rapid messages so the next turn sees their previous answers. */
-export function attachWelcome(client: Client, gateway: Gateway) {
-  const deps: Gateway = {
-    ...gateway,
-    scheduleReminder: (user, session) =>
-      deferReminder(gateway.redis, { user, session }, Date.now()),
-  };
+/** Serialize a member's rapid events so the next one sees their previous answers. */
+function serializer(reporter: Reporter, op: string) {
   const pending = new Map<string, Promise<void>>();
-  function enqueue(user: string, work: () => Promise<void>) {
+  return (user: string, work: () => Promise<void>) => {
     const previous = pending.get(user);
     const task = Result.tryPromise(async () => {
       await previous;
       await work();
     }).then((result) => {
-      if (Result.isError(result)) deps.reporter.emit({ op: "welcome.event", status: "error" });
+      if (Result.isError(result)) reporter.emit({ op, status: "error" });
       if (pending.get(user) === task) pending.delete(user);
     });
     pending.set(user, task);
     return task;
-  }
+  };
+}
+
+/** Delete welcome transcripts once they pass the retention window. */
+function retentionSchedule(deps: Gateway): Schedule {
+  return {
+    name: "welcome-retention",
+    cron: "0 4 * * *",
+    run: async () => {
+      await deps.agent.prune();
+      return Result.ok(undefined);
+    },
+  };
+}
+
+/** Public activity has its own queue so a slow model reply never delays tracking. */
+export function attachWelcome(client: Client, gateway: Gateway): Schedule[] {
+  const deps: Gateway = {
+    ...gateway,
+    scheduleReminder: (user, session) =>
+      deferReminder(gateway.redis, { user, session }, Date.now()),
+  };
+  const enqueue = serializer(deps.reporter, "welcome.event");
+  const enqueueActivity = serializer(deps.reporter, "welcome.activity");
   client.on(Events.GuildMemberAdd, (member) =>
     enqueue(member.id, () => registerJoin(deps, member)),
   );
@@ -192,7 +228,7 @@ export function attachWelcome(client: Client, gateway: Gateway) {
   client.on(Events.MessageCreate, (message) => {
     if (message.author.bot) return;
     if (message.guildId === DISCORD_GUILD_ID)
-      void enqueue(message.author.id, () =>
+      void enqueueActivity(message.author.id, () =>
         welcomeActivity(deps, message, (event) => {
           void enqueue(event.user, () =>
             advanceConversation(
@@ -234,7 +270,10 @@ export function attachWelcome(client: Client, gateway: Gateway) {
       if (Result.isOk(await ack)) await onComponent(deps, interaction);
     });
   });
-  return reminderSchedule(deps.redis, (entry) =>
-    enqueue(entry.user, () => remind(deps, entry, activityDelivery(client, deps, entry.user))),
-  );
+  return [
+    reminderSchedule(deps.redis, (entry) =>
+      enqueue(entry.user, () => remind(deps, entry, activityDelivery(client, deps, entry.user))),
+    ),
+    retentionSchedule(deps),
+  ];
 }
