@@ -30,6 +30,8 @@ import {
   executionKey,
   taskControlKey,
 } from "../../shared/src/conversations/keys.ts";
+import identity from "../agent/instructions/identity.md" with { type: "text" };
+import soul from "../agent/instructions/soul.md" with { type: "text" };
 import { turnTokenKey } from "../agent/lib/telemetry.ts";
 import { startLibsqlFixture } from "./tests/libsql-http.ts";
 
@@ -67,7 +69,7 @@ const modelRequest = z.object({
 
 function callbacks() {
   const botSecret = crypto.randomUUID();
-  const prompts: string[] = [];
+  const prompts: z.output<typeof modelRequest>["prompt"][] = [];
   const parked = new Map<string, ParkedPayload>();
   const rendered = new Set<string>();
   const listener = Bun.serve({
@@ -82,7 +84,7 @@ function callbacks() {
         const parsed = modelRequest.safeParse(body.value);
         if (!parsed.success) return new Response("Invalid model request", { status: 400 });
         const { prompt } = parsed.data;
-        prompts.push(JSON.stringify(prompt.at(-1)?.content));
+        prompts.push(prompt);
         const recalled = prompt.some(
           ({ role, content }) =>
             role === "assistant" && JSON.stringify(content).includes(firstReply),
@@ -229,8 +231,23 @@ const result = await Result.tryPromise(async () => {
     assert.equal(one.sessionId, two.sessionId);
     assert.notEqual(one.eveTurnId, two.eveTurnId);
     assert.equal(bot.prompts.length, 2);
-    assert.ok(bot.prompts[0]?.includes(first.content));
-    assert.ok(bot.prompts[1]?.includes(second.content));
+    for (const [index, prompt] of bot.prompts.entries()) {
+      const system = prompt
+        .filter(({ role }) => role === "system")
+        .map(({ content }) => z.string().safeParse(content).data)
+        .join("\n");
+      for (const instructions of [identity, soul]) {
+        assert.ok(
+          instructions.trim() && system.includes(instructions.trim()),
+          `Missing ${instructions.split("\n")[0]} in system instructions on turn ${index + 1}`,
+        );
+      }
+      assert.ok(
+        JSON.stringify(prompt.at(-1)?.content).includes(
+          index === 0 ? first.content : second.content,
+        ),
+      );
+    }
   } finally {
     await db.stop();
     for (const date of [started, new Date()]) {
