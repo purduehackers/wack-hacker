@@ -1,8 +1,13 @@
 {
-  // Solution-style root: each workspace package owns its own typecheck via
-  // `turbo typecheck`. This file exists so editors and oxlint's type-aware
-  // pass can resolve a root config, and deliberately compiles nothing.
   "extends": "./tsconfig.base.json",
-  "files": [],
-  "exclude": ["node_modules"]
+  "compilerOptions": { "types": ["bun", "node"], "module": "esnext", "esModuleInterop": true },
+  "include": [
+    "*.ts",
+    "agent/**/*.ts",
+    "gateway/**/*.ts",
+    "shared/**/*.ts",
+    "evals/**/*.ts",
+    "tests/**/*.ts",
+    "scripts/**/*.ts"
+  ]
 }

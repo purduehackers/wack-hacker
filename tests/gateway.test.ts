@@ -1,0 +1,121 @@
+/** @fileoverview Exercise the Discord delivery loop against local Eve and Redis endpoints. */
+import { expect, test } from "bun:test";
+
+import { panic, Result } from "better-result";
+import { RedisClient } from "bun";
+import { ChannelType, Client, Message, type MessageCreateOptions } from "discord.js";
+
+import { Discord } from "../gateway/discord.ts";
+import { Ledger } from "../gateway/ledger.ts";
+import { guildId } from "../shared/access.ts";
+import { operation } from "../shared/wire.ts";
+
+const bot = "100000000000000001";
+const parent = "100000000000000002";
+const source = "100000000000000003";
+const url = process.env.REDIS_TEST_URL;
+
+function fixture() {
+  const target = url && URL.parse(url);
+  if (!target || target.protocol !== "redis:" || target.hostname !== "127.0.0.1")
+    return panic("Use a disposable loopback REDIS_TEST_URL");
+  const redis = new RedisClient(target.href);
+  const namespace = crypto.randomUUID();
+  const ledger = new Ledger(redis, namespace);
+  const client = new Client<true>({ intents: [] });
+  const paints: MessageCreateOptions[] = [];
+  const member = { roles: { cache: new Set() } };
+  const thread = {
+    id: "100000000000000004",
+    parentId: parent,
+    guildId,
+    guild: { members: { fetch: async () => member, resolve: () => member } },
+    type: ChannelType.PublicThread,
+    isThread: () => true,
+    isSendable: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    sendTyping: async () => {},
+    send: async (payload: MessageCreateOptions) => paints.push(payload),
+  };
+  Object.assign(client, { user: { id: bot } });
+  Object.assign(client.channels, { resolve: () => thread, fetch: async () => thread });
+  // Discord constructs messages internally. Use its runtime parser without opening a websocket.
+  const message = Reflect.construct(Message, [
+    client,
+    {
+      id: source,
+      guild_id: guildId,
+      channel_id: thread.id,
+      content: `<@${bot}> compare events`,
+      mentions: [{ id: bot, username: "Wack", bot: true }],
+      author: { id: "100000000000000005", username: "member", bot: false },
+    },
+  ]);
+  if (!(message instanceof Message)) return panic("Invalid Discord fixture");
+  Object.assign(thread, { messages: { fetch: async () => message } });
+  return {
+    client,
+    ledger,
+    message,
+    paints,
+    redisUrl: target.href,
+    async [Symbol.asyncDispose]() {
+      await client.destroy();
+      await ledger.release();
+      await redis.del(`{${namespace}}:pending`, `{${namespace}}:pending:done:${source}`);
+      redis.close();
+    },
+  };
+}
+
+test.skipIf(!url)("replay and recovery produce one terminal thread reply", async () => {
+  await using box = fixture();
+  const calls: string[] = [];
+  const secret = crypto.randomUUID();
+  using endpoint = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.headers.get("authorization") !== "Bearer " + secret)
+        return new Response("Unauthorized", { status: 403 });
+      const input = await Result.tryPromise(() => request.json());
+      const body = operation.safeParse(Result.isOk(input) ? input.value : {});
+      if (!body.success) return new Response("Bad input", { status: 400 });
+      calls.push(body.data.action + " " + URL.parse(request.url)?.pathname);
+      return Response.json(
+        body.data.action === "start"
+          ? { kind: "pending", session: "session", turn: "turn" }
+          : { kind: "answer", text: "Friday at 8. @everyone" },
+      );
+    },
+  });
+  const settings = {
+    DISCORD_BOT_TOKEN: "test",
+    DISCORD_BOT_CLIENT_ID: bot,
+    DISCORD_CHANNEL_IDS: [parent],
+    ORGANIZER_CHANNEL_IDS: [],
+    REDIS_URL: box.redisUrl,
+    AGENT_URL: endpoint.url.href,
+    AGENT_INGRESS_SECRET: secret,
+  };
+  const gateway = new Discord(box.client, settings, box.ledger);
+  expect(await box.ledger.acquire()).toBe(true);
+  await gateway.receive(box.message);
+  await gateway.receive(box.message);
+  expect(calls).toEqual(["start /discord"]);
+  expect(box.paints).toEqual([]);
+  await new Discord(box.client, settings, box.ledger).sweep();
+  for (let i = 0; i < 100 && (await box.ledger.entries()).length; i++) await Bun.sleep(5);
+  expect(await box.ledger.entries()).toEqual([]);
+  await gateway.receive(box.message);
+  expect(calls).toEqual(["start /discord", "read /discord"]);
+  expect(box.paints).toEqual([
+    {
+      content: "Friday at 8. @everyone",
+      allowedMentions: { parse: [], repliedUser: false },
+      nonce: source,
+      enforceNonce: true,
+      reply: { messageReference: source, failIfNotExists: true },
+    },
+  ]);
+});

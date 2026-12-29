@@ -45,3 +45,5 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Legacy repo kept locally as migration reference. Carries its own .git, so it
 # must not be committed here as an embedded repository.
 old/
+.output
+.nitro

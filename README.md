@@ -1,195 +1,32 @@
 # Wack Hacker
 
-AI agent for [Purdue Hackers](https://purduehackers.com), living in Discord. Mention it in a thread and it can read and act across the services the club runs on — GitHub, Linear, Notion, Vercel, Sentry, Figma, the CMS, the bank — without anyone leaving the channel.
+A small Discord pilot for Purdue Hackers. One Bun gateway owns the Discord connection. It handles quick replies and sends substantive work to a single Eve agent. Both use [the same voice](agent/instructions/soul.md).
 
-- **Ask about a project.** Wack has 726 provider tools grouped into 118 skills. A member can check Commit Overflow progress and save updates. Organizers and admins have additional access.
-- **Look up a past decision.** Organizers can ask [Alexandria](packages/agents/agent/lib/alexandria/alexandria.md) about the club's history and get links to the original Discord messages. Everyone in the destination channel can read the answer.
-- **Keep a conversation going.** The bot stores queued messages, approvals and delivery receipts in Redis. Read the [Eve upgrade procedure](docs/operations/deployment.md#moving-to-eve-130) before changing runtimes.
-- **Follow a task.** [Work cards](docs/system/work-cards.md) show progress, private details and long results. [Stop](docs/system/task-cancellation.md) is available for verified turns on pinned deployments.
-- **Submit a badge.** The [badge command](docs/plans/badge-discord.md) opens a draft in the workshop and tracks its status in the original thread when the workshop is configured.
-- **Schedule a task.** Ask for a reminder, recurring post or one-off task at a specific time.
-- **Moderate repeated posts.** Wack [rechecks matching text across four channels](packages/bot/src/events/anti-spam.ts) before deleting messages. Organizers review ambiguous matches.
+[Read the combined plan, examples, and release gates](docs/plans/mcp-first.md). **This branch replaces the old application. Keep it off the production bot.** Community jobs, writes, approval cards, and full multiplayer controls have separate migration gates.
 
-## How it is put together
+## Run locally
 
-Two long-lived processes and a shared library. The package boundary is an ownership boundary, not just source layout.
+Use Bun 1.5 and Node 24 for the Eve CLI. The offline checks use a scripted model, a disposable Eve project and no Discord credentials.
 
-```mermaid
-flowchart LR
-  D[Discord]
-
-  subgraph bot["packages/bot — Bun + discord.js"]
-    GW["gateway client"]
-    FL["ConversationFlow<br/>the only reconciler"]
-    RN["renderer<br/>single writer for replies"]
-  end
-
-  subgraph agents["packages/agents — Eve"]
-    CH["Discord channel"]
-    SE["session + policy"]
-    TO["14 domain subagents"]
-  end
-
-  ST["ConversationStore"]
-  R[("Redis")]
-  T[("Turso")]
-  API["provider APIs"]
-
-  D <-->|gateway + REST| GW
-  GW --> FL --> RN --> GW
-  FL <--> ST
-  CH <--> ST
-  ST <--> R
-  FL -->|turn · answer · reset| CH
-  CH -->|wakeup| FL
-  CH --> SE --> TO --> API
-  SE --> T
+```sh
+bun install --frozen-lockfile
+bun run lint
+bunx oxfmt --check .
+bun run typecheck
+bun test
+bun run check:discord
+bun run build
+docker build -f gateway/Dockerfile -t wack-gateway .
 ```
 
-| Package                              | What it owns                                                                                  | Docs                                |
-| ------------------------------------ | --------------------------------------------------------------------------------------------- | ----------------------------------- |
-| [`packages/bot`](packages/bot)       | The Discord gateway, slash commands, community automations, and rendering the agent's replies | [README](packages/bot/README.md)    |
-| [`packages/agents`](packages/agents) | Sessions, reasoning, subagents, tools, policy, approvals, durable schedules                   | [README](packages/agents/README.md) |
-| `packages/shared`                    | Cross-process schemas, the Redis conversation aggregate, the Drizzle schema, typed errors     | —                                   |
+Set `REDIS_TEST_URL` to a disposable Redis server on `127.0.0.1` to include the gateway and lease tests. CI provides one. `bun run dev` starts Eve. `bun run gateway` starts the gateway process with its internal liveness endpoint on port 8080. The gateway defaults to disabled.
 
-Redis is the coordination truth between the two processes; HTTP between them is transport and wakeup only. Neither package takes a value import from the other, so `discord.js` never enters the agent's runtime and the AI SDK never enters the bot's.
+## Configure an isolated pilot
 
-For the full picture — state machines, trust boundaries, execution traces, and current limitations — start with [System internals](docs/system/README.md).
+1. Use [.env.example](.env.example) locally. Keep credentials outside the repo. Set a shared random `AGENT_INGRESS_SECRET` of at least 32 characters, a dedicated Redis URL and Gateway access. For local testing point `AGENT_URL` at the loopback URL printed by Eve. Vercel supplies that variable through the service binding.
+2. Use a separate Discord application and approved test channel in the PH guild. Configure the bot ID and token, Message Content intent, and permissions for reading history, messages, public threads, reactions and files. List parent channels explicitly in `DISCORD_CHANNEL_IDS`. Leave `ORGANIZER_CHANNEL_IDS` empty for chat only. Privileged channels must be in both lists and suitable for the results.
+3. For the event comparison, set a dedicated Discord MCP bot token with minimal visibility and a CMS MCP key with read-only Events access. Missing URL or token pairs disable the corresponding service. The two credentials are separate from the gateway token.
+4. Optionally apply [the workspace migration](migrations/0002_workspace_receipts.sql) once to a new libSQL database and provide its Turso URL and token. Skip this for chat and event reads. Never reapply it to an existing migrated database.
+5. Enable `WACK_GATEWAY_ENABLED=1` only on the isolated gateway. Mention the test bot with “Are the next Hack Night times the same on the website and Discord?” In the work thread, mention the bot with `status` or `stop`. The pilot binds controls to the requester.
 
-## Running it locally
-
-Use [Bun](https://bun.sh) 1.5.0 and Node 24 for the Eve build and Vercel sandbox admin CLI. See `.bun-version` and `.node-version`.
-
-```bash
-bun install
-```
-
-Fill in the per-package `.env.local` files — `.env.example` documents every variable and which phase it belongs to. Then run the two processes in separate terminals:
-
-```bash
-cd packages/agents && bun run dev
-cd packages/bot     && bun run dev
-```
-
-Guild commands register automatically after a merge to `main`. To register from a workstation:
-
-```bash
-cd packages/bot && CONFIRM_COMMAND_GUILD=772576325897945119 bun run register-commands
-```
-
-## Deploying to Vercel
-
-One Vercel project, rooted at `packages/agents`. The bot is **not** a Vercel project — it is a container the agent starts and supervises.
-
-`eve deploy` cannot resolve the `@repo/shared` workspace dependency, so the project must build from the repository root.
-
-### 1. Create the project
-
-```bash
-bunx vercel link            # from the repository root
-```
-
-In project settings:
-
-| Setting                                  | Value                                                  |
-| ---------------------------------------- | ------------------------------------------------------ |
-| Root Directory                           | `packages/agents`                                      |
-| Include files outside the root directory | **enabled** — required for `@repo/shared`              |
-| Install Command                          | `bun install --frozen-lockfile` (run at the repo root) |
-| Build Command                            | `bun run build`                                        |
-
-### 2. Set environment variables
-
-`.env.example` documents every variable and which capability it unlocks. The minimum for a running agent:
-
-```bash
-bunx vercel env add AGENT_INGRESS_SECRET --environment production   # bot → agent bearer
-bunx vercel env add BOT_INGRESS_SECRET --environment production     # agent → bot bearer
-bunx vercel env add REDIS_URL --environment production
-bunx vercel env add TURSO_DATABASE_URL --environment production
-bunx vercel env add TURSO_AUTH_TOKEN --environment production
-bunx vercel env add DISCORD_BOT_TOKEN --environment production
-```
-
-Provider credentials are optional. A domain whose credential is absent stays visible to role policy and fails closed at execution — it is not silently hidden.
-
-### 3. Apply the database schema
-
-```bash
-cd packages/shared && bun run db:migrate
-```
-
-### 4. Deploy the agent
-
-```bash
-bunx vercel deploy --prod
-```
-
-### 5. Point it at a bot
-
-The agent needs somewhere to send turns. On Vercel that is a **Sandbox**: no
-separate host, but Sandbox caps an instance at 24 hours, so the agent runs a
-five-minute `bot-supervisor` schedule that starts a replacement and retires the
-old one behind a Redis fence.
-
-```bash
-bunx vercel vcr login docker
-docker buildx build --platform linux/amd64 -f packages/bot/Dockerfile \
-  --output "type=image,name=vcr.vercel.com/<team>/<project>/wack-hacker:$(git rev-parse HEAD),push=true" .
-
-bunx vercel env add BOT_SANDBOX_ENABLED --environment production   # true
-bunx vercel env add BOT_IMAGE --environment production             # vcr.vercel.com/...@sha256:<digest>
-```
-
-Take the digest from the `exporting manifest list` line, not `exporting
-manifest` — the list is what carries the platform index the supervisor resolves
-through. `bun packages/shared/scripts/release-check.ts image <ref>` confirms the
-registry serves that exact digest and that it contains `linux/amd64`.
-
-`BOT_IMAGE` must be a full `@sha256:` digest, never a tag. VCR images are
-project-scoped, so build and log in with the _same_ project whose credentials
-start the sandbox, or Sandbox creation fails with image-not-found.
-
-Running the bot locally instead — the normal loop while developing — needs
-neither variable: set `BOT_SANDBOX_ENABLED=false`, leave `BOT_IMAGE` empty, and
-point `BOT_URL` at your machine. `BOT_SANDBOX_ENABLED=true` with an empty
-`BOT_IMAGE` fails the reconcile rather than starting a broken bot.
-
-### Releasing after the first deploy
-
-Do not repeat the manual steps above for production changes. Merging to `main` runs **Release bot** (`image.yml`): it builds `linux/amd64`, scans, attests provenance and an SBOM, pins `BOT_IMAGE` to the digest, rebuilds the serving deployment, and waits for the supervisor to adopt the digest and report healthy. To roll back, dispatch the same workflow with a known-good digest in `image` — it skips the build and re-pins that one.
-
-That flow, its required GitHub variables and secrets, the smoke check, and rollback are documented in the [operations runbooks](docs/operations/README.md). A successful Vercel deployment is not a successful bot release until the smoke check passes.
-
-## Contributing
-
-Read [AGENTS.md](AGENTS.md) for the project conventions. CI enforces every Oxray rule, rejects inline suppressions and treats warnings as failures.
-
-## Redis migration
-
-The bot and the Vercel agent use one native Redis connection per process. Set
-`REDIS_URL` to `rediss://wack:<password>@redis.server.purduehackers.com:6379` in
-both runtimes. Node Redis is shared because the Vercel agent runs on Node.js and
-the bot runs on Bun. Local development can use `redis://localhost:6379`.
-
-Before switching production:
-
-1. Set the GitHub `production` environment secret `REDIS_URL` for the bot release
-   workflow. The agent passes its own `REDIS_URL` into newly started bot containers.
-2. Build the new bot image and coordinate its promotion with the agent deployment.
-   An old bot image still expects the Upstash REST variables.
-3. Pause bot traffic, agent schedules, and supervision, then copy existing Redis
-   data with key names, types, values, and remaining TTLs intact. Keep privacy
-   opt-outs, social-post baselines and queues, refreshed Instagram credentials,
-   image-drop records, and conversation state. This is not a disposable cache.
-4. Switch both runtimes to the same destination and resume with the new image.
-   Verify delivery and supervision before disconnecting the old integration.
-
-The connection fails commands after five seconds instead of replaying queued
-writes after a network failure. A later operation can reconnect. Existing Lua
-transitions still run atomically. The apps do not use the root Redis account.
-
-Run `REDIS_TEST_URL=redis://127.0.0.1:6379 bun test` against disposable Redis.
-Use the [release checks](docs/operations/deployment.md#release-checks) for compiled agent and image tests. Existing
-`check:invariants`, `check:delivery`, and `check:render` scripts also accept
-`REDIS_URL`; they exercise synthetic conversations through the real Lua scripts.
+The [root configuration](vercel.ts) uses a Vercel Daemon for Discord and a bound Eve service. Production currently uses a different repository root and gateway. An ordinary Vercel preview skips Daemons. Follow the [rollout plan](docs/plans/mcp-first.md#release-and-rollback) before changing the live project.

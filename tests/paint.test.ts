@@ -1,0 +1,85 @@
+import { expect, test } from "bun:test";
+
+import { addressed, control } from "../gateway/discord.ts";
+import { paint, retryable } from "../gateway/paint.ts";
+import { advance, command, decode, owned, type Running } from "../gateway/work.ts";
+import { address } from "../shared/wire.ts";
+
+const task: Running = {
+  source: "100000000000000001",
+  owner: "100000000000000002",
+  channel: "100000000000000003",
+  parent: "100000000000000003",
+  thread: "100000000000000001",
+  at: 100,
+  session: "session-a",
+  turn: "turn-1",
+  organizer: true,
+  phase: "running",
+};
+
+test("an explicit mention or native reply can address Wack", () => {
+  expect(addressed("<@!123> look at this", "123", true)).toBe(true);
+  expect(addressed("what if we reduced it to 30?", "123", false, "123")).toBe(true);
+  expect(addressed("<@123> publish it", "123", false)).toBe(false);
+  expect(addressed("I showed <@123> my board", "123", true)).toBe(false);
+  expect(addressed("> <@123> publish it", "123", true)).toBe(false);
+  expect(addressed("I asked Wack yesterday", "123", false, "456")).toBe(false);
+});
+
+test("no generated mention or reply ever pings someone", () => {
+  const exact = "```ts\n// <@123> — @everyone\n```";
+  const payload = paint(exact, task.source, true);
+  expect(payload.content).toBe(exact);
+  expect(payload.allowedMentions).toEqual({ parse: [], repliedUser: false });
+  expect(payload.reply?.messageReference).toBe(task.source);
+  expect(paint(exact, task.source, false).reply).toBeUndefined();
+  expect(payload.enforceNonce).toBe(true);
+  expect(payload.nonce).toBe(paint(exact, task.source, true).nonce);
+});
+
+test("a lost Discord response has a bounded retry interval", () => {
+  expect(retryable(10, 89_999)).toBe(true);
+  expect(retryable(10, 90_010)).toBe(false);
+  expect(retryable(10, 9)).toBe(false);
+});
+
+test("the answer fits a single send, even across a surrogate pair or long code block", () => {
+  const full = "a".repeat(1999) + "🥁";
+  expect(paint("a".repeat(2000), task.source, true).content?.length).toBe(2000);
+  expect(paint(full, task.source, true).files).toEqual([
+    { name: "wack.md", attachment: Buffer.from(full) },
+  ]);
+});
+
+test("paint retries cannot change their author, channel or session scope", () => {
+  const final = advance(task, { kind: "answer", text: "15 pairs." });
+  expect(final).toMatchObject({
+    phase: "paint",
+    owner: task.owner,
+    thread: task.thread,
+    organizer: true,
+    text: "15 pairs.",
+  });
+  expect(decode(JSON.stringify(final)).data).toEqual(final);
+  expect(decode("bad").success).toBe(false);
+  expect(address(task)).not.toBe(address({ ...task, organizer: false }));
+  expect(address(task)).not.toBe(address({ ...task, owner: "100000000000000008" }));
+});
+
+test("status never submits new work and cancellation requires the exact recorded live turn", () => {
+  expect(control("how’s it going?")).toBe("status");
+  expect(control("please stop")).toBe("stop");
+  expect(control("did Alex say stop?")).toBe("other");
+  expect(control("yes")).toBe("other");
+  expect(owned([task], task.thread, "another")).toHaveLength(0);
+  expect(owned([task], "another", task.owner)).toHaveLength(0);
+  expect(owned([task, task], task.thread, task.owner)).toHaveLength(2);
+  expect(command(task).action).toBe("read");
+  expect(command({ ...task, turn: undefined }, true).action).toBe("read");
+  expect(command(task, true)).toMatchObject({
+    action: "stop",
+    turn: "turn-1",
+    session: "session-a",
+  });
+});
