@@ -35,6 +35,7 @@ async function propose(db: Client, subject: Subject, request: string) {
 }
 
 async function consolidate(db: Client, subject: Subject) {
+  configure(subject.parent, false, true);
   const ids = [subject.parent, otherParent, sibling].join(",");
   process.env.DISCORD_CHANNEL_IDS = ids;
   process.env.ORGANIZER_CHANNEL_IDS = ids;
@@ -120,7 +121,7 @@ async function setupLookup(input: Scenario) {
   const destination = {
     ...subject,
     parent: organization ? sibling : input.linked ? subject.parent : otherParent,
-    thread: sibling,
+    thread: organization ? secondThread : sibling,
     owner: input.scope === "personal" ? subject.owner : peer,
     source: otherSource,
   };

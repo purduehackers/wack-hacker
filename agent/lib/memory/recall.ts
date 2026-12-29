@@ -21,6 +21,7 @@ import {
   inScope,
   eligible,
   type MemoryRow,
+  organizerKnowledge,
   parentProject,
   project,
   type ReviewState,
@@ -84,8 +85,7 @@ async function select(
 ) {
   const score = words.map(() => "(instr(lower(m.content), ?) > 0)").join(" + ") || "1";
   const ids = refs.map(() => "?").join(",");
-  const boundary = audience(subject);
-  const shared = boundary !== "off" && boundary.kind === "organizers" && subject.organizer;
+  const shared = organizerKnowledge(subject);
   const query = await db.execute({
     sql: `SELECT m.*, ${score} AS relevance FROM memories m
       WHERE guild_id=? AND ((parent_id=? AND (thread_id IN (?,?) OR (scope_type='project' AND scope_id=?)))

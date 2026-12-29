@@ -98,11 +98,24 @@ export function audience(subject: Subject): MemoryScope | "off" {
     return "off";
   const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
   if (!restricted || (restricted.includes(subject.parent) && !subject.organizer)) return "off";
+  // Parent-level organizer knowledge and shared project threads can coexist.
+  if (
+    subject.thread === subject.parent &&
+    policy.memory === "review" &&
+    restricted.includes(subject.parent)
+  )
+    return { kind: "organizers" };
   const shared = parentProject(subject.parent);
   if (shared) return { kind: "project", projectId: shared };
   if (policy.memory === "project") return { kind: "project", projectId: subject.thread };
   if (restricted.includes(subject.parent)) return { kind: "organizers" };
   return { kind: "public" };
+}
+
+/** Project sharing changes the scope of thread notes, not the audience of a parent decision. */
+export function organizerKnowledge(subject: Subject) {
+  const scope = audience({ ...subject, thread: subject.parent });
+  return scope !== "off" && scope.kind === "organizers";
 }
 
 /** Member preferences stay with their author in the original conversation. */
@@ -115,7 +128,7 @@ export function inScope(subject: Subject, item: MemoryRow) {
   )
     return false;
   if (sharedProject(item)) return true;
-  if (scope.kind === "organizers" && organizational(item)) return true;
+  if (organizational(item) && organizerKnowledge(subject)) return true;
   if (item.thread_id !== subject.thread) return false;
   if (item.scope_type === "member")
     return item.owner_id === subject.owner && item.scope_id === subject.owner;

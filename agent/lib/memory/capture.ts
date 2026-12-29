@@ -15,7 +15,7 @@ import {
 import { discordId } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
 import { deadlineEntry } from "./commitments.ts";
-import { audience } from "./store.ts";
+import { audience, organizerKnowledge } from "./store.ts";
 
 export const observationInput = z.object({
   request: z.string().trim().min(1).max(6000),
@@ -85,10 +85,8 @@ async function admit(
   raw: z.input<typeof observationInput>,
   db = database(),
 ): Promise<MemoryRef[]> {
-  const scope = audience(origin);
   const data = observationInput.safeParse(raw).data;
   if (
-    scope === "off" ||
     !db ||
     !data ||
     !discordId.safeParse(origin.source).success ||
@@ -99,11 +97,13 @@ async function admit(
   if (note === "discard") return [];
   // Work can move into a new thread while the decision itself came from the parent.
   const subject =
-    scope.kind === "organizers" &&
     data.channel === origin.parent &&
+    organizerKnowledge(origin) &&
     (note.kind === "decision" || note.kind === "procedure")
       ? { ...origin, thread: origin.parent }
       : origin;
+  const scope = audience(subject);
+  if (scope === "off") return [];
   // A public project has no private review surface for member preferences.
   if (!subject.organizer && note.kind === "preference") return [];
   const now = Date.now();

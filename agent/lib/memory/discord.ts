@@ -19,19 +19,12 @@ import { includesChannel } from "../../../shared/discord-ids.ts";
 import type { SourceCheck } from "../../../shared/memory.ts";
 import { channelIds, discordId, channelPolicy } from "../../../shared/policy.ts";
 import type { Subject } from "../../../shared/wire.ts";
-import { audience, parentProject } from "./store.ts";
+import { organizerKnowledge, parentProject } from "./store.ts";
 
 /** An organizer role alone cannot widen a room with extra readers or individual denials. */
 async function sameOrganizers(subject: Subject, parent: string, read: DiscordReader) {
   const source = { ...subject, parent, thread: parent };
-  if (
-    !subject.organizer ||
-    ![subject, source].every((room) => {
-      const scope = audience(room);
-      return scope !== "off" && scope.kind === "organizers";
-    })
-  )
-    return false;
+  if (!organizerKnowledge(subject) || !organizerKnowledge(source)) return false;
   if (!(await recheckCapability(discordAuth(source), "memory.propose", read))) return false;
   return equivalent(subject.parent, parent, read);
 }
