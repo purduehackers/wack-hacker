@@ -187,14 +187,13 @@ export async function permitted(client: Client<true>, parent: string, config: Se
   );
 }
 
-/** A test bot may act on an explicit event. Only the designated production owner can cover the guild. */
-function enrolled(id: string) {
+/** Use the connected client’s actual scope for scheduled-event subscriptions. */
+function enrolled(id: string, config: Settings) {
   const ids = channelIds.safeParse(process.env.WACK_RSVP_EVENT_IDS ?? "");
   return (
     process.env.WACK_HACK_NIGHT_GUILD_SYNC === "1" ||
     (process.env.WACK_HACK_NIGHT_GUILD_SYNC === undefined &&
-      !process.env.COMMUNITY_CHANNEL_IDS &&
-      !process.env.DISCORD_CHANNEL_IDS &&
+      config.DISCORD_CHANNEL_IDS.includes("*") &&
       !process.env.WACK_HACK_NIGHT_CHANNEL_ID) ||
     (ids.success && ids.data.includes(id))
   );
@@ -240,7 +239,7 @@ function calendar(
       client.user.id !== deps.config.DISCORD_BOT_CLIENT_ID ||
       !handlers.length ||
       event.guildId !== guildId ||
-      !enrolled(event.id) ||
+      !enrolled(event.id, deps.config) ||
       user.bot
     )
       return;
@@ -261,7 +260,7 @@ function calendar(
       const resolved = await actorOf(user);
       if (Result.isError(resolved)) return;
       const actor = resolved.value;
-      if (actor.id === user.id && !actor.bot && enrolled(event.id))
+      if (actor.id === user.id && !actor.bot && enrolled(event.id, deps.config))
         await runAll(handlers, { event: full, user: actor }, context, deps);
     });
   });
