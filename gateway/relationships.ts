@@ -50,7 +50,7 @@ function topics(text: string) {
   return (text.toLowerCase().match(/[\p{L}]{3,}/gu) ?? [])
     .filter(
       (word) =>
-        !/^(?:the|how|what|this|that|can|you|your|for|plan|and|are|here|where|when|please|with|into|could|one|about|help|make|turn|just|also|idea|ideas|wack)$/u.test(
+        !/^(?:the|how|what|this|that|can|you|your|for|plan|and|are|here|where|when|now|again|still|please|with|into|could|one|about|help|make|turn|just|also|idea|ideas|wack)$/u.test(
           word,
         ),
     )
@@ -95,12 +95,13 @@ function continueTopic(mine: Branch[], addressed: Branch[], input: Input): Resol
     if (!best) {
       const times = candidates.map((entry) => lastReply(entry, input));
       const latest = Math.max(...times);
-      if (latest)
-        return choose(
-          candidates.filter((_, i) => times[i] === latest),
-          "continuity",
-          true,
-        );
+      // Unrelated old topics cannot bind a new mention to a task.
+      if (!latest) return { kind: "new" };
+      return choose(
+        candidates.filter((_, i) => times[i] === latest),
+        "continuity",
+        true,
+      );
     }
   }
   return choose(candidates, "continuity", input.direct);

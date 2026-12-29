@@ -3,7 +3,7 @@ import type { LanguageModel } from "ai";
 import { Result } from "better-result";
 import { DiscordAPIError, ChannelType, type Client, type Message } from "discord.js";
 
-import { evidence } from "./context.ts";
+import { evidence, recentChat } from "./context.ts";
 import { control, status } from "./controls.ts";
 import { modes } from "./features.ts";
 import { access, Intake, loadRequest, type RequestData } from "./intake.ts";
@@ -285,8 +285,19 @@ export class Discord {
       branch && (!inThread || active || inlineRequested(data.text))
         ? await evidence(this.#client, job, branch.refs, data.text)
         : "";
+    const local = social(data.text);
+    const recent =
+      branch?.id === job.source &&
+      !inThread &&
+      !job.reference &&
+      !job.implicit &&
+      (local.kind === "decide" || local.kind === "clarify") &&
+      !needsWork(data.text)
+        ? await recentChat(data, this.#client.user.id)
+        : undefined;
     return route(data.text, this.#model, {
       context,
+      recent,
       speaker: job.owner,
       thread: inThread && !active,
       social: flags.social === "live",

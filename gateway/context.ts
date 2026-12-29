@@ -10,6 +10,8 @@ import {
 } from "discord.js";
 
 import { guildId } from "../shared/access.ts";
+import { addressed, type RequestData } from "./intake.ts";
+import { before } from "./work.ts";
 
 type Ref = {
   source: string;
@@ -25,7 +27,74 @@ const discussion =
   /\b(?:we (?:just )?(?:discussed|said)|discussion|brainstorm|this chat|above|what everyone|our ideas|these messages)\b/iu;
 const read = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
 
-async function quote(room: TextChannel | ThreadChannel, ref: Ref, bot: string) {
+/** A mention can refer to a prior exchange without selecting that exchange's task. */
+export async function recentChat({ room, member, message }: RequestData, bot: string) {
+  if (
+    room.type !== ChannelType.GuildText ||
+    room.guildId !== guildId ||
+    room.id !== message.channelId ||
+    member.id !== message.author.id ||
+    !room.permissionsFor(member).has(read)
+  )
+    return [];
+  const result = await Result.tryPromise(async () => {
+    const self = await room.guild.members.fetch({ user: bot, force: true });
+    if (self.id !== bot || !room.permissionsFor(self).has(read)) return [];
+    const page = await room.messages.fetch({ before: message.id, limit: 50, cache: false });
+    const cutoff = Date.now() - 30 * 60_000;
+    const recent = [...page.values()].filter(
+      (post) =>
+        post.channelId === room.id &&
+        post.guildId === guildId &&
+        post.createdTimestamp >= cutoff &&
+        before(post.id, message.id) &&
+        !post.webhookId &&
+        !post.system &&
+        post.reference?.type !== MessageReferenceType.Forward &&
+        post.content.trim(),
+    );
+    const requests = new Set(
+      recent
+        .filter(
+          (post) =>
+            post.author.id === member.id &&
+            !post.author.bot &&
+            addressed(
+              post.content,
+              bot,
+              post.mentions.users.has(bot),
+              post.mentions.repliedUser?.id,
+            ),
+        )
+        .map((post) => post.id),
+    );
+    return recent
+      .filter(
+        (post) =>
+          requests.has(post.id) ||
+          (post.author.id === bot &&
+            post.reference?.messageId &&
+            requests.has(post.reference.messageId)),
+      )
+      .sort((a, b) => a.id.padStart(20, "0").localeCompare(b.id.padStart(20, "0")))
+      .slice(-12)
+      .map((post) => ({
+        speaker: post.author.id === bot ? "Wack" : "member",
+        quote: Array.from(
+          post.content.replace(/^<@!?(\d+)>\s*/u, (token, id) => (id === bot ? "" : token)),
+        )
+          .slice(0, 320)
+          .join(""),
+      }));
+  });
+  return Result.isOk(result) ? result.value : [];
+}
+
+async function quote(
+  room: TextChannel | ThreadChannel,
+  ref: Pick<Ref, "channel" | "source"> & { owner?: string },
+  bot: string,
+) {
   const fetched = await Result.tryPromise(() =>
     room.messages.fetch({ message: ref.source, force: true, cache: false }),
   );
@@ -35,7 +104,7 @@ async function quote(room: TextChannel | ThreadChannel, ref: Ref, bot: string) {
     message.guildId !== guildId ||
     message.channelId !== ref.channel ||
     message.id !== ref.source ||
-    message.author.id !== ref.owner ||
+    (ref.owner !== undefined && message.author.id !== ref.owner) ||
     (message.author.bot && message.author.id !== bot) ||
     message.webhookId ||
     message.system ||
@@ -91,19 +160,25 @@ export async function evidence(
   const oldest = Date.now() - 30 * 60_000;
   const unique = new Map(history.map((ref) => [ref.source, ref]));
   const target = job.reference ?? unique.get(job.source)?.reference;
+  // A native Discord reply can point outside the short-lived index.
+  const anchor =
+    target && !unique.has(target) && before(target, job.source)
+      ? [{ source: target, channel: job.channel }]
+      : [];
+  const limit = discussion.test(text) ? 20 : 12;
   const recent = [...unique.values()]
     .filter(
       (ref) =>
         (!ref.suggestion || discussion.test(text) || ref.source === target) &&
         (ref.channel === job.parent || ref.channel === job.channel) &&
         chronological(ref, job) < 0 &&
-        ref.at >= oldest,
+        (ref.at >= oldest || ref.source === target),
     )
     .sort(
       (a, b) => Number(b.source === target) - Number(a.source === target) || chronological(b, a),
     )
-    .slice(0, discussion.test(text) ? 20 : 12);
-  if (!recent.length) return "";
+    .slice(0, limit - anchor.length);
+  if (!recent.length && !anchor.length) return "";
   const result = await Result.tryPromise(async () => {
     const parent = await client.channels.fetch(job.parent, { force: true });
     if (
@@ -137,7 +212,9 @@ export async function evidence(
     )
       return "";
     const entries = await Promise.all(
-      recent.map((ref) => quote(ref.channel === parent.id ? parent : room, ref, client.user.id)),
+      [...anchor, ...recent].map((ref) =>
+        quote(ref.channel === parent.id ? parent : room, ref, client.user.id),
+      ),
     );
     return pack(entries.flat());
   });

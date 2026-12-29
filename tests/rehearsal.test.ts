@@ -91,11 +91,25 @@ function service() {
   return { calls, server, secret, task };
 }
 
+function history(posts: Map<string, Message>) {
+  return {
+    _add: () => {},
+    fetch: async (
+      query: { message: string } | { before: string; cache: boolean; limit: number },
+    ) => {
+      if ("message" in query) return posts.get(query.message);
+      if (query.cache || !query.before || query.limit > 50) return panic("Unbounded history");
+      return [...posts.values()].reverse().slice(0, query.limit);
+    },
+  };
+}
+
 function chat(canRecover: boolean) {
   const client = new Client<true>({ intents: [] });
   const roles = new Set(["1012751663322382438"]);
   const posts = new Map<string, Message>();
   const events: string[] = [];
+  const deniedHistory = new Set<string>();
   const paints: Message[] = [];
   const reactions: string[] = [];
   const threads: { id: string; name: string }[] = [];
@@ -160,11 +174,10 @@ function chat(canRecover: boolean) {
       type: id === parent ? ChannelType.GuildText : ChannelType.PublicThread,
       isThread: () => id !== parent,
       isSendable: () => true,
-      permissionsFor: () => ({ has: () => true }),
-      messages: {
-        _add: () => {},
-        fetch: async (query: { message: string }) => posts.get(query.message),
-      },
+      permissionsFor: (user: { id: string }) => ({
+        has: (flags: unknown) => !Array.isArray(flags) || !deniedHistory.has(user.id),
+      }),
+      messages: history(posts),
       threads: {
         async create({ name, startMessage }: { name: string; startMessage: Message }) {
           threads.push({ name, id: startMessage.id });
@@ -185,7 +198,7 @@ function chat(canRecover: boolean) {
   }
   Object.assign(client, { user: { id: bot } });
   Object.assign(client.channels, { resolve: room, fetch: async (id: string) => room(id) });
-  return { client, message, paints, reactions, roles, threads, events };
+  return { client, message, paints, reactions, roles, threads, events, deniedHistory };
 }
 
 async function fixture(
@@ -297,6 +310,47 @@ rehearsal("a direct follow-up uses the open question even after earlier greeting
   expect(input).not.toContain("I'm here");
   expect(box.paints.at(-1)?.content).toBe("ƸӜƷ");
   expect(box.threads).toHaveLength(0);
+});
+
+rehearsal("a fresh mention can recall the speaker's last request after a restart", async () => {
+  await using box = await fixture();
+  const greeting = box.message(ray, ping + "are you smarter now?");
+  box.message(bot, "Ready.", parent, greeting.id);
+  const art = box.message(ray, ping + "can you help me draw a butterfly");
+  box.message(bot, "Want me to walk you through it?", parent, art.id);
+  const follow = box.message(ray, ping + "can you do it for me im dumb");
+  box.message(bot, "Which conversation do you mean?", parent, follow.id);
+  box.message(ray, "unrelated side chat");
+  box.message(ray, ping + "private thread", "100000000000000009");
+  const other = box.message(alex, ping + "draw an airplane");
+  box.message(bot, "Here is a plane.", parent, other.id);
+  const expired = box.message(ray, ping + "old project");
+  Object.assign(expired, { createdTimestamp: Date.now() - 31 * 60_000 });
+  await box.restart();
+  for (const prompt of ["do you get it now", "what did i ask for?"]) {
+    await box.say(ray, ping + prompt);
+    const input = JSON.stringify(box.model.doGenerateCalls.at(-1)?.prompt.at(-1));
+    expect(input).toContain("draw a butterfly");
+    expect(input).toContain("do it for me");
+    expect(input).toContain("Which conversation");
+    expect(input).not.toMatch(/side chat|private thread|airplane|Here is a plane|old project/u);
+    expect(input.split(prompt)).toHaveLength(2);
+  }
+  expect(box.threads).toHaveLength(0);
+  expect(box.calls).toHaveLength(0);
+});
+
+rehearsal("missing history permissions leave the current mention intact", async () => {
+  await using box = await fixture();
+  box.message(ray, ping + "remember my secret project");
+  for (const id of [ray, bot]) {
+    box.deniedHistory.clear();
+    box.deniedHistory.add(id);
+    await box.say(ray, ping + "what did i ask for?");
+    const input = JSON.stringify(box.model.doGenerateCalls.at(-1)?.prompt.at(-1));
+    expect(input).toContain("what did i ask for?");
+    expect(input).not.toContain("secret project");
+  }
 });
 
 rehearsal("one workshop survives a lost thread acknowledgement and a gateway restart", async () => {

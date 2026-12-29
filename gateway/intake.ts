@@ -219,7 +219,7 @@ export async function loadRequest(client: Client<true>, job: Received | Ready) {
         .filter(Boolean)
         .join("\n");
       const files = messages.flatMap((msg) => collectFiles(msg.attachments.values()));
-      return { message: first, member, inputs, text, files };
+      return { message: first, room, member, inputs, text, files };
     }),
   );
 }

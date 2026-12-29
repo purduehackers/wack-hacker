@@ -130,6 +130,21 @@ test("reserve space for the explicit reply even outside the last 12 messages", a
   expect(result).not.toContain("next 0");
 });
 
+test("an explicit reply can quote an unindexed message in the same channel", async () => {
+  await using box = fixture();
+  const anchor = box.add(entry(15, alex), "Prototype made of cardboard.");
+  const request = { ...job, reference: anchor.source };
+  const answer = await evidence(box.client, request, [], "what about this?");
+  expect(answer).toContain("Prototype made of cardboard.");
+  expect(answer).toContain('"speaker":"Alex"');
+  expect(box.fetched).toEqual([anchor.source]);
+  box.add(anchor, "wrong channel", { channelId: thread });
+  expect(await evidence(box.client, request, [], "what about this?")).toBe("");
+  box.denied.add(job.owner);
+  expect(await evidence(box.client, request, [], "what about this?")).toBe("");
+  expect(box.fetched).toHaveLength(2);
+});
+
 for (const [label, id] of [
   ["speaker", job.owner],
   ["bot", bot],

@@ -114,7 +114,26 @@ test("recent replies to this speaker break a tie, even if someone else spoke las
     { bot: true },
   );
   expect(await graph.resolve(follow)).toMatchObject({ kind: "match", branch: { id: "draft" } });
-  expect(await graph.resolve({ ...follow, at: now + 68_000 })).toEqual({ kind: "ambiguous" });
+  expect(await graph.resolve({ ...follow, at: now + 68_000 })).toEqual({ kind: "new" });
+});
+
+test("a delayed mention can consult chat without binding to an old task by the word now", async () => {
+  const { graph } = room();
+  const next = ask("next", "do you get it now");
+  const at = next.at - 10 * 60_000;
+  await graph.record({ ...ask("hello", "are you smarter now?"), at: at - 60_000 }, "hello");
+  await graph.record({ ...ask("art", "help me draw a butterfly"), at }, "art");
+  await graph.record(
+    { ...ask("guide", "Step by step?", "bot"), at: at + 1000, reference: "art" },
+    "art",
+    { bot: true, question: true },
+  );
+  expect(await graph.resolve(next)).toEqual({ kind: "new" });
+  expect(await graph.resolve({ ...next, direct: false })).toEqual({ kind: "ignore" });
+  expect(await graph.resolve({ ...next, text: "the butterfly one" })).toMatchObject({
+    kind: "match",
+    branch: { id: "art" },
+  });
 });
 
 test("only the intended speaker gets 75 seconds to answer a question without a ping", async () => {
