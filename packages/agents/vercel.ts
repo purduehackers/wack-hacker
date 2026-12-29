@@ -4,7 +4,6 @@ import project from "../../vercel.ts";
 const root = "../..";
 const vercel = {
   ...project,
-  installCommand: "cd ../.. && bun install --frozen-lockfile",
   daemons: {
     community: { ...project.daemons.community, root },
     gateway: { ...project.daemons.gateway, root },
@@ -13,6 +12,7 @@ const vercel = {
     eve: {
       ...project.services.eve,
       root: ".",
+      installCommand: "cd ../.. && bun install --frozen-lockfile",
       buildCommand:
         "cd ../.. && bun run build && mkdir -p packages/agents/.vercel && mv .vercel/output packages/agents/.vercel/",
       devCommand: "cd ../.. && bun run dev",
