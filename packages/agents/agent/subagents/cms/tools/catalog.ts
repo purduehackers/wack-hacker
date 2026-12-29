@@ -1,5 +1,6 @@
 import { defineDynamic, defineTool } from "eve/tools";
 
+import { proposalSchema } from "../../../lib/policy/approval-copy.ts";
 import { guardToolExecution } from "../../../lib/serialization.ts";
 import { CMS_TOOLS } from "../lib/registry.ts";
 import { CMS_RUNTIME } from "../lib/runtime.ts";
@@ -15,7 +16,7 @@ export default defineDynamic(async (ctx) => {
         toolName,
         defineTool({
           description: spec.description,
-          inputSchema: spec.input,
+          inputSchema: proposalSchema(spec),
           approval: {
             request: async (approvalCtx) =>
               await CMS_RUNTIME.approvalForTool(toolName, approvalCtx),

@@ -40,7 +40,12 @@ const relayed: InteractionOpenedData = {
     call: {
       callId: "child-call",
       name: "send_message",
-      input: { content: "Hello", token: "secret" },
+      input: {
+        content: "Hello",
+        token: "secret",
+        approval_action: "Send a message to **organizers**",
+        approval_subtext: "This goes to the entire group.",
+      },
     },
   },
 };
@@ -71,7 +76,13 @@ function setup(record?: SecondPartyApprovalRecord) {
         callId: "parent-call",
         owner: { turnId: "turn" },
         capability: { kind: "tool", name: "schedule_task" },
-        input: { name: "reminder", details: [{ api_key: "secret" }] },
+        input: {
+          description: "Send a reminder",
+          schedule: { type: "once", runAt: "2027-01-01T00:00:00Z" },
+          approval_action: "send a **reminder**",
+          approval_subtext: "It will mention the room change.",
+          details: [{ api_key: "secret" }],
+        },
       } satisfies CallRequestedData,
       meta: { at: "2026-12-01T00:00:00Z", position: { line: 0, index: 0 }, endOfLine: true },
     },
@@ -89,7 +100,7 @@ function setup(record?: SecondPartyApprovalRecord) {
   return { apply, state, reads };
 }
 
-test("a direct self-approval shows the tool and redacts nested credentials", async () => {
+test("a direct self-approval uses the agent proposal with the actual timestamp and no argument dump", async () => {
   const { apply, state, reads } = setup();
   expect(Result.isError(await apply(approval))).toBe(false);
   expect(reads).toEqual([["parent", "parent-call"]]);
@@ -97,15 +108,11 @@ test("a direct self-approval shows the tool and redacts nested credentials", asy
     {
       requestId: "approve",
       recipientUserId: userId,
-      prompt: "Approve this action?",
+      prompt:
+        "Allow Wack Hacker to send a **reminder** here?\n-# Runs once on <t:1798761600:f>. It will mention the room change.",
       kind: "tool-approval",
       display: "confirmation",
       toolName: "schedule_task",
-      inputPreview: JSON.stringify(
-        { name: "reminder", details: [{ api_key: "[redacted]" }] },
-        undefined,
-        2,
-      ),
     },
   ]);
 });
@@ -119,13 +126,13 @@ test("a relayed approval reads the child policy and keeps the parent interaction
     {
       requestId: "approve",
       recipientUserId: userId,
-      prompt: "Approve this action?",
+      prompt:
+        "Allow Wack Hacker to send a message to **organizers**?\n-# This goes to the entire group.",
       kind: "tool-approval",
       display: "confirmation",
       toolName: "send_message",
       approvalMode: "second-party",
       approverMinRole: UserRole.Organizer,
-      inputPreview: JSON.stringify({ content: "Hello", token: "[redacted]" }, undefined, 2),
     },
   ]);
 });
@@ -165,4 +172,29 @@ test("a required approval precedes an earlier question across events and retries
     "question",
   ]);
   expect(state.pendingInputRequestIds).toEqual(["approve", "question"]);
+});
+
+test("a relayed role change uses the actual unique members and role, even if proposed copy disagrees", async () => {
+  const { apply, state } = setup();
+  const roleId = "100000000000000003";
+  const result = await apply({
+    ...approval,
+    origin: {
+      sessionId: "child",
+      interactionId: "role-approval",
+      call: {
+        callId: "role-call",
+        name: "discord__assign_role",
+        input: {
+          role_id: roleId,
+          member_id: [userId, userId, "100000000000000002"],
+          approval_action: "assign a different role to **328 members**",
+        },
+      },
+    },
+  });
+  expect(Result.isOk(result)).toBe(true);
+  expect(state.renderInputRequests[0]?.prompt).toBe(
+    "Allow Wack Hacker to give the <@&100000000000000003> role to **2** members?",
+  );
 });
