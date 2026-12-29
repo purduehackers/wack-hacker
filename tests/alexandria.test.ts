@@ -343,10 +343,12 @@ test("delivery and model context revalidate every distinct source, even across f
     tools: {},
   };
   expect(await guardHistory(ctx, request, box.read)).toBe(request);
+  const pending = { ...ctx, view: sessionView(["raw output"], wireNull), latestData: view };
+  expect(await guardHistory(pending, request, box.read)).toBe(request);
   const previous = box.post.content;
   box.post.content = "We bought 17 irons.";
   expect(await recheckHistory(organizer, sources, box.read)).toBe(false);
-  const guarded = await guardHistory(ctx, request, box.read);
+  const guarded = await guardHistory(pending, request, box.read);
   expect(guarded.toolChoice).toBe("none");
   expect(JSON.stringify(guarded)).not.toContain(previous);
   box.post.content = previous;

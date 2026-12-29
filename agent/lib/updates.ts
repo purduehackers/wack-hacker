@@ -18,7 +18,7 @@ import { conversationContext, currentWork } from "../../shared/context.ts";
 import { jsonCodec } from "../../shared/core/json.ts";
 import { memoryLimits, memoryRef, type MemoryRef } from "../../shared/memory.ts";
 import { amendment, type Amendment, origin as discordOrigin, subject } from "../../shared/wire.ts";
-import { guardHistory } from "./alexandria.ts";
+import { archiveEvent, guardHistory } from "./alexandria.ts";
 import { restSourceCheck } from "./memory/discord.ts";
 import { availableMemories } from "./memory/recall.ts";
 import { project } from "./progress.ts";
@@ -79,13 +79,17 @@ export function memorySources(view: SessionView) {
 }
 
 /** Outside deliveries can arrive during a tool call before the next operational snapshot catches up. */
-async function currentChanges(session: string, turn: string) {
+async function currentData(session: string) {
   const { start } = cursor.get();
   const records = [];
   for await (const event of sessions.attach(session).stream({ follow: false, startIndex: start })) {
-    if (event.type === "data.emitted" && event.data.kind === updateKind) records.push(event);
+    if (
+      event.type === "data.emitted" &&
+      (event.data.kind === updateKind || event.data.kind === archiveEvent)
+    )
+      records.push(event);
   }
-  return changes(foldEvents(emptySessionView(), records), session, turn);
+  return foldEvents(emptySessionView(), records);
 }
 
 /** Keep the first message for each consecutive revision, including after an acknowledgement loss. */
@@ -136,11 +140,11 @@ async function resetAttempt(ctx: HarnessRequestContext) {
 }
 
 /** Save the run ID at request time. A correction can arrive while this very run is in flight. */
-async function includeChanges(ctx: HarnessRequestContext) {
+async function includeChanges(ctx: HarnessRequestContext, latestData: SessionView) {
   const { session, turn } = ctx;
   const auth = session.auth.current;
   if (!auth || !turn) return [];
-  const { entries } = await currentChanges(session.id, turn.id);
+  const { entries } = changes(latestData, session.id, turn.id);
   const selected = entries.filter(
     (op) =>
       op.actor === auth.principalId &&
@@ -211,8 +215,16 @@ export const updates = defineHarness({
   },
   async request(ctx, below) {
     await resetAttempt(ctx);
-    const request = await guardHistory(ctx, await below());
     const { session, turn } = ctx;
+    const base = await below();
+    const latestData =
+      ctx.purpose === "turn" &&
+      turn?.status === "running" &&
+      !session.parent &&
+      session.auth.current?.authenticator === "discord"
+        ? await currentData(session.id)
+        : ctx.view;
+    const request = await guardHistory({ session, view: ctx.view, latestData }, base);
     const auth = session.auth.current;
     const { stale, knowledge, selected, scope } = await background(ctx);
     // An earlier summary or tool call may quote a revoked fact. Keep the current request and its fresh Discord context.
@@ -242,7 +254,7 @@ export const updates = defineHarness({
         { id: "projection-" + turn.id },
       );
     }
-    const revisions = await includeChanges(ctx);
+    const revisions = await includeChanges(ctx, latestData);
     const task = turns(ctx.view).find((item) => item.turnId === turn.id);
     const work =
       task &&

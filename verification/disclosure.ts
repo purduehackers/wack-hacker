@@ -20,6 +20,7 @@ export const coverage = [
   "withheld",
   "queued",
   "rejected",
+  "queued",
 ];
 export const requiredSteps = [
   "Read Send",
@@ -51,9 +52,11 @@ export function paths() {
     message: "100000000000000002",
     digest: "0".repeat(64),
   };
-  const history = [true, false].map((linked) => {
+  const history = [true, false, true].map((linked, i) => {
     const view = sessionView([{ source }], linked ? [source] : wireNull);
-    const eligible = historySources(view)?.length === 1;
+    const eligible =
+      (i === 2 ? historySources(sessionView([{ source }], wireNull), view) : historySources(view))
+        ?.length === 1;
     const initial = { scope: "history", linked, verified: true };
     return [
       { state: { ...initial, phase: "requested" } },

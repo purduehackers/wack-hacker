@@ -183,12 +183,15 @@ export function projectedSources(view: SessionView, callId: string) {
 }
 
 /** Existing Eve sessions may contain pre-MCP receipts. Only use the checked projection for MCP calls. */
-export function historySources(view: SessionView) {
+export function historySources(view: SessionView, latestData?: SessionView) {
   let entries: HistorySource[] | undefined;
   for (const call of calls(view, { kind: "tool" })) {
     if (call.outcome !== "completed") continue;
     let sources: HistorySource[] | undefined;
-    if (call.name === archiveTool) sources = projectedSources(view, call.callId);
+    if (call.name === archiveTool)
+      sources =
+        projectedSources(view, call.callId) ??
+        (latestData && projectedSources(latestData, call.callId));
     else if (call.name === "search_history") {
       if (z.strictObject({ error: z.literal(unavailable.error) }).safeParse(call.output).success)
         continue;
@@ -206,11 +209,11 @@ export function historySources(view: SessionView) {
 
 /** An assistant reply or compaction summary can quote an earlier tool result verbatim. */
 export async function guardHistory(
-  ctx: Pick<HarnessRequestContext, "session" | "view">,
+  ctx: Pick<HarnessRequestContext, "session" | "view"> & { latestData?: SessionView },
   request: HarnessRequest,
   read = discordRead,
 ): Promise<HarnessRequest> {
-  const sources = historySources(ctx.view);
+  const sources = historySources(ctx.view, ctx.latestData);
   if (!sources) return request;
   const { auth, parent, schedule } = ctx.session;
   if (
@@ -221,6 +224,10 @@ export async function guardHistory(
     (await recheckHistory(auth.current, sources, read))
   )
     return request;
+  console.warn(
+    "History withheld",
+    sources.length ? "Discord revalidation failed" : "missing citation receipt",
+  );
   return {
     ...request,
     tools: {},
