@@ -37,6 +37,14 @@ test("a playful greeting leaves room for an answer in the shared reasoning budge
   expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("just says hello");
 });
 
+test("a short follow-up can use the conversation instead of the bare-request prompt", async () => {
+  const model = fixture('{"kind":"reply","text":"ƸӜƷ"}');
+  const context = "Ray: help me draw a butterfly";
+  expect(await route("can you do it?", model, { context })).toEqual({ kind: "reply", text: "ƸӜƷ" });
+  expect(model.doGenerateCalls).toHaveLength(1);
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt.at(-1))).toContain(context);
+});
+
 test("a win gets one no-tool response in Wack's voice, even if it starts with thanks", async () => {
   const answer = { kind: "reply", text: "What's driving the printer now?" } satisfies Decision;
   const model = fixture(JSON.stringify(answer));

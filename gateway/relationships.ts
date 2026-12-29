@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Ledger } from "./ledger.ts";
 
 const idle = 1800;
+const replyWindow = 75_000;
 const edge = z.strictObject({
   source: z.string(),
   owner: z.string(),
@@ -64,6 +65,47 @@ function choose(matches: Branch[], reason: "expected" | "continuity", direct: bo
   return { kind: branch ? "ambiguous" : "new" };
 }
 
+/** A bystander's activity must not make an old conversation the current one. */
+function lastReply(entry: Branch, { owner, channel, at }: Input) {
+  const requests = new Set(
+    entry.refs
+      .filter((ref) => !ref.bot && ref.channel === channel && ref.owner === owner)
+      .map((ref) => ref.source),
+  );
+  const reply = entry.refs.findLast(
+    (ref) =>
+      ref.bot &&
+      ref.channel === channel &&
+      ref.at <= at &&
+      ref.at > at - replyWindow &&
+      ref.reference &&
+      requests.has(ref.reference),
+  );
+  return reply?.at ?? 0;
+}
+
+function continueTopic(mine: Branch[], addressed: Branch[], input: Input): Resolution {
+  const words = new Set(topics(input.text));
+  const score = (entry: Branch) => entry.topics.filter((word) => words.has(word)).length;
+  const best = Math.max(0, ...mine.map(score));
+  const candidates = mine.filter((entry) => score(entry) === best);
+  if (input.direct && candidates.length > 1) {
+    const questions = candidates.filter((entry) => addressed.includes(entry));
+    if (questions.length) return choose(questions, "expected", true);
+    if (!best) {
+      const times = candidates.map((entry) => lastReply(entry, input));
+      const latest = Math.max(...times);
+      if (latest)
+        return choose(
+          candidates.filter((_, i) => times[i] === latest),
+          "continuity",
+          true,
+        );
+    }
+  }
+  return choose(candidates, "continuity", input.direct);
+}
+
 /** Prefer actual reply edges to inferred context. Do not guess between two open questions. */
 function resolvePath(rows: Branch[], input: Input): Resolution {
   const { channel, owner, text, direct, reference, at } = input;
@@ -76,20 +118,19 @@ function resolvePath(rows: Branch[], input: Input): Resolution {
       ? { kind: "match", branch, reason: "reference" }
       : { kind: direct ? "new" : "ignore" };
   }
-  const mine = eligible.filter((entry) => entry.participants.includes(owner));
+  const open = eligible.filter(
+    (entry) =>
+      entry.until &&
+      entry.until > at &&
+      entry.until <= at + replyWindow &&
+      entry.expectedChannel === channel,
+  );
+  const addressed = open.filter((entry) => entry.expected === owner);
   if (
     /^(?:\d+|probably|about|around|i think|maybe|roughly|approximately|we have|it['’]s|there are)\b/iu.test(
       text,
     )
   ) {
-    const open = eligible.filter(
-      (entry) =>
-        entry.until &&
-        entry.until > at &&
-        entry.until <= at + 75_000 &&
-        entry.expectedChannel === channel,
-    );
-    const addressed = open.filter((entry) => entry.expected === owner);
     if (addressed.length) return choose(addressed, "expected", direct);
     if (
       !direct &&
@@ -107,14 +148,8 @@ function resolvePath(rows: Branch[], input: Input): Resolution {
       text,
     )
   ) {
-    const words = new Set(topics(text));
-    const score = (entry: Branch) => entry.topics.filter((word) => words.has(word)).length;
-    const best = Math.max(0, ...mine.map(score));
-    return choose(
-      mine.filter((entry) => score(entry) === best),
-      "continuity",
-      direct,
-    );
+    const mine = eligible.filter((entry) => entry.participants.includes(owner));
+    return continueTopic(mine, addressed, input);
   }
   return { kind: direct ? "new" : "ignore" };
 }
@@ -198,7 +233,7 @@ export class Relationships {
         next.expected =
           next.refs.find((item) => item.source === reference && !item.bot)?.owner ?? next.owner;
         next.expectedChannel = channel;
-        next.until = at + 75_000;
+        next.until = at + replyWindow;
       } else if (next.expected === owner) {
         delete next.expected;
         delete next.expectedChannel;

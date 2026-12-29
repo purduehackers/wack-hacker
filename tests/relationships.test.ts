@@ -56,6 +56,7 @@ test("two topics from one speaker require clarification unless the topic or repl
   await question(graph, "synth");
   await question(graph, "pcb");
   expect(await graph.resolve(ask("msg", "turn that into a plan"))).toEqual({ kind: "ambiguous" });
+  expect(await graph.resolve(ask("msg", "can you do it for me?"))).toEqual({ kind: "ambiguous" });
   expect(await graph.resolve(ask("msg", "the synth one"))).toMatchObject({
     kind: "match",
     reason: "continuity",
@@ -66,6 +67,54 @@ test("two topics from one speaker require clarification unless the topic or repl
   ).toMatchObject({ kind: "match", reason: "reference", branch: { id: "pcb" } });
   expect(await graph.resolve({ ...ask("msg", "30"), direct: false })).toEqual({ kind: "ignore" });
   expect(await graph.resolve(ask("msg", "when is the next Hack Night?"))).toEqual({ kind: "new" });
+});
+
+test("a pending question breaks a tie without overriding an explicit topic or message", async () => {
+  const { graph } = room();
+  await graph.record(ask("synth", "synth workshop"), "synth");
+  await question(graph, "pcb");
+  const follow = ask("next", "can you do it for me?");
+  expect(await graph.resolve(follow)).toMatchObject({
+    kind: "match",
+    reason: "expected",
+    branch: { id: "pcb" },
+  });
+  expect(await graph.resolve({ ...follow, text: "the synth one" })).toMatchObject({
+    kind: "match",
+    branch: { id: "synth" },
+  });
+  expect(await graph.resolve({ ...follow, reference: "synth" })).toMatchObject({
+    kind: "match",
+    reason: "reference",
+    branch: { id: "synth" },
+  });
+  expect(await graph.resolve({ ...follow, owner: "alex" })).toEqual({ kind: "new" });
+  expect(await graph.resolve({ ...follow, direct: false })).toEqual({ kind: "ignore" });
+});
+
+test("recent replies to this speaker break a tie, even if someone else spoke last", async () => {
+  const { graph } = room();
+  const follow = ask("next", "make it shorter");
+  const now = follow.at;
+  for (const [id, offset] of [
+    ["intro", 30_000],
+    ["draft", 7000],
+  ] as const) {
+    await graph.record({ ...ask(id, id), at: now - offset - 500 }, id);
+    await graph.record(
+      { ...ask(id + "-bot", "Here.", "bot"), reference: id, at: now - offset },
+      id,
+      { bot: true },
+    );
+  }
+  await graph.record({ ...ask("other", "more", "alex"), at: now - 1000 }, "intro");
+  await graph.record(
+    { ...ask("other-bot", "OK", "bot"), reference: "other", at: now - 500 },
+    "intro",
+    { bot: true },
+  );
+  expect(await graph.resolve(follow)).toMatchObject({ kind: "match", branch: { id: "draft" } });
+  expect(await graph.resolve({ ...follow, at: now + 68_000 })).toEqual({ kind: "ambiguous" });
 });
 
 test("only the intended speaker gets 75 seconds to answer a question without a ping", async () => {

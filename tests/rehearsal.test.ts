@@ -31,6 +31,11 @@ function router(events: string[]) {
       events.push("route");
       const input = JSON.stringify(prompt.at(-1));
       let answer = { kind: "clarify", text: question };
+      if (input.includes("meowdy")) answer = { kind: "reply", text: "meowdy" };
+      if (input.includes("draw a butterfly"))
+        answer = input.includes("do it for me")
+          ? { kind: "reply", text: "ƸӜƷ" }
+          : { kind: "reply", text: "Want me to walk you through it step by step?" };
       if (input.includes("probably 30")) answer = { kind: "reply", text: "Try a paired build." };
       if (input.includes("first Hack Night"))
         answer = { kind: "reply", text: "Bring your laptop." };
@@ -275,6 +280,23 @@ rehearsal("typing moves to a new thread immediately and skips rapid repeat polls
     "typing " + request.id,
     "send " + request.id,
   ]);
+});
+
+rehearsal("a direct follow-up uses the open question even after earlier greetings", async () => {
+  await using box = await fixture();
+  await box.say(ray, ping + "hey");
+  await box.say(ray, ping + "meowdy");
+  await box.say(ray, ping + "can you help me draw a butterfly");
+  await box.restart();
+  await box.say(ray, ping + "can you do it for me im dumb");
+  const input = JSON.stringify(box.model.doGenerateCalls.at(-1)?.prompt.at(-1));
+  expect(input).toContain("draw a butterfly");
+  expect(input).toContain("step by step?");
+  expect(input).toContain("do it for me");
+  expect(input).not.toContain("meowdy");
+  expect(input).not.toContain("I'm here");
+  expect(box.paints.at(-1)?.content).toBe("ƸӜƷ");
+  expect(box.threads).toHaveLength(0);
 });
 
 rehearsal("one workshop survives a lost thread acknowledgement and a gateway restart", async () => {

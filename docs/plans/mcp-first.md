@@ -86,7 +86,11 @@ A single tool-free call can both classify and answer an inline question. The gat
 
 ### 2. Understand multi-person discussions
 
-The [relationship index](../../gateway/relationships.ts) lives in the existing Redis namespace. Each parent has at most 48 branches, each with up to 24 recent references. It stores IDs, reply edges, speakers, topic hashes, question expiry, revision and promotion state. Branches expire after 30 minutes of inactivity. An explicit reply takes priority over an expected answer and then topic continuity. Wack asks when two topics fit. One branch can reserve one [thread on its source message](https://docs.discord.com/developers/resources/channel#start-thread-from-message). A retry recovers the same promotion. Later parent replies point back to the thread.
+The [relationship index](../../gateway/relationships.ts) lives in the existing Redis namespace. Each parent has at most 48 branches, each with up to 24 recent references. It stores IDs, reply edges, speakers, topic hashes, question expiry, revision and promotion state. Branches expire after 30 minutes of inactivity.
+
+An explicit Discord reply takes priority. For a direct follow-up like “can you do it?”, Wack uses a named topic or a single open question for that speaker. If neither identifies a topic, Wack can use its latest reply to that person in the same channel within 75 seconds. Two equally plausible open questions still need clarification.
+
+One branch can reserve one [thread on its source message](https://docs.discord.com/developers/resources/channel#start-thread-from-message). A retry recovers the same promotion. Later parent replies point back to the thread.
 
 [Context](../../gateway/context.ts) comes from fresh, authorized Discord reads. The normal limit is 12 messages. A request about the discussion can select 20. Quotes with the speaker, ID, link and time fit within 6,000 UTF-8 bytes. A bystander's unaddressed estimate can contribute to a single open discussion when explicitly requested. A deleted message drops out. The current request stays separate. Eve adds the evidence to that turn only. A parent cannot import a thread's conversation. Eve sessions stay scoped to parent, thread, owner and privilege.
 

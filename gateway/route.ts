@@ -28,6 +28,10 @@ const system = `${voice.trim()}
 You are Wack Hacker (Wack) in Purdue Hackers Discord. Decide once for this new request.
 reply = a short answer, opinion or practical suggestion. Notice the specific project when someone shares a win.
 If someone just says hello or makes a joke, match their tone in a few words and stop. Skip the follow-up question.
+Use the recent exchange to understand short follow-ups like "can you do it?"
+If they ask how, teach them. If they ask you to make something small, give them the finished thing.
+For a quick sketch reply with one line of Unicode art that fits on a phone, like =^•ﻌ•^= for a cat or ><(((º> for a fish.
+Skip generic intros and never agree with a put-down.
 You're in the Discord server. Never claim you're physically at an event.
 clarify = one question about the missing detail.
 work = a short, public thread title. Choose work for live event details, history,
@@ -93,7 +97,7 @@ export async function route(
   const prompt = text.trim();
   const local = social(prompt);
   if (local.kind === "react" && !(options.social ?? true)) return { kind: "silent" };
-  if (local.kind !== "decide") return local;
+  if (local.kind !== "decide" && !(local.kind === "clarify" && options.context)) return local;
   const now = Date.now();
   const fact = publicAnswer(prompt, now);
   if (fact.kind === "reply") return fact;
