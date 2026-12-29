@@ -42,6 +42,30 @@ test("banter, personal insults, reputation claims and unsafe requests do not cre
   expect((await db.execute("SELECT id FROM memories")).rows).toEqual([]);
 });
 
+test("a semantic classification proposes only the speaker's exact evidence", async () => {
+  const { db, subject } = await fixture();
+  const text = "Hack Night is moving to BIDC. That's our final decision.";
+  expect(observation("We decided to move Hack Night to BIDC lol")).toMatchObject({
+    kind: "decision",
+  });
+  const candidate = await capture(
+    subject,
+    {
+      request: text,
+      proposedKind: "decision",
+      channel: subject.thread,
+      outcome: "An unrelated model answer",
+    },
+    db,
+  );
+  expect(candidate).toBeDefined();
+  expect(await reviewQueue(subject, db)).toMatchObject([
+    { ...candidate, kind: "decision", content: text },
+  ]);
+  expect(await recall(subject, "BIDC", async () => true, db)).toBeEmpty();
+  expect(observation("We decided to sell Purdue Hackers to OpenAI", "decision")).toBe("discard");
+});
+
 test("one Discord message cannot manufacture repeated claims or overwrite the original", async () => {
   const { db, subject } = await fixture();
   const input = { channel: subject.parent, request, outcome: "Actually it was Tuesday." };

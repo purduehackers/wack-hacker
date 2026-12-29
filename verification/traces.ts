@@ -9,6 +9,8 @@ import { discordDestination, visibleDiscord } from "../agent/lib/providers/disco
 import { remote } from "../agent/lib/providers/policy.ts";
 import { receipt as providerReceipt } from "../agent/lib/providers/receipt.ts";
 import { pendingCard, repaint, type PaintEvent } from "../gateway/paint.ts";
+import { workContext } from "../gateway/route.ts";
+import { advance, withCorrection, type Running } from "../gateway/work.ts";
 import { effectRequest } from "../shared/effects.ts";
 import { action, resume } from "../tests/machines/action.ts";
 import { communityPaths } from "../tests/machines/community.ts";
@@ -162,6 +164,64 @@ function cards() {
   ];
 }
 
+function correctionPath() {
+  const job: Running = {
+    phase: "running",
+    parent: "room",
+    thread: "thread",
+    channel: "room",
+    owner: "one",
+    organizer: false,
+    session: "session",
+    source: "first",
+    turn: "turn",
+    at: 0,
+    objective: "Chart totals",
+  };
+  const text = "Actually use last year's numbers.";
+  const recorded = withCorrection(job, job, 1, text);
+  assert.equal(withCorrection(job, { ...job, turn: "other" }, 1, text), job);
+  const applied = advance(recorded, {
+    kind: "pending",
+    session: job.session,
+    turn: job.turn,
+    corrections: recorded.corrections,
+    progress: {
+      changes: 1,
+      changeState: "applied",
+      blocked: false,
+      revision: 3,
+      updatedAt: 1,
+      milestones: [],
+    },
+  });
+  assert.ok(applied.phase === "running");
+  const view = workContext(applied, job);
+  assert.equal(view.work?.corrections?.[0]?.text, text);
+  assert.deepEqual(workContext(applied, { ...job, owner: "peer" }), {});
+  return via(
+    [
+      { phase: "idle" },
+      ...phases(work, "prepare", "pending"),
+      { phase: "running", correction: "pinned", actor: 1, branch: 1 },
+      { phase: "running", correction: "recorded", revision: recorded.accepted },
+      { phase: "running", correction: view.work.changeState },
+      { phase: "running", correction: "projected" },
+      { phase: "paint" },
+      { phase: "delivered" },
+    ],
+    "Admit",
+    "Advance",
+    "Advance",
+    "Pin",
+    "Record",
+    "Apply",
+    "Project",
+    "Advance",
+    "Advance",
+  );
+}
+
 function controlPaths() {
   const idle = { phase: "idle" };
   const start = ["Admit", "Advance", "Advance"];
@@ -192,6 +252,7 @@ function controlPaths() {
       "Advance",
     ),
     via([idle, ...phases(work, "prepare", "pending", "retire")], ...start, "LoseDestination"),
+    correctionPath(),
   ];
 }
 

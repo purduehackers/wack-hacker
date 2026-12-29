@@ -10,7 +10,7 @@ import { capture } from "../lib/memory/capture.ts";
 
 const tool = defineTool({
   description:
-    "Propose a memory from the speaker's current message only when they explicitly ask to remember something, decide or commit. Supply the kind. The application uses the speaker's exact text. This returns a candidate for review, never verified knowledge.",
+    "Propose a memory from the speaker's current message when it conveys a settled decision, a concrete fix that worked, a personal commitment, or an explicit request to remember. Judge meaning regardless of wording or casual tone. Exclude hypotheticals, jokes, guesses and third-party characterizations. Supply the kind. The application uses the speaker's exact text. This returns a candidate for review, never verified knowledge.",
   inputSchema: z.strictObject({ kind: memoryKind }),
   async execute({ kind }, { session, abortSignal }) {
     const unavailable = { status: "unavailable" } as const;

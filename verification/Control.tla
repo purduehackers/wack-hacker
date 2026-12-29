@@ -101,10 +101,16 @@ Apply ==
   /\ bad' = (bad \/ task # 1)
   /\ UNCHANGED <<lease, admissions, phase, task, revision, actor, branch>>
 
+Project(reader) ==
+  /\ phase = "running" /\ correction \in {"recorded","applied"}
+  /\ (reader = 1 \/ Fault = "reader") /\ (task = 1 \/ Fault = "projection")
+  /\ correction' = "projected" /\ bad' = (bad \/ reader # 1 \/ task # 1)
+  /\ UNCHANGED <<lease, admissions, phase, task, revision, actor, branch>>
+
 Next ==
   \/ Restart \/ Admit(1) \/ Admit(2) \/ Advance \/ LoseDestination
   \/ Pin \/ ReplaceTask \/ CompetingAmendment \/ Record \/ Apply \/ Stop
-  \/ UNCHANGED vars
+  \/ Project(1) \/ Project(2) \/ UNCHANGED vars
 
 \* After the one handoff a worker keeps its lease. A continuously
 \* available worker eventually observes an Eve or Discord outcome.

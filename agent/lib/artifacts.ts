@@ -11,6 +11,7 @@ import { recheckCapability, sessionCapability } from "../../shared/access.ts";
 import { artifacts, staged, stageFiles, type OutputFile } from "../../shared/artifacts.ts";
 import { database } from "../../shared/database.ts";
 import { subject } from "../../shared/wire.ts";
+import { runNative, organizerComputer } from "./sandbox/native.ts";
 import { hash, workspaceScope } from "./sandbox/operation.ts";
 import { WorkspaceStore } from "./sandbox/store.ts";
 
@@ -19,10 +20,14 @@ export const publication = z.strictObject({
     .string()
     .max(512)
     .regex(
-      /^\/workspace\/(?:[\w-]+\/)*[\w-]{1,85}\.(?:txt|md|csv|json|png|jpg|jpeg|webp|gif|pdf|mp4|webm)$/iu,
+      /^\/(?:workspace|wack\/projects\/[\w][\w.-]{0,99})\/(?:[\w-]+\/)*[\w-]{1,85}\.(?:txt|md|csv|json|png|jpg|jpeg|webp|gif|pdf|mp4|webm)$/iu,
     ),
   sha256: z.hash("sha256"),
   description: z.string().trim().min(1).max(500),
+});
+
+export const virtualPublication = publication.extend({
+  filePath: publication.shape.filePath.startsWith("/workspace/"),
 });
 
 /** Never resolve links or take data from uploads, shell roots, other workspaces or the host. */
@@ -31,7 +36,7 @@ export async function workspaceFiles(
   session: string,
   db: Client,
 ) {
-  if (!publication.safeParse(input).success || !session) return [];
+  if (!virtualPublication.safeParse(input).success || !session) return [];
   const store = new WorkspaceStore(db);
   const key = workspaceScope(session);
   const pinned = await store.reference(key);
@@ -52,17 +57,57 @@ export function artifactSession(session: DynamicContext["session"]) {
 
 type Caller = Pick<ToolContext, "session" | "callId" | "abortSignal" | "toolName">;
 
+/** Use the same turn, workspace lock and delivery path for both kinds of file. */
+export async function publishArtifact(
+  input: z.output<typeof publication>,
+  ctx: Caller,
+  services?: Parameters<typeof runNative>[2],
+) {
+  const native = input.filePath.startsWith("/wack/projects/");
+  return prepareArtifact(
+    ctx,
+    async (db) => {
+      if (!publication.safeParse(input).success) return [];
+      if (!native) return workspaceFiles(input, ctx.session.id, db);
+      const [, , , project, ...parts] = input.filePath.split("/");
+      if (!project) return [];
+      const result = await runNative(
+        { task: { kind: "export", project, path: parts.join("/"), sha256: input.sha256 } },
+        ctx,
+        services ?? { db, recheck: recheckCapability },
+      );
+      if (
+        !("bytes" in result) ||
+        !Buffer.isBuffer(result.bytes) ||
+        hash(result.bytes) !== input.sha256
+      )
+        return [];
+      return [
+        {
+          name: posix.basename(input.filePath),
+          description: input.description,
+          bytes: result.bytes,
+        },
+      ];
+    },
+    services?.db,
+    services?.recheck,
+    native,
+  );
+}
+
 /** A staged result proves only that the gateway can fetch the file, never Discord delivery. */
 export async function prepareArtifact(
   ctx: Caller,
   create: (db: Client) => Promise<OutputFile[]>,
   db = database(),
   check = recheckCapability,
+  native = false,
 ) {
   const unavailable = { status: "unavailable" } as const;
   const { session, toolName, abortSignal } = ctx;
   const current = session.auth.current;
-  const workspace = toolName === "publish_artifact";
+  const workspace = native ? "native" : toolName === "publish_artifact";
   if (
     !db ||
     !current ||
@@ -82,14 +127,18 @@ export async function prepareArtifact(
     !abortSignal.aborted &&
     artifactSession(session) &&
     (!workspace ||
-      (sessionCapability(session.auth, "workspace.virtual") &&
-        (await check(current, "workspace.virtual")))) &&
+      (native
+        ? !!organizerComputer(session.auth) &&
+          (await check(current, "workspace.native")) &&
+          (await check(current, "organization.read"))
+        : sessionCapability(session.auth, "workspace.virtual") &&
+          (await check(current, "workspace.virtual")))) &&
     (await check(current, "public.create")) &&
     !abortSignal.aborted;
   if (!origin || !session.id || !session.turn.id || !(await eligible())) return unavailable;
   const files = await Result.tryPromise(() => create(db));
   if (Result.isError(files) || !files.value.length || !(await eligible())) return unavailable;
-  const identity = { ...origin, session: session.id, turn: session.turn.id, workspace };
+  const identity = { ...origin, session: session.id, turn: session.turn.id, workspace } as const;
   const saved = await Result.tryPromise(() => stageFiles(db, identity, ctx.callId, files.value));
   if (Result.isError(saved) || Result.isError(saved.value)) return unavailable;
   return saved.value.value;

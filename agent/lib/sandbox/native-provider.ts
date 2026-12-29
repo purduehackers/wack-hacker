@@ -4,6 +4,7 @@ import { Writable } from "node:stream";
 import type { Sandbox } from "@vercel/sandbox";
 import { Result } from "better-result";
 
+import { maxBytes } from "../../../shared/artifacts.ts";
 import { InvalidInput } from "./failure.ts";
 import type { NativeProgram } from "./native-program.ts";
 
@@ -19,6 +20,7 @@ interface Session {
   routes: Sandbox["routes"];
   timeout: number;
   update: ReturnType<Sandbox["currentSession"]>["update"];
+  readFileToBuffer: ReturnType<Sandbox["currentSession"]>["readFileToBuffer"];
   writeFiles: ReturnType<Sandbox["currentSession"]>["writeFiles"];
   runCommand(
     spec: NativeProgram & {
@@ -238,7 +240,11 @@ export async function openNative(
         if (program.input) await session.writeFiles([program.input], { signal });
       }
       if (signal.aborted) return { status: "denied" } as const;
-      return execute(session, program, signal, false);
+      const result = await execute(session, program, signal, false);
+      if (!program.output || result.status !== "completed" || result.exitCode !== 0) return result;
+      const bytes = await session.readFileToBuffer({ path: program.output }, { signal });
+      if (!bytes?.length || bytes.length > maxBytes) return { status: "unavailable" } as const;
+      return { ...result, bytes };
     },
     async stop() {
       const stopped = await session.stop({ signal: AbortSignal.timeout(15_000) });

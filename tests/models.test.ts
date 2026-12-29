@@ -44,7 +44,7 @@ const coverage = new Map([
       "confirmed",
     ],
   ],
-  ["Control", ["delivered", "uncertain", "retired", "retired"]],
+  ["Control", ["delivered", "uncertain", "retired", "retired", "delivered"]],
   [
     "Effect",
     [
@@ -95,7 +95,7 @@ const requiredSteps = new Map([
       "Claim Dispatch Confirm Legacy",
     ],
   ],
-  ["Control", ["Pin Stop Advance", "LoseDestination"]],
+  ["Control", ["Pin Stop Advance", "LoseDestination", "Pin Record Apply Project Advance Advance"]],
   [
     "Effect",
     [
@@ -157,6 +157,8 @@ const witnesses = {
   Control: {
     lease: "Admit",
     duplicate: "Admit Admit",
+    reader: "Pin Record Project",
+    projection: "Pin Record ReplaceTask Project",
     actor: "Pin Record",
     branch: "Pin Record",
     task: "Pin ReplaceTask Record",

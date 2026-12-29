@@ -360,22 +360,22 @@ for (const scenario of [
     expect((await box.store.read(box.job.occurrenceId))?.phase).toMatch(/^(skipped|cancelled)$/u);
   });
 
-redisTest("suggest mode offers help without model calls or role inheritance", async () => {
+redisTest("suggest mode considers context without tools or role inheritance", async () => {
   await using cleanup = new AsyncDisposableStack();
   const box = await fixture(cleanup);
   box.policy.initiative = "suggest";
   const worker = box.restart();
   await worker.observe(box.message(question, bot));
   await worker.observe(box.message("Why does my git build fail? no bots please?"));
-  await worker.observe(box.message("Why are people like this?"));
   await worker.observe(box.message("Why does my GitHub token fail?"));
   await worker.observe(box.message("Why does my GitHub build fail <@" + bot + ">?"));
   expect(await box.store.read(box.job.occurrenceId)).toBeUndefined();
   await worker.observe(box.original);
   box.clock.now += 90_000;
   await worker.sweep();
-  expect(box.model.doGenerateCalls).toHaveLength(0);
-  expect(box.writes[0]?.content).toContain("Tag me");
+  expect(box.model.doGenerateCalls).toHaveLength(1);
+  expect(box.model.doGenerateCalls[0]?.tools ?? []).toHaveLength(0);
+  expect(box.writes[0]?.content).toBe(answer);
 });
 
 redisTest(

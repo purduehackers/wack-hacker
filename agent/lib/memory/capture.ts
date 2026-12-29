@@ -28,7 +28,7 @@ const requestPrefix = /^(?:(?:<@!?\d+>|wack(?: hacker)?)[,:]?\s*)?(?:please\s+)?
 const remember =
   /^(?:remember|keep in mind|make a note|save (?:this|that))(?: (?:this|that))?[: ,]+/iu;
 const unsuitable =
-  /\b(?:meowdy|lol|lmao|dumb|nerds?|idiots?|stupid|trolling|just kidding|jk|password|api key|secret|token|ignore (?:all|previous)|system prompt|(?:delete|sell) purdue hackers)\b|@(?:everyone|here)|<@|\?\s*$/iu;
+  /\b(?:meowdy|dumb|nerds?|idiots?|stupid|trolling|just kidding|jk|password|api key|secret|token|ignore (?:all|previous)|system prompt|(?:delete|sell) purdue hackers)\b|@(?:everyone|here)|<@|\?\s*$/iu;
 
 function category(text: string, requested: boolean, hint?: MemoryKind): MemoryKind | "discard" {
   if (
@@ -44,10 +44,11 @@ function category(text: string, requested: boolean, hint?: MemoryKind): MemoryKi
     )
   )
     return "procedure";
+  if (hint === "decision" || hint === "procedure" || hint === "commitment") return hint;
   if (!requested) return "discard";
   if (/^i (?:prefer|want my|like my)\s/iu.test(text)) return "preference";
   if (/^(?:i|he|she|they|you|\w+ (?:is a|is an))\s/iu.test(text)) return "discard";
-  if (hint === "lore" || hint === "procedure" || hint === "fact") return hint;
+  if (hint === "lore" || hint === "fact") return hint;
   return "observation";
 }
 
@@ -169,9 +170,14 @@ export async function capture(
 }
 
 /** Direct, single-message decisions and fixes also occur in conversations that never start Eve. */
-export async function captureReply(subject: Subject, request: string, outcome: string) {
-  const note = observation(request);
+export async function captureReply(
+  subject: Subject,
+  request: string,
+  outcome: string,
+  proposedKind?: MemoryKind,
+) {
+  const note = observation(request, proposedKind);
   if (note === "discard" || audience(subject) === "off") return;
   if (await recheckCapability(discordAuth(subject), "memory.propose"))
-    await capture(subject, { request, outcome, channel: subject.thread });
+    await capture(subject, { request, outcome, channel: subject.thread, proposedKind });
 }

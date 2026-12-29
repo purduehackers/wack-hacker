@@ -46,6 +46,10 @@ export const amendment = active.extend({
   text: z.string().trim().min(1).max(2000),
 });
 export type Amendment = z.output<typeof amendment>;
+export const corrections = z
+  .array(z.strictObject({ revision: z.int().positive(), text: amendment.shape.text }))
+  .max(12);
+export type Corrections = z.output<typeof corrections>;
 
 /** All action details stay in the server record. The button carries only its opaque identifier. */
 export const approval = z.strictObject({
@@ -118,6 +122,7 @@ export const response = z.discriminatedUnion("kind", [
     session: z.string(),
     turn: z.string().optional(),
     approval: approval.optional(),
+    corrections: corrections.optional(),
     question: question.optional(),
     progress: progress.optional(),
   }),

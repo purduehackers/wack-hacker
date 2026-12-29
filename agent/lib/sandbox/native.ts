@@ -7,7 +7,7 @@ import { z } from "zod";
 import { recheckCapability, sessionCapability } from "../../../shared/access.ts";
 import { database } from "../../../shared/database.ts";
 import { channelPolicy, discordId } from "../../../shared/policy.ts";
-import { nativeProgram, nativeRequest, type NativeTask } from "./native-program.ts";
+import { nativeExport, nativeProgram, nativeRequest, type NativeTask } from "./native-program.ts";
 import { openNative, type NativeTarget } from "./native-provider.ts";
 import { bindComputer, reserveNative, settleNative, type NativeOperation } from "./native-store.ts";
 import { hash } from "./operation.ts";
@@ -48,6 +48,7 @@ function permitted(task: NativeTask, auth: Auth, target?: NativeTarget) {
   const current = organizerComputer(auth);
   if (!target || current?.name !== target.name || current.audience !== target.audience)
     return false;
+  if (task.kind === "export") return sessionCapability(auth, "public.create");
   if (task.kind === "list" || task.kind === "read") return true;
   return (
     sessionCapability(auth, "organization.draft") &&
@@ -98,15 +99,18 @@ async function execute(job: Job, session: string, services: Services) {
 
 /** Recheck the caller after startup and again before releasing potentially restricted output. */
 export async function runNative(
-  input: z.output<typeof nativeRequest>,
+  input: z.output<typeof nativeRequest> | { task: z.output<typeof nativeExport> },
   ctx: Caller,
   services: Services,
 ) {
   const { session, callId, toolName } = ctx;
   const { auth } = session;
-  const task = nativeRequest.safeParse(input).data?.task;
+  const task =
+    toolName === "publish_artifact"
+      ? nativeExport.safeParse(input.task).data
+      : nativeRequest.safeParse(input).data?.task;
   if (
-    toolName !== "native" ||
+    (toolName !== "native" && toolName !== "publish_artifact") ||
     !callId ||
     !session.id ||
     !session.turn.id ||

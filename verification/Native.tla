@@ -20,7 +20,7 @@ Contend ==
   /\ UNCHANGED <<phase, member, same, runs, saved, violation>>
 
 Revoke ==
-  /\ phase = "running" /\ member /\ member' = FALSE
+  /\ phase \in {"running","completed"} /\ member /\ member' = FALSE
   /\ UNCHANGED <<phase, same, active, runs, saved, violation>>
 
 Dispatch ==
@@ -50,8 +50,16 @@ Retry ==
   /\ runs' = IF Fault = "replay" THEN runs+1 ELSE runs
   /\ UNCHANGED <<phase, member, same, active, saved, violation>>
 
+Export ==
+  /\ phase = "completed"
+  /\ \E intact \in BOOLEAN:
+      /\ phase' = IF (intact \/ Fault = "digest") /\ (member \/ Fault = "audience")
+                  THEN "attached" ELSE "withheld"
+      /\ violation' = (violation \/ (phase' = "attached" /\ (~member \/ ~intact)))
+  /\ UNCHANGED <<member, same, active, runs, saved>>
+
 Advance == Reserve \/ Dispatch \/ Decline \/ Snapshot \/ Lose
-Next == Advance \/ Revoke \/ Contend \/ Retry \/ UNCHANGED vars
+Next == Advance \/ Export \/ Revoke \/ Contend \/ Retry \/ UNCHANGED vars
 Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ WF_vars(Advance)
 Safe == ~violation /\ runs <= 1 /\ active <= 1 /\ (phase = "completed" => saved)

@@ -10,7 +10,7 @@ import { database } from "./database.ts";
 import { discordId } from "./policy.ts";
 import type { Subject } from "./wire.ts";
 
-const maxBytes = 8_000_000;
+export const maxBytes = 8_000_000;
 const inlineLimit = 1_048_576;
 const file = z.strictObject({
   name: z
@@ -22,7 +22,8 @@ const file = z.strictObject({
 });
 export const fileSummary = file.pick({ name: true, size: true });
 const storedFile = file.extend({ id: z.hash("sha256"), fingerprint: z.hash("sha256") });
-const receipt = storedFile.extend({ group: z.hash("sha256"), workspace: z.boolean() });
+const workspace = z.union([z.boolean(), z.literal("native")]);
+const receipt = storedFile.extend({ group: z.hash("sha256"), workspace });
 const batch = z
   .array(receipt)
   .min(1)
@@ -37,7 +38,8 @@ export const staged = z.strictObject({ status: z.literal("staged"), files: batch
 const coordinate = z.string().min(1).max(256);
 export const artifacts = z.strictObject({ session: coordinate, turn: coordinate, files: batch });
 export type Artifacts = z.output<typeof artifacts>;
-type Scope = Subject & Pick<Artifacts, "session" | "turn"> & { workspace: boolean };
+type Scope = Subject &
+  Pick<Artifacts, "session" | "turn"> & { workspace: z.output<typeof workspace> };
 export interface OutputFile {
   name: string;
   description: string;
@@ -251,10 +253,17 @@ export async function deliveryFiles(
   const scope = binding(job, manifest);
   if (!scope || !db || !artifacts.safeParse(manifest).success) return unavailable();
   const auth = discordAuth(job);
-  const workspace = manifest.files.some((entry) => entry.workspace);
+  const origins = manifest.files.map((entry) => entry.workspace);
+  const virtual = origins.includes(true);
+  const native = origins.includes("native");
   const current = async () =>
     (await recheck(auth, "public.create")) &&
-    (!workspace || (await recheck(auth, "workspace.virtual")));
+    (!virtual || (await recheck(auth, "workspace.virtual"))) &&
+    (!native ||
+      (job.organizer &&
+        job.parent === process.env.WACK_ORGANIZER_SANDBOX_CHANNEL_ID &&
+        (await recheck(auth, "workspace.native")) &&
+        (await recheck(auth, "organization.read"))));
   const result = await Result.tryPromise(async () => {
     if (!(await current())) return unavailable();
     const uploads = [];

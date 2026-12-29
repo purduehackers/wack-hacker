@@ -2,6 +2,7 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { maxBytes } from "../../../shared/artifacts.ts";
 import { InvalidInput } from "./failure.ts";
 import { hash, workspaceScope } from "./operation.ts";
 import { type WorkspaceStore } from "./store.ts";
@@ -35,12 +36,23 @@ export function organizerRequest(draft: boolean, imports: boolean) {
   if (!draft) return z.strictObject({ task: z.union(reads) });
   return imports ? nativeRequest : z.strictObject({ task: z.union([...reads, work]) });
 }
-export type NativeTask = z.output<typeof nativeRequest>["task"];
+// Internal read for publish_artifact. A model never receives the file bytes.
+export const nativeExport = z.strictObject({
+  kind: z.literal("export"),
+  project,
+  path: z
+    .string()
+    .max(512)
+    .regex(/^(?:[\w-]+\/)*[\w-]+\.\w+$/u),
+  sha256: digest,
+});
+export type NativeTask = z.output<typeof nativeRequest>["task"] | z.output<typeof nativeExport>;
 export interface NativeProgram {
   cwd?: string;
   args: string[];
   input?: { path: string; content: Buffer };
   work?: boolean;
+  output?: string;
 }
 
 function rejected() {
@@ -107,6 +119,12 @@ export async function nativeProgram(task: NativeTask, session: string, store: Wo
       return Result.ok(
         program('test -f "$1" && test ! -L "$1" && head -c 16384 -- "$1"', task.filename),
       );
+    case "export": {
+      const path = cwd + "/" + task.path;
+      const inspect =
+        'test "$(realpath -e -- "$1")" = "$1" && test -f "$1" && test ! -x "$1" && test "$(stat -c %s -- "$1")" -le "$2"';
+      return Result.ok({ ...program(inspect, path, String(maxBytes)), output: path });
+    }
     case "import": {
       const data = await artifact(store, session, task);
       if (Result.isError(data)) return data;

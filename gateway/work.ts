@@ -6,7 +6,7 @@ import { artifacts } from "../shared/artifacts.ts";
 import { historySource } from "../shared/history.ts";
 import { memoryRef } from "../shared/memory.ts";
 import { progress } from "../shared/progress.ts";
-import { operation, question, response, subject } from "../shared/wire.ts";
+import { corrections, operation, question, response, subject } from "../shared/wire.ts";
 import type { Ledger } from "./ledger.ts";
 import type { Settings } from "./settings.ts";
 
@@ -55,6 +55,7 @@ export const work = z.discriminatedUnion("phase", [
     prompt: question.shape.id.optional(),
     session: z.string(),
     accepted: z.int().optional(),
+    corrections: corrections.optional(),
     turn: z.string().optional(),
   }),
   snapshot.extend({
@@ -92,6 +93,30 @@ export function owned(records: Work[], thread: string, owner: string) {
     (item): item is Running =>
       item.phase === "running" && item.thread === thread && item.owner === owner,
   );
+}
+
+/** Store only the confirmed revision of the requester's own running turn. */
+export function withCorrection(
+  job: Running,
+  target: Pick<Running, "session" | "source" | "owner" | "turn">,
+  revision: number,
+  text: string,
+) {
+  if (
+    job.session !== target.session ||
+    job.source !== target.source ||
+    job.owner !== target.owner ||
+    !target.turn ||
+    (job.turn && job.turn !== target.turn) ||
+    Math.max(job.accepted ?? 0, job.corrections?.at(-1)?.revision ?? 0) >= revision
+  )
+    return job;
+  return {
+    ...job,
+    turn: target.turn,
+    accepted: revision,
+    corrections: [...(job.corrections ?? []).slice(-11), { revision, text }],
+  };
 }
 
 /** A correction must keep its original target even when a daemon restarts. */
@@ -167,6 +192,10 @@ function pending(
   result: Extract<z.output<typeof response>, { kind: "pending" }>,
 ): Ready | Running {
   if (job.phase === "running" && !sameTurn(job, result)) return job;
+  const previous = job.phase === "running" ? job.corrections : undefined;
+  const current = result.corrections;
+  const changes =
+    (current?.at(-1)?.revision ?? 0) >= (previous?.at(-1)?.revision ?? 0) ? current : previous;
   return {
     ...target,
     phase: "running",
@@ -177,6 +206,7 @@ function pending(
         ? result.question?.id
         : undefined,
     accepted: job.phase === "running" ? job.accepted : undefined,
+    ...(changes?.length && { corrections: changes }),
   };
 }
 

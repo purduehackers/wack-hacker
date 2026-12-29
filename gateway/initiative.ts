@@ -43,7 +43,6 @@ const usage = z.strictObject({
   spent: z.array(z.string().max(128)),
 });
 const hour = 3_600_000;
-const offer = "I can help debug this. Tag me with what you tried and the error you're seeing.";
 const project =
   "What are you building this week? Share a screenshot or a blocker someone here could help with.";
 const permissions = [
@@ -383,7 +382,12 @@ export class Initiative {
       this.#plans()[job.destinationId]?.optOuts ?? [],
     );
     const { text, discussion } = found instanceof Object ? found : { text: found, discussion: "" };
-    if (text && job.routineId === "unanswered-help" && (calendar || nightQuestion.test(text))) {
+    if (
+      text &&
+      job.routineId === "unanswered-help" &&
+      this.#policy(job.destinationId).initiative === "assist" &&
+      (calendar || nightQuestion.test(text))
+    ) {
       const research = await checkedNight(room, this.#now());
       return research
         ? { text, channel: room.id, research, discussion }
@@ -410,11 +414,6 @@ export class Initiative {
     }
     if (!ambient(message, this.#client.user.id)) return;
     const policy = this.#policy(destinationId);
-    if (
-      policy.initiative === "suggest" &&
-      !/\b(?:help|stuck|fails?|failing|errors?|broken|debug|trouble)\b/iu.test(message.content)
-    )
-      return;
     const [job] = deferHelp(
       {
         destinationId,
@@ -469,15 +468,13 @@ export class Initiative {
     if (evidence.prompt && job.routineId === "reminder" && policy.environment === "organizer")
       content = await scheduledText(evidence.text, job.scheduledAt, this.#model, evidence.research);
     if (job.routineId === "unanswered-help" && !evidence.research) {
-      const prepared =
-        policy.initiative === "suggest"
-          ? offer
-          : await assistance(
-              evidence.text,
-              evidence.discussion ?? "",
-              policy.environment === "organizer",
-              this.#model,
-            );
+      const prepared = await assistance(
+        evidence.text,
+        evidence.discussion ?? "",
+        policy.environment === "organizer",
+        this.#model,
+        policy.initiative === "suggest",
+      );
       if (prepared instanceof Object) {
         content = (await checkedNight(room, this.#now())) ?? "";
         evidence.research = content;

@@ -168,7 +168,7 @@ async function includeChanges(ctx: HarnessRequestContext) {
       { id: run.runId },
     );
   }
-  return selected.map(({ correction, text }) => ({ correction, text }));
+  return selected.map(({ revision, text }) => ({ revision: revision + 1, text }));
 }
 
 async function background(ctx: HarnessRequestContext) {
@@ -242,12 +242,14 @@ export const updates = defineHarness({
         { id: "projection-" + turn.id },
       );
     }
+    const revisions = await includeChanges(ctx);
     const task = turns(ctx.view).find((item) => item.turnId === turn.id);
     const work =
       task &&
       currentWork(
         z.string().max(6000).safeParse(turn.metadata?.request).data ?? "",
         project(ctx.view, task, changes(ctx.view, session.id, turn.id)),
+        revisions,
       );
     const current = messages.findLastIndex((part) => part.role === "user");
     if (current >= 0)
@@ -263,11 +265,10 @@ export const updates = defineHarness({
             environment: { capabilities: capabilities(auth), knowledge: relevant, ...work },
           }),
       });
-    const revisions = await includeChanges(ctx);
     if (!revisions.length) return { ...request, messages };
     const content =
-      "My corrections to this request, oldest first. Keep completed work. Check any uncertain result before a retry.\n" +
-      JSON.stringify(revisions).replaceAll("<", "\\u003c");
+      "Apply my accepted corrections in environment.work.corrections, oldest first. Keep completed work. Check uncertain results before retrying." +
+      (work && current >= 0 ? "" : JSON.stringify(revisions).replaceAll("<", "\\u003c"));
     return { ...request, messages: [...messages, { role: "user", content }] };
   },
 });

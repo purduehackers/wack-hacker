@@ -51,6 +51,7 @@ import {
   latest,
   pin,
   remember,
+  withCorrection,
   type Work,
   type Received,
   type Ready,
@@ -321,16 +322,11 @@ export class Discord {
     if (receipt.kind !== "amended" || receipt.revision !== revision + 1)
       return answer(job, "I couldn't apply that change to the original task.");
     const row = (await this.#pending()).find((item) => item.job.source === live.source);
-    if (
-      row?.job.phase === "running" &&
-      row.job.turn === live.turn &&
-      (row.job.accepted ?? 0) < receipt.revision
-    )
-      await this.#ledger.replace(
-        live.source,
-        row.raw,
-        JSON.stringify({ ...row.job, accepted: receipt.revision }),
-      );
+    if (row?.job.phase === "running") {
+      const amended = withCorrection(row.job, op, receipt.revision, text);
+      if (amended !== row.job)
+        await this.#ledger.replace(live.source, row.raw, JSON.stringify(amended));
+    }
     return answer(job, "I saved that change for the next step.");
   }
 
@@ -577,11 +573,13 @@ export class Discord {
     if (decision.kind === "silent") return "ignore" as const;
     if (decision.kind === "react") {
       await message.react(decision.emoji);
+      if (!job.implicit && !job.fragments?.length)
+        void this.#track(captureReply(subject, text, decision.emoji, decision.observation));
       return "ignore" as const;
     }
     if (decision.kind !== "work") {
       if (decision.kind === "reply" && !job.implicit && !job.fragments?.length)
-        void this.#track(captureReply(subject, text, decision.text));
+        void this.#track(captureReply(subject, text, decision.text, decision.observation));
       const reply = answer(
         job,
         decision.text,

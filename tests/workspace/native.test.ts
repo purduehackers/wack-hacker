@@ -7,6 +7,7 @@ import { panic, Result } from "better-result";
 import { emptySessionView } from "eve/events";
 import { z } from "zod";
 
+import { publishArtifact, publication } from "../../agent/lib/artifacts.ts";
 import { nativeRequest, organizerRequest } from "../../agent/lib/sandbox/native-program.ts";
 import { type openNative } from "../../agent/lib/sandbox/native-provider.ts";
 import { reconcileNative, retireComputer } from "../../agent/lib/sandbox/native-store.ts";
@@ -16,6 +17,7 @@ import { WorkspaceStore } from "../../agent/lib/sandbox/store.ts";
 import native from "../../agent/tools/native.ts";
 import { dynamicEvaluate } from "../../node_modules/eve/dist/src/dynamic/definition.js";
 import { discordAuth } from "../../shared/access.ts";
+import { deliveryFiles } from "../../shared/artifacts.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { organizer, pilot, usePolicyFixture } from "../policy-fixture.ts";
 
@@ -42,6 +44,7 @@ const policy = {
     "workspace.native",
     "organization.read",
     "organization.draft",
+    "public.create",
     "workspace.virtual",
   ],
 };
@@ -79,7 +82,12 @@ function caller(callId = "invoke", current = organizer) {
 async function fixture() {
   const db = createClient({ url: "file::memory:" });
   clients.push(db);
-  for (const migration of ["0002_workspace_receipts", "0006_native", "0007_native_lifecycle"]) {
+  for (const migration of [
+    "0002_workspace_receipts",
+    "0006_native",
+    "0007_native_lifecycle",
+    "0012_artifacts",
+  ]) {
     const url = join(import.meta.dir, "../../migrations/", migration + ".sql");
     await db.executeMultiple(await Bun.file(url).text());
   }
@@ -92,6 +100,9 @@ async function fixture() {
     networkPolicy: "deny-all",
     timeout: 60_000,
     async update() {},
+    async readFileToBuffer() {
+      return Buffer.from("image");
+    },
     async writeFiles() {},
     async runCommand(spec) {
       calls.push(spec);
@@ -150,6 +161,46 @@ test("discovery requires storage with an allowed, unsteered principal", async ()
   expect(await discover({ ...state, session: { ...state.session, auth } })).toBe(wireNull);
   delete process.env.TURSO_AUTH_TOKEN;
   expect(await discover(state)).toBe(wireNull);
+});
+
+test("a native file reaches only its authorized Discord answer with the same hash", async () => {
+  const services = await fixture();
+  const source = "100000000000000009";
+  const ctx = caller("publish");
+  const publish = {
+    ...ctx,
+    toolName: "publish_artifact",
+    session: { ...ctx.session, turn: { ...ctx.session.turn, metadata: { source } } },
+  };
+  const input = {
+    filePath: "/wack/projects/demo/output/thumbnail.png",
+    sha256: hash(Buffer.from("image")),
+    description: "Poster",
+  };
+  expect(
+    publication.safeParse({ ...input, filePath: "/wack/projects/demo/../private.png" }).success,
+  ).toBe(false);
+  const saved = await publishArtifact(input, publish, services);
+  if (saved.status !== "staged") return panic("File not staged");
+  expect(JSON.stringify(saved)).not.toContain("image");
+  const manifest = { files: saved.files, session: ctx.session.id, turn: ctx.session.turn.id };
+  const origin = { ...pilot, source };
+  const sent = await deliveryFiles(origin, manifest, services.db, services.recheck);
+  expect(sent.isOk() && sent.value[0]?.attachment.toString()).toBe("image");
+  expect(
+    (
+      await deliveryFiles(origin, manifest, services.db, async (_, c) => c !== "workspace.native")
+    ).isErr(),
+  ).toBe(true);
+  expect(
+    (
+      await publishArtifact(
+        { ...input, sha256: "a".repeat(64) },
+        { ...publish, callId: "different" },
+        services,
+      )
+    ).status,
+  ).toBe("unavailable");
 });
 
 test("disposable commands always start clean, offline VMs and cannot replay", async () => {

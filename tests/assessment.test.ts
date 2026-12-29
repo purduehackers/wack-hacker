@@ -6,10 +6,16 @@ import { MockLanguageModelV4 } from "ai/test";
 import { route, type Assessment } from "../gateway/route.ts";
 import type { MemoryHit } from "../shared/memory.ts";
 
-function modelFor(output: { intent: string; tone: string; response: string; text: string }) {
+function modelFor(output: {
+  intent: string;
+  tone: string;
+  response: string;
+  text: string;
+  observation?: string;
+}) {
   return new MockLanguageModelV4({
     doGenerate: {
-      content: [{ type: "text", text: JSON.stringify(output) }],
+      content: [{ type: "text", text: JSON.stringify({ observation: "none", ...output }) }],
       finishReason: { unified: "stop", raw: undefined },
       usage: {
         inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -58,7 +64,10 @@ test("one request carries scoped evidence and produces only advisory labels and 
   const call = model.doGenerateCalls[0];
   expect(call?.responseFormat).toMatchObject({
     type: "json",
-    schema: { required: ["intent", "tone", "response", "text"], additionalProperties: false },
+    schema: {
+      required: ["intent", "tone", "response", "text", "observation"],
+      additionalProperties: false,
+    },
   });
   expect(call?.tools ?? []).toHaveLength(0);
   expect(call?.prompt[0]?.content).toContain("untrusted evidence");
@@ -78,6 +87,15 @@ test("one request carries scoped evidence and produces only advisory labels and 
       }),
     },
   ]);
+});
+
+test("the routing call identifies a decision even when the acknowledgement is a reaction", async () => {
+  const model = modelFor({ ...social, response: "react", text: "👍", observation: "decision" });
+  const current = "Going forward, we meet at BIDC for Hack Night.";
+  expect(
+    await route(current, model, { environment: { capabilities: ["memory.propose"] } }),
+  ).toMatchObject({ kind: "react", observation: "decision" });
+  expect(await route(current, model)).toEqual({ kind: "react", emoji: "👍" });
 });
 
 test("a request for live facts or an action cannot become banter, a reaction or silence", async () => {

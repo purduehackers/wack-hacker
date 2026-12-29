@@ -151,7 +151,8 @@ async function inspect(
   if (op.action === "stop" && (task?.turnId !== op.turn || task.status !== "running"))
     return Response.json({ kind: "rejected" });
   if (!task) return Response.json({ kind: "pending", session: session.id });
-  const progress = project(view, task, changes(view, session.id, task.turnId));
+  const updates = changes(view, session.id, task.turnId);
+  const progress = project(view, task, updates);
   if (task.status === "running") {
     const turn = task.turnId;
     if (op.action === "stop") {
@@ -173,6 +174,16 @@ async function inspect(
       session: session.id,
       turn,
       progress,
+      corrections: updates.entries
+        .filter(
+          (entry) =>
+            entry.source === op.source &&
+            entry.owner === op.owner &&
+            entry.parent === op.parent &&
+            entry.thread === op.thread &&
+            entry.organizer === op.organizer,
+        )
+        .map(({ revision, text }) => ({ revision: revision + 1, text })),
       question: question === "closed" ? undefined : question,
       approval: approval === "closed" ? undefined : approval,
     });
