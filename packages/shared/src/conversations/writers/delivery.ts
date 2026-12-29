@@ -440,9 +440,10 @@ export class DeliveryWriter {
    * every later fence compares against — and the render target is written in the
    * same step, because a delivery with nowhere to paint has nothing to say.
    */
-  async enqueue(payload: MessagePayload): Promise<void> {
+  async enqueue(payload: MessagePayload): Promise<boolean> {
     const delivery: DeliveryPayload = { ...payload, dispatchId: crypto.randomUUID() };
-    await this.redis.eval(
+    return evalFlag(
+      this.redis,
       ENQUEUE,
       [
         pendingKey(payload.continuationKey),

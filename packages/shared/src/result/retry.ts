@@ -17,6 +17,10 @@
  * about the cause.
  */
 
+import { setTimeout as delay } from "node:timers/promises";
+
+import { Result } from "better-result";
+
 import { isRetryable, retryAfterMs } from "../errors.ts";
 
 /**
@@ -34,6 +38,35 @@ export interface RetryPolicy<E> {
     readonly delayMs: (error: E, context: { readonly attempt: number }) => number;
     readonly shouldRetry?: (error: E, context: { readonly attempt: number }) => boolean;
   };
+}
+
+/**
+ * Retry operations that return a typed failure, including HTTP errors that fulfill fetch.
+ * Capture transport exceptions inside each attempt with `Result.tryPromise`.
+ * Cancellation during a delay preserves the last service error.
+ */
+export async function retryResult<T, E>(
+  run: (context: {
+    readonly attempt: number;
+    readonly signal?: AbortSignal;
+  }) => Promise<Result<T, E>>,
+  policy: RetryPolicy<NoInfer<E>>,
+): Promise<Result<T, E>> {
+  const { retry, signal } = policy;
+  const cancellation = signal ? { signal } : {};
+  for (let attempt = 1; ; attempt++) {
+    const context = { attempt, ...cancellation };
+    const result = await run(context);
+    if (Result.isOk(result) || !retry || attempt > retry.times || signal?.aborted) return result;
+    const { error } = result;
+    if (retry.shouldRetry && !retry.shouldRetry(error, context)) return result;
+    const waitMs = retry.delayMs(error, context);
+    const wait = await Result.tryPromise({
+      try: () => delay(waitMs, undefined, cancellation),
+      catch: () => error,
+    });
+    if (Result.isError(wait) || signal?.aborted) return result;
+  }
 }
 
 /**
