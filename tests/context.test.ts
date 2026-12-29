@@ -130,6 +130,32 @@ test("start live parent, thread and membership reads together before reading mes
   expect(box.members).toEqual([job.owner]);
 });
 
+test("check the exact live event in parallel and discard edits or revoked access", async () => {
+  await using box = fixture();
+  const request = { ...job, channel: thread, phase: "received" as const, at: Date.now() };
+  const trigger = entry(100, job.owner, thread);
+  const text = "<@" + bot + "> status";
+  box.add(trigger, text);
+  const cache = new Map(box.messages);
+  Object.assign(box.child.messages, { cache });
+  Object.assign(box.client.channels.cache, { get: () => box.child });
+  const pending = loadRequest(box.client, request);
+  expect(box.channels).toEqual([parent, thread]);
+  expect(box.fetched).toEqual([job.source]);
+  const loaded = await pending;
+  if (Result.isError(loaded) || loaded.value === "ignore") return panic("Expected live status");
+  expect(loaded.value.text).toBe("status");
+  expect(box.fetched).toHaveLength(1);
+  box.add(trigger, text, { editedTimestamp: Date.now() });
+  expect(await loadRequest(box.client, request)).toEqual(Result.ok("ignore"));
+  box.add(trigger, text);
+  box.denied.add(job.owner);
+  expect(await loadRequest(box.client, request)).toEqual(Result.ok("ignore"));
+  box.denied.clear();
+  box.messages.delete(job.source);
+  expect(Result.isError(await loadRequest(box.client, request))).toBe(true);
+});
+
 test("reuse only fresh intake checks for one request and recheck history permissions", async () => {
   await using box = fixture();
   const request = { ...job, phase: "received" as const, at: Date.now(), branch: job.source };

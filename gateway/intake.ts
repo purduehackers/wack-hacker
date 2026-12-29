@@ -212,9 +212,38 @@ export async function access(client: Client<true>, channel: string, parent: stri
   );
 }
 
+/** Revalidate only the exact gateway event while the access check runs.
+ * Never prefetch a fragment, an older quote or an event from a different room.
+ */
+function sourceRoom(client: Client<true>, job: Received | Ready) {
+  const defer = { kind: "defer" } as const;
+  if (job.phase !== "received" || job.fragments?.length || Date.now() - job.at > 2500) return defer;
+  const room = client.channels.cache.get(job.channel);
+  if (
+    !room ||
+    (room.type !== ChannelType.GuildText && room.type !== ChannelType.PublicThread) ||
+    room.guildId !== guildId ||
+    (room.type === ChannelType.GuildText ? room.id : room.parentId) !== job.parent
+  )
+    return defer;
+  const original = room.messages.cache.get(job.source);
+  if (!original || original.author?.id !== job.owner || original.channelId !== job.channel)
+    return defer;
+  return { kind: "active", room } as const;
+}
+
 /** Re-read the original messages. Edits must not replace a queued command or its attachments. */
 export async function loadRequest(client: Client<true>, job: Received | Ready) {
-  const scope = await refreshAccess(client, job.channel, job.parent, job.owner);
+  const active = sourceRoom(client, job);
+  const [scope, source] = await Promise.all([
+    refreshAccess(client, job.channel, job.parent, job.owner),
+    active.kind === "active" &&
+      Result.tryPromise(() =>
+        active.room.messages.fetch({ message: job.source, force: true, cache: false }),
+      ),
+  ]);
+  if (scope.isOk() && scope.value !== "ignore" && source && source.isErr())
+    return Result.err(source.error);
   return scope.andThenAsync((value) =>
     Result.tryPromise(async () => {
       if (value === "ignore") return value;
@@ -222,7 +251,11 @@ export async function loadRequest(client: Client<true>, job: Received | Ready) {
       const ids = [job.source, ...(job.fragments ?? [])];
       const reads = [];
       for (const id of ids)
-        reads.push(room.messages.fetch({ message: id, force: true, cache: false }));
+        reads.push(
+          id === job.source && source && source.isOk()
+            ? Promise.resolve(source.value)
+            : room.messages.fetch({ message: id, force: true, cache: false }),
+        );
       const messages = await Promise.all(reads);
       const first = messages[0];
       if (
