@@ -67,6 +67,43 @@ test("inline and thread replies contain only the answer or attachment notice", (
   }
 });
 
+test("a queued completion hides provider metadata without dropping message links or IDs", () => {
+  const digest = "af".repeat(32);
+  const result =
+    "Posted. See https://discord.com/channels/" +
+    task.parent +
+    "/" +
+    task.thread +
+    "/" +
+    task.source +
+    " or search for " +
+    task.source +
+    ".";
+  const receipt = "discord:message:" + task.source;
+  for (const suffix of [
+    "Receipt: " + receipt,
+    "\n**Receipt:** `" + receipt + "`.",
+    "(provider_receipt: discord:audit:" + task.source + ")",
+    "discord:topic:" + task.parent + ":" + digest,
+    "discord:grant:" + task.owner + ":" + task.source + ":" + digest,
+    "Provider receipt ID: " + digest,
+    "Receipt: " + digest.slice(0, 32) + ":4",
+  ])
+    expect(paint(result + " " + suffix, task.source, false).content).toBe(result);
+  expect(paint(receipt, task.source, true).content).toBe("Ask for status to check the result.");
+  const checksum = "SHA-256: " + digest;
+  expect(paint(checksum, task.source, true).content).toBe(checksum);
+});
+
+test("receipt metadata is removed before selecting a message or attachment", () => {
+  const footer = "\nReceipt: discord:message:" + task.source;
+  const exact = "a".repeat(2000);
+  expect(paint(exact + footer, task.source, true).content).toBe(exact);
+  expect(paint(exact + "b" + footer, task.source, false).files).toEqual([
+    { name: "wack.md", attachment: Buffer.from(exact + "b") },
+  ]);
+});
+
 test("the answer fits a single send, even across a surrogate pair or long code block", () => {
   const full = "a".repeat(1999) + "🥁";
   expect(paint("a".repeat(2000), task.source, true).content?.length).toBe(2000);

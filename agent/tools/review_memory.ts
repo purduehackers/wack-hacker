@@ -3,6 +3,7 @@ import { Result } from "better-result";
 import { defineDynamic, defineTool } from "eve/tools";
 
 import { recheckCapability } from "../../shared/access.ts";
+import { receiptOutput } from "../../shared/receipt.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { actionStore } from "../lib/actions.ts";
 import { reviewer, reviewSession, verifyMemory } from "../lib/memory-interaction.ts";
@@ -67,6 +68,10 @@ const tool = defineTool({
         )
         .map(({ id, revision, kind }) => ({ id, revision, kind })),
     } as const;
+  },
+  toModelOutput(output) {
+    if ("candidates" in output) return { type: "json", value: output };
+    return receiptOutput(output);
   },
 });
 

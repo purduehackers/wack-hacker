@@ -604,6 +604,34 @@ rehearsal(
   },
 );
 
+rehearsal(
+  "a temporary Discord permission failure preserves the prepared reply across restart",
+  async () => {
+    await using box = await fixture("organizer");
+    using cleanup = new DisposableStack();
+    const denied = spyOn(access, "discordRead").mockImplementation(async (_path, unavailable) => {
+      unavailable?.();
+      return {};
+    });
+    cleanup.defer(() => denied.mockRestore());
+    const audience = spyOn(access, "recheckAudience")
+      .mockImplementationOnce(async (_auth, read) => {
+        await read?.("/users/@me");
+        return false;
+      })
+      .mockResolvedValue(true);
+    cleanup.defer(() => audience.mockRestore());
+    await box.say(ray, ping + "Any synth workshop ideas?");
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(box.paints).toHaveLength(0);
+    await box.restart();
+    await box.cycle();
+    expect(box.paints).toHaveLength(1);
+    expect(box.model.doGenerateCalls).toHaveLength(1);
+    expect(audience).toHaveBeenCalledTimes(2);
+  },
+);
+
 rehearsal("an explicit save in an ephemeral channel never promises a durable memory", async () => {
   await using box = await fixture();
   await box.say(ray, ping + "remember that my workshop is in room 4");

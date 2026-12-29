@@ -3,6 +3,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 
 import { sessionCapability } from "../../shared/access.ts";
 import { effect } from "../../shared/effects.ts";
+import { receiptOutput } from "../../shared/receipt.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { actionStore } from "../lib/actions.ts";
 import {
@@ -50,6 +51,7 @@ const tool = defineTool({
   execute(input, ctx) {
     return effectReceipt(ctx.session, ctx.callId, input, ctx.abortSignal);
   },
+  toModelOutput: receiptOutput,
 });
 
 export default defineDynamic(({ session }) =>

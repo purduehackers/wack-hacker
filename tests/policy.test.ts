@@ -1,5 +1,5 @@
 /** @fileoverview Exercise Eve discovery and fresh Discord permissions without a real guild or provider. */
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 import { panic } from "better-result";
 import type { DynamicContext } from "eve/connections";
@@ -363,6 +363,32 @@ test("permission service errors, missing tokens and concurrent policy changes de
     }),
   ).toBe(false);
   expect(await discordRead("//other.example")).toEqual({});
+});
+
+test("bounded permission reads separate temporary unavailability from denial", async () => {
+  process.env.DISCORD_BOT_TOKEN = "fixture";
+  using cleanup = new DisposableStack();
+  const read = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response("", { status: 429, headers: { "Retry-After": "0.001" } }))
+    .mockResolvedValueOnce(Response.json({ id: bot }))
+    .mockResolvedValueOnce(new Response("", { status: 403 }))
+    .mockResolvedValueOnce(new Response("", { status: 429, headers: { "Retry-After": "10" } }))
+    .mockResolvedValueOnce(new Response("", { status: 503 }))
+    .mockRejectedValueOnce(new Error("network"));
+  cleanup.defer(() => read.mockRestore());
+  let failures = 0;
+  const retry = () => {
+    failures++;
+  };
+  expect(await discordRead("/users/@me", retry)).toEqual({ id: bot });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(await discordRead("/users/@me", retry)).toEqual({});
+  expect(failures).toBe(0);
+  for (const count of [1, 2, 3]) {
+    expect(await discordRead("/users/@me", retry)).toEqual({});
+    expect(failures).toBe(count);
+  }
+  expect(read).toHaveBeenCalledTimes(6);
 });
 
 function context(current: SessionAuthContext): DynamicContext {

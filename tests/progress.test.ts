@@ -15,6 +15,7 @@ import { workContext } from "../gateway/route.ts";
 import { guildId } from "../shared/access.ts";
 import { memoryLimits } from "../shared/memory.ts";
 import { progress as schema } from "../shared/progress.ts";
+import { receiptOutput } from "../shared/receipt.ts";
 import { wireNull } from "../shared/wire.ts";
 import { pilot } from "./policy-fixture.ts";
 
@@ -163,6 +164,23 @@ test("a proposal and an approved action each require their own committed receipt
   expect(milestone({ ...call, name: "review_memory", state: "failed", error }).state).toBe(
     "unknown",
   );
+});
+
+test("only the persisted result can prove the mutation after Eve projects its status", () => {
+  for (const [name, providerReceipt] of [
+    ["organizer_action", "discord:message:100000000000000123"],
+    ["reminder", "af".repeat(16) + ":4"],
+    ["review_memory", "af".repeat(32)],
+  ] as const) {
+    const output = { status: "confirmed", providerReceipt };
+    const projected = receiptOutput(output);
+    expect(projected).toEqual({ type: "json", value: { status: "confirmed" } });
+    expect(milestone(completed(name, output)).state).toBe("confirmed");
+    expect(milestone(completed(name, projected.value)).state).toBe("unknown");
+  }
+  expect(receiptOutput({ status: "failed" }).value.status).toBe("failed");
+  expect(receiptOutput({ status: "unknown" }).value.status).toBe("unknown");
+  expect(receiptOutput({ status: "confirmed" }).value.status).toBe("unknown");
 });
 
 test("listing pending memory references can only confirm a read", () => {

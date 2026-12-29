@@ -14,8 +14,21 @@ export function retryable(firstAttempt: number, now: number): boolean {
   return now >= firstAttempt && now - firstAttempt < 90_000;
 }
 
+const discordReceipt =
+  /[(*`"]{0,6}(?:\b(?:provider[ _-]?)?receipt(?:[ _-]?id)?[*`":= \t]*)?\bdiscord:(?:(?:message|audit):\d{17,20}|(?:topic|grant:\d{17,20}):\d{17,20}:[a-f0-9]{64})\b[)*`"]{0,6}\.?/giu;
+const actionReceipt =
+  /[(*`"]{0,6}\b(?:provider[ _-]?)?receipt(?:[ _-]?id)?[*`":= \t]*(?:[a-f0-9]{64}|[a-f0-9]{32}:\d{1,10})\b[)*`"]{0,6}\.?/giu;
+
+/** Replies queued before a deployment may still contain a bare provider receipt. */
+function answerBody(text: string) {
+  const body = text.replaceAll(discordReceipt, "").replaceAll(actionReceipt, "");
+  if (body === text) return text;
+  return body.trim() || "Ask for status to check the result.";
+}
+
 /** A long result stays complete, including any code fences and source URLs. */
-export function paint(text: string, source: string, replyHere: boolean): MessageCreateOptions {
+export function paint(answer: string, source: string, replyHere: boolean): MessageCreateOptions {
+  const text = answerBody(answer);
   const options: MessageCreateOptions = {
     allowedMentions: { parse: [], repliedUser: false },
     nonce: source,

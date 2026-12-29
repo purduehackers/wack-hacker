@@ -14,6 +14,7 @@ import { recall, stillVisible } from "../agent/lib/memory/recall.ts";
 import {
   capabilities,
   discordAuth,
+  discordRead,
   organizerRole,
   recheckAudience,
   recheckCapability,
@@ -482,7 +483,9 @@ export class Discord {
       const winner = await this.#paths.reserve(parent, branch.id, source);
       if (winner !== source) return "retry" as const;
     }
-    if (subject.organizer && !(await recheckAudience(discordAuth(subject)))) {
+    const audience = await this.#audience(subject);
+    if (audience === "retry") return "retry" as const;
+    if (audience === "denied") {
       if (branch) await this.#paths.release(parent, branch.id, source);
       return "ignore" as const;
     }
@@ -635,17 +638,28 @@ export class Discord {
       );
   }
 
-  async #audience(job: Final) {
+  /** Keep the fenced job on a temporary read failure. A denied grant still retires it. */
+  async #audience(job: Subject & { audit?: boolean | undefined }) {
+    if (!job.organizer && !job.audit) return "allowed";
     const auth = discordAuth(job);
-    return job.audit
-      ? recheckCapability(auth, "organization.read")
-      : !job.organizer || recheckAudience(auth);
+    let transient = false;
+    const read = (path: string) =>
+      discordRead(path, () => {
+        transient = true;
+      });
+    const verified = job.audit
+      ? await recheckCapability(auth, "organization.read", read)
+      : await recheckAudience(auth, read);
+    if (verified) return "allowed";
+    return transient ? "retry" : "denied";
   }
 
   async #visible(job: Final, raw: string) {
     const auth = discordAuth(job);
     // Attachment downloads may take time. Refresh the audience again after the download.
-    if (job.artifacts && !(await this.#audience(job))) {
+    const audience = job.artifacts ? await this.#audience(job) : "allowed";
+    if (audience === "retry") return false;
+    if (audience === "denied") {
       await this.#finish(job.source, raw, job.attempt ? "uncertain" : "retired");
       return false;
     }
@@ -813,10 +827,11 @@ export class Discord {
     if (job.phase === "running" && this.#interactions.waiting(job)) return "retry";
     const [allowed, audience] = await Promise.all([
       this.#allowed(job),
-      job.phase === "paint" && !job.artifacts ? this.#audience(job) : true,
+      job.phase === "paint" && !job.artifacts ? this.#audience(job) : "allowed",
     ]);
     if (Result.isError(allowed)) return unavailable(allowed.error.cause) ? "retire" : "retry";
-    return allowed.value && audience ? "resume" : "retire";
+    if (!allowed.value || audience === "denied") return "retire";
+    return audience === "retry" ? "retry" : "resume";
   }
 
   async #step(job: Work, raw: string): Promise<void> {

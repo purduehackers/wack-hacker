@@ -4,6 +4,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 
 import { recheckCapability, sessionCapability } from "../../shared/access.ts";
 import { database } from "../../shared/database.ts";
+import { receiptOutput } from "../../shared/receipt.ts";
 import {
   reminderInput,
   reminderScope,
@@ -58,6 +59,10 @@ const tool = defineTool({
     const result = await Result.tryPromise(() => listReminders(db, target, Date.now()));
     if (Result.isError(result) || ctx.abortSignal.aborted) return denied;
     return { status: "listed", reminders: result.value } as const;
+  },
+  toModelOutput(output) {
+    if ("reminders" in output) return { type: "json", value: output };
+    return receiptOutput(output);
   },
 });
 

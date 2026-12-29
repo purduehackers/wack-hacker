@@ -1,4 +1,6 @@
 /** @fileoverview Eve authenticates the speaker. Discord owns current membership and visibility. */
+import { setTimeout } from "node:timers/promises";
+
 import { Result } from "better-result";
 import type { DynamicContext } from "eve/connections";
 import type { SessionAuthContext } from "eve/context";
@@ -95,7 +97,7 @@ export function sessionCapability(auth: Session, name: Capability): boolean {
 export type DiscordReader = (path: string) => Promise<unknown>;
 
 /** Authorization headers must never follow a redirect or reach a caller-selected origin. */
-export async function discordRead(path: string): Promise<unknown> {
+export async function discordRead(path: string, unavailable?: () => void): Promise<unknown> {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
   if (
     !token ||
@@ -105,16 +107,31 @@ export async function discordRead(path: string): Promise<unknown> {
   )
     return {};
   const result = await Result.tryPromise(async (): Promise<unknown> => {
-    const response = await fetch("https://discord.com/api/v10" + path, {
+    const signal = AbortSignal.timeout(4000);
+    const url = "https://discord.com/api/v10" + path;
+    const options = {
       headers: { authorization: "Bot " + token },
-      signal: AbortSignal.timeout(4000),
+      signal,
       redirect: "error",
       cache: "no-store",
-    });
+    } as const;
+    let response = await fetch(url, options);
+    const seconds = Number(response.headers.get("Retry-After"));
+    if (response.status === 429 && seconds > 0 && seconds <= 3) {
+      await response.body?.cancel();
+      await setTimeout(Math.ceil(seconds * 1000), undefined, { signal });
+      response = await fetch(url, options);
+    }
+    if (response.status === 429 || response.status >= 500 || response.status === 408) {
+      unavailable?.();
+      console.warn("Discord permission read deferred", response.status);
+    }
     if (!response.ok) return {};
     return response.json();
   });
-  return Result.isOk(result) ? result.value : {};
+  if (Result.isOk(result)) return result.value;
+  unavailable?.();
+  return {};
 }
 
 const bits = z
