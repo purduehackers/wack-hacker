@@ -80,6 +80,11 @@ function agentFor(store: ConversationStore) {
     console.error(`startup aborted: ${messageOf(parsed.error)}`);
     process.exit(1);
   }
+  consoleReporter.emit({
+    op: "agent.routing.configured",
+    status: "ok",
+    attributes: { current: parsed.value.current, legacy: parsed.value.legacy },
+  });
   return createRoutedAgentClient({ store, secret, config: parsed.value });
 }
 

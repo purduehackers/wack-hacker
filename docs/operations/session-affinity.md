@@ -4,7 +4,17 @@ With only `AGENT_URL`, the bot can send unbound work directly to one agent.
 Drain that pair before replacing it. For open conversations on Eve 0.31.3,
 the bridge keeps each session, approval and child stream on its own runtime.
 
-## Prepare the two projects
+## Single-project releases
+
+Production runs on `wack-hacker-v2` from `main`. For a new agent build,
+verify its immutable origin and identity with the authenticated
+`/discord/execution` probe. Add it to `AGENT_EXECUTION_TARGETS`, set
+`current` and `legacy` to that same deployment ID, then redeploy the
+supervisor. Verify the active gateway's `agent.routing.configured` event
+and check the release smoke test. Keep earlier targets in the same project
+while conversations or dispatches still reference them.
+
+## Historical bridge for Eve 0.31.3
 
 1. Keep the original Workflow project on Eve 0.31.3. Apply
    [the legacy bridge](legacy-session-affinity-0.31.patch) in a clean checkout

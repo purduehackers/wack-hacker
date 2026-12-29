@@ -3,6 +3,9 @@
  * Each control identifies the exact render revision that supplied its choices.
  */
 
+import { createHash } from "node:crypto";
+
+import { approvalPrompt } from "@repo/shared/approval";
 import { InvalidInput } from "@repo/shared/errors";
 import { sliceText } from "@repo/shared/text";
 import type {
@@ -13,6 +16,7 @@ import type {
 } from "@repo/shared/wire";
 import { Result } from "better-result";
 import type {
+  APIContainerComponent,
   APIActionRowComponent,
   APIButtonComponent,
   APIButtonComponentWithCustomId,
@@ -43,7 +47,10 @@ interface HitlView {
   readonly notice: string | undefined;
   /** The renderer posts a fresh message when the question changes. */
   readonly key: string | undefined;
-  readonly components: APIActionRowComponent<APIComponentInMessageActionRow>[];
+  readonly components: (
+    | APIContainerComponent
+    | APIActionRowComponent<APIComponentInMessageActionRow>
+  )[];
   /** Only an explicit request recipient may receive a Discord ping. */
   readonly mentionUserIds: readonly string[];
 }
@@ -141,6 +148,70 @@ function inputRows(
   return rows;
 }
 
+/** Keep long request IDs within the stored control key limit. */
+export function approvalKey(id: string): string {
+  return "approval:" + createHash("sha256").update(id).digest("base64url");
+}
+
+/** Old deployments keep their sessions. Interpret their redacted previews without exposing JSON. */
+export function permissionText(request: RenderInputRequest) {
+  if (!request.toolName || !/^Approve (?:[^?\n]+)\?$/iu.test(request.prompt.trim()))
+    return request.prompt;
+  return approvalPrompt(request.toolName, request.inputPreview);
+}
+
+function approvalCard(intent: RenderIntent, request: RenderInputRequest): APIContainerComponent {
+  const options = request.options ?? [];
+  const buttons: APIButtonComponentWithCustomId[] = [];
+  for (const id of ["deny", "approve"]) {
+    const index = options.findIndex((entry) => entry.id === id);
+    if (index === -1) continue;
+    buttons.push({
+      type: ComponentType.Button,
+      custom_id: inputCustomId(intent.dispatchId, intent.revision, 0, `o${index}`),
+      style: id === "deny" ? ButtonStyle.Secondary : ButtonStyle.Success,
+      label: id === "deny" ? "Cancel" : "Approve",
+    });
+  }
+  const lines = permissionText(request).split("\n").filter(Boolean);
+  if (request.approvalMode === "second-party")
+    lines.push(`-# Requires a different ${request.approverMinRole ?? "organizer"}.`);
+  return {
+    type: ComponentType.Container,
+    components: [
+      ...lines.map((content) => ({ type: ComponentType.TextDisplay as const, content })),
+      { type: ComponentType.ActionRow, components: buttons },
+    ],
+  };
+}
+
+/** Leave the accepted decision visible when Discord removes the buttons. */
+export function approvalReceipt(receipt?: {
+  readonly prompt: string;
+  readonly approved: boolean;
+  readonly userId: string;
+}): APIContainerComponent {
+  if (receipt === undefined)
+    return {
+      type: ComponentType.Container,
+      components: [{ type: ComponentType.TextDisplay, content: "Approval closed" }],
+    };
+  const action = (receipt.prompt.split("\n")[0] ?? "")
+    .replace(/^Allow Wack Hacker to /u, "")
+    .replace(/\?$/u, "")
+    .replace(/^[a-z]/u, (first) => first.toUpperCase());
+  return {
+    type: ComponentType.Container,
+    accent_color: receipt.approved ? 0x248046 : 0xda373c,
+    components: [
+      {
+        type: ComponentType.TextDisplay,
+        content: `${action} · ${receipt.approved ? "Approved" : "Cancelled"} by <@${receipt.userId}>`,
+      },
+    ],
+  };
+}
+
 /** Lead with the recipient, quote the question, then show any tool details. */
 function publicInputNotice(request: RenderInputRequest): string {
   const approving = request.kind === "tool-approval";
@@ -179,7 +250,10 @@ export function renderHitl(intent: RenderIntent): HitlView {
   const rows: APIActionRowComponent<APIComponentInMessageActionRow>[] = [];
   const mentionUserIds: string[] = [];
 
-  if (request !== undefined) {
+  const card =
+    request?.kind === "tool-approval" &&
+    ["approve", "deny"].every((id) => request.options?.some((o) => o.id === id));
+  if (request !== undefined && !card) {
     // A second-party approval can come from anyone who holds the required role.
     if (request.approvalMode !== "second-party") mentionUserIds.push(request.recipientUserId);
     notices.push(publicInputNotice(request));
@@ -210,6 +284,15 @@ export function renderHitl(intent: RenderIntent): HitlView {
     } else {
       rows.push({ type: ComponentType.ActionRow, components: [button] });
     }
+  }
+
+  if (card && request) {
+    return {
+      key: approvalKey(request.requestId),
+      components: [approvalCard(intent, request), ...rows],
+      notice: undefined,
+      mentionUserIds: [],
+    };
   }
 
   // Keep the same message while the set of requested connections stays the same.

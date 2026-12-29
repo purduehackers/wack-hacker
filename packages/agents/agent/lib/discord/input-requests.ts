@@ -1,5 +1,6 @@
-/** @fileoverview Discord controls need the original approval policy and a redacted preview of the tool input. */
+/** @fileoverview Resolve the original tool call before rendering a direct or relayed Discord approval. */
 
+import { approvalPrompt, approvalLabel } from "@repo/shared/approval";
 import { InvalidInput, type Transient, Unauthenticated } from "@repo/shared/errors";
 import { Result } from "@repo/shared/result";
 import { sliceText } from "@repo/shared/text";
@@ -12,35 +13,46 @@ import {
 } from "eve/events";
 import { z } from "zod";
 
+import { payload } from "../../subagents/cms/lib/client.ts";
+import { roleMembers, membersOf } from "../../subagents/discord/lib/role-members.ts";
+import { providerInput } from "../policy/approval-copy.ts";
 import type { ApprovalPolicyStore } from "../policy/approval-record.ts";
-import { isString, type JsonObject, type JsonValue } from "../serialization.ts";
 import type { DiscordChannelState } from "./state.ts";
-
-const SENSITIVE_INPUT_KEY = /secret|token|password|credential|api_key|auth|^value$/iu;
-
-function isJsonObject(value: JsonValue): value is JsonObject {
-  return z.util.isObject(value) && !Array.isArray(value);
-}
 
 function visiblePrompt(value: string): string {
   const prompt = sliceText(value.trim(), 2_000);
   return prompt === "" ? "Input required." : prompt;
 }
 
-function redactInput(value: JsonValue, depth = 0): JsonValue {
-  if (depth >= 6) return "[truncated]";
-  if (isString(value)) return sliceText(value, 500);
-  if (Array.isArray(value)) return value.slice(0, 20).map((item) => redactInput(item, depth + 1));
-  if (!isJsonObject(value)) return value;
+/** Never trust a proposed member count or a guessed event name. */
+async function permissionQuestion(tool: string, input: unknown) {
+  const name = tool.split("__").at(-1);
+  if (name === "assign_role" || name === "remove_role") {
+    const selected = roleMembers.safeParse(providerInput(input));
+    if (!selected.success) return approvalPrompt(tool, input);
+    const ids = membersOf(selected.data);
+    const people = ids.length === 1 ? "<@" + ids[0] + ">" : "**" + ids.length + "** members";
+    const role = "<@&" + selected.data.role_id + ">";
+    const action =
+      name === "assign_role"
+        ? "give the " + role + " role to " + people
+        : "remove the " + role + " role from " + people;
+    return approvalPrompt(tool, input, action);
+  }
+  if (name !== "publish_event" && name !== "unpublish_event" && name !== "delete_event")
+    return approvalPrompt(tool, input);
+  const event = z.object({ id: z.union([z.string(), z.number()]) }).safeParse(input);
+  if (!event.success) return approvalPrompt(tool, input);
 
-  return Object.fromEntries(
-    Object.entries(value)
-      .slice(0, 30)
-      .map(([key, item]) => [
-        sliceText(key, 128),
-        SENSITIVE_INPUT_KEY.test(key) ? "[redacted]" : redactInput(item, depth + 1),
-      ]),
-  );
+  const record = await payload.findByID({ collection: "events", id: event.data.id });
+  const label = Result.isOk(record) ? approvalLabel(record.value.name) : undefined;
+  const verb =
+    name === "delete_event"
+      ? "permanently delete"
+      : name === "publish_event"
+        ? "publish"
+        : "unpublish";
+  return approvalPrompt(tool, input, verb + " " + (label ? "**" + label + "**" : "the event"));
 }
 
 function renderOption(option: InteractionOption): RenderInputOption {
@@ -125,11 +137,7 @@ async function renderRequest(
     rendered.approverMinRole = policy.value.minApproverRole;
   }
   rendered.toolName = sliceText(action.name, 256);
-  if (action.input !== undefined) {
-    const preview = JSON.stringify(redactInput(action.input), undefined, 2);
-    if (preview !== "{}")
-      rendered.inputPreview = sliceText(preview.replaceAll("```", "` ` `"), 2_000);
-  }
+  rendered.prompt = await permissionQuestion(action.name, action.input);
   return Result.ok(rendered);
 }
 

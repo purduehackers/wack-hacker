@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./approval": "./src/approval.ts",
     "./bearer": "./src/bearer.ts",
     "./commit-overflow": "./src/commit-overflow.ts",
     "./commit-overflow/card": "./src/commit-overflow-card.ts",
