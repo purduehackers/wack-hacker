@@ -50,13 +50,13 @@ const SHADOW_TTL_SECONDS = RECORD_TTL_MS / 1_000;
 const EXPIRY_TURN_ID = "delivery-lease-lapsed";
 const RECOVERY_TURN_ID = "delivery-unacknowledged";
 
-const EXPIRY_TEXT = "I stopped working on this — it went quiet for too long without finishing.";
-const EXPIRY_FOOTER = "Send the message again to retry.";
+const EXPIRY_TEXT = "I timed out before I could finish.";
+const EXPIRY_FOOTER = "Check what went through, then resend anything I missed.";
 /** Exported because the bot renders the same notice when it refuses a delivery. */
 export const RECOVERY_TEXT =
-  "I couldn't safely finish starting this turn, so I stopped rather than risk running it twice.";
+  "I couldn't tell if your request started. I stopped to avoid running it twice.";
 export const RECOVERY_FOOTER =
-  "React ✅ to this message to reset the conversation before retrying, or start a new thread.";
+  "React ✅ here to reset the conversation or start a new thread. Check what went through before retrying.";
 
 /**
  * Recover messages if the reset barrier expires before commit.

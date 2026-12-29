@@ -55,6 +55,14 @@ function intent(secondParty: boolean): RenderIntent {
   };
 }
 
+test("approval notices name the person or role that can decide", () => {
+  const direct = renderHitl(intent(false));
+  expect(direct.notice).toBe(`<@${requesterId}>, I need your approval.\n> Approve operation?`);
+  const other = renderHitl(intent(true));
+  expect(other.notice).toBe("A different organizer needs to approve this.\n> Approve operation?");
+  expect(other.mentionUserIds).toEqual([]);
+});
+
 function discordFixture(secondParty: boolean) {
   const client = new Client({ intents: [] });
   const organizer = DISCORD_IDS.roles.ORGANIZER;

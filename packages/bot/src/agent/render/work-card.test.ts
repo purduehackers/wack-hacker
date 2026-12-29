@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { renderProjectionSchema, type TaskControl } from "@repo/shared/conversations";
+import {
+  RECOVERY_FOOTER,
+  renderProjectionSchema,
+  type TaskControl,
+} from "@repo/shared/conversations";
 import { stored } from "@repo/shared/json";
 import type { RenderIntent, RenderTarget } from "@repo/shared/wire";
 
@@ -190,11 +194,7 @@ test("clipped code examples close before the full-result hint without changing t
 });
 
 test("recovery and cancellation instructions survive diagnostic filtering", () => {
-  expect(
-    publicFooter(
-      "React ✅ to this message to reset the conversation before retrying, or start a new thread.",
-    ),
-  ).toContain("React ✅");
+  expect(publicFooter(RECOVERY_FOOTER)).toContain("React ✅");
   expect(publicFooter("Send the message again to retry.")).toBe("Send the message again to retry.");
   expect(publicFooter("Stopped at your request.")).toBe("Stopped at your request.");
   expect(publicFooter("`abc123` · 12.0s · 10 tokens")).toBeUndefined();

@@ -145,11 +145,10 @@ function inputRows(
 function publicInputNotice(request: RenderInputRequest): string {
   const approving = request.kind === "tool-approval";
   const promptLength = approving ? 300 : 800;
-  const verb = approving ? "needs your approval" : "needs your input";
   const lead =
     request.approvalMode === "second-party"
-      ? `A different ${request.approverMinRole ?? "organizer"} ${verb.replace("your ", "")}`
-      : `<@${request.recipientUserId}> — ${verb}`;
+      ? `A different ${request.approverMinRole ?? "organizer"} needs to approve this.`
+      : `<@${request.recipientUserId}>, I need your ${approving ? "approval" : "input"}.`;
 
   const sections = [
     lead,
