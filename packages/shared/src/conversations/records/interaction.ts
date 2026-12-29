@@ -5,10 +5,12 @@
 
 import { z } from "zod";
 
+import { inputRequestId } from "../../formats.ts";
+
 const identity = {
   dispatchId: z.uuid(),
   renderRevision: z.int().positive(),
-  requestId: z.string().min(1).max(128),
+  requestId: inputRequestId,
   principalId: z.string().min(1).max(32),
   /** A hash of the answer, so freeform text stays out of a coordination record. */
   responseDigest: z.string().min(1).max(128),

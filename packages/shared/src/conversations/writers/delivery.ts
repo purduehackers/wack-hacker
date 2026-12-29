@@ -16,15 +16,21 @@ import {
   activeKey,
   AGENT_READY_SET_KEY,
   AGENT_RENDER_READY_SET_KEY,
+  AGENT_RENDER_WATCH_KEY,
   executionKey,
   parkedKey,
   pendingKey,
   QUEUE_INDEX_KEY,
   queueMember,
+  renderClaimKey,
   renderIntentKey,
   renderMember,
   renderOutcomeKey,
+  renderRepaintKey,
   renderTargetKey,
+  renderWatchKey,
+  renderWritesKey,
+  renderProjectionKey,
   resetKey,
   resetPendingKey,
   seenKey,
@@ -246,7 +252,9 @@ if record.sessionId ~= "" and record.sessionId ~= ARGV[2] then return -1 end
 if record.eveTurnId ~= ARGV[4] then return -1 end
 redis.call("DEL", KEYS[1], KEYS[2])
 redis.call("SREM", KEYS[5], ARGV[5])
-if redis.call("LLEN", KEYS[3]) == 0 then redis.call("SREM", KEYS[4], ARGV[5]) end
+if redis.call("LLEN", KEYS[3]) == 0 and redis.call("LLEN", KEYS[7]) == 0 then
+  redis.call("SREM", KEYS[4], ARGV[5])
+end
 return 1
 `;
 
@@ -258,9 +266,8 @@ local function announceFailure(intentKey, readySet, member, record, eveTurnId, t
   local revision = 1
   if currentRaw then
     local current = cjson.decode(currentRaw)
-    -- Already announced this exact ending: leave it alone so a repeated sweep
-    -- does not churn the revision and re-wake the renderer.
-    if current.phase == "failed" and current.eveTurnId == eveTurnId then return false end
+    -- A terminal answer may already be sealed on Discord.
+    if current.phase ~= "streaming" then return false end
     revision = tonumber(current.revision) + 1
   end
   local intent = {
@@ -291,11 +298,13 @@ if redis.call("GET", KEYS[2]) then return nil end
 local raw = redis.call("GET", KEYS[1])
 if not raw then return nil end
 local record = cjson.decode(raw)
-if not leaseAvailable(record.turn, ARGV[4]) then return nil end
+if record.dispatchId ~= ARGV[8] or not leaseAvailable(record.turn, ARGV[4]) then return nil end
 announceFailure(KEYS[3], KEYS[4], ARGV[6], record, ARGV[1], ARGV[2], ARGV[3], ARGV[7])
 redis.call("DEL", KEYS[1], KEYS[5])
 redis.call("SREM", KEYS[8], ARGV[5])
-if redis.call("LLEN", KEYS[6]) == 0 then redis.call("SREM", KEYS[7], ARGV[5]) end
+if redis.call("LLEN", KEYS[6]) == 0 and redis.call("LLEN", KEYS[9]) == 0 then
+  redis.call("SREM", KEYS[7], ARGV[5])
+end
 return record.deliveryRaw
 `;
 
@@ -308,12 +317,18 @@ if redis.call("GET", KEYS[2]) then return nil end
 local raw = redis.call("GET", KEYS[1])
 if not raw then return nil end
 local record = cjson.decode(raw)
-if record.phase ~= "recovery-required" then return nil end
+if record.dispatchId ~= ARGV[6] or record.phase ~= "recovery-required" then return nil end
 announceFailure(KEYS[3], KEYS[4], ARGV[4], record, ARGV[1], ARGV[2], ARGV[3], ARGV[5])
 if record.recoveryReported then return nil end
 record.recoveryReported = true
 writeRecord(KEYS[1], record)
 return record.deliveryRaw
+`;
+
+const UNADVERTISE = `
+-- delivery:unadvertise
+if redis.call("EXISTS", KEYS[1]) == 1 then return 0 end
+return redis.call("SREM", KEYS[2], ARGV[1])
 `;
 
 const BEGIN_RESET = `
@@ -332,6 +347,19 @@ local binding = redis.call("GET", KEYS[8])
 if binding then
   local valid, owner = pcall(cjson.decode, binding)
   if not valid or type(owner) ~= "table" or owner.generation ~= ARGV[1] or owner.sessionId then return 0 end
+end
+-- Invalidate both queued paints and leases already held by a renderer.
+local active = redis.call("GET", KEYS[3])
+if active then
+  local valid, record = pcall(cjson.decode, active)
+  if not valid or type(record) ~= "table" or record.dispatchId ~= ARGV[3] then return 0 end
+end
+if ARGV[3] ~= "" then
+  redis.call("SREM", KEYS[9], ARGV[4])
+  redis.call("DEL", KEYS[10], KEYS[11], KEYS[12], KEYS[13], KEYS[14])
+  redis.call("ZREM", KEYS[15], ARGV[4])
+  redis.call("EXPIRE", KEYS[16], tonumber(ARGV[5]))
+  redis.call("EXPIRE", KEYS[17], tonumber(ARGV[5]))
 end
 redis.call("DEL", KEYS[1], KEYS[3], KEYS[4])
 redis.call("SREM", KEYS[6], ARGV[2])
@@ -390,9 +418,10 @@ export class DeliveryWriter {
    * Deduplicate Discord retries by message ID. Store the new dispatch ID and
    * render target together so every delivery has a destination.
    */
-  async enqueue(payload: MessagePayload): Promise<void> {
+  async enqueue(payload: MessagePayload): Promise<boolean> {
     const delivery: DeliveryPayload = { ...payload, dispatchId: crypto.randomUUID() };
-    await this.redis.eval(
+    return evalFlag(
+      this.redis,
       ENQUEUE,
       [
         pendingKey(payload.continuationKey),
@@ -502,6 +531,7 @@ export class DeliveryWriter {
           QUEUE_INDEX_KEY,
           AGENT_READY_SET_KEY,
           renderOutcomeKey(parked.dispatchId),
+          resetPendingKey(parked.continuationKey),
         ],
         [
           parked.messageId,
@@ -548,6 +578,7 @@ export class DeliveryWriter {
         pendingKey(continuationKey),
         QUEUE_INDEX_KEY,
         AGENT_READY_SET_KEY,
+        resetPendingKey(continuationKey),
       ],
       [
         EXPIRY_TURN_ID,
@@ -557,6 +588,7 @@ export class DeliveryWriter {
         queueMember(continuationKey),
         renderMember(dispatchId),
         RENDER_TTL_SECONDS,
+        dispatchId,
       ],
     );
   }
@@ -580,6 +612,7 @@ export class DeliveryWriter {
         RECOVERY_FOOTER,
         renderMember(dispatchId),
         RENDER_TTL_SECONDS,
+        dispatchId,
       ],
     );
   }
@@ -618,7 +651,11 @@ export class DeliveryWriter {
 
   /** Remove a stale reconciliation entry when the parked marker disappears. */
   async unadvertise(continuationKey: string): Promise<void> {
-    await this.redis.srem(AGENT_READY_SET_KEY, queueMember(continuationKey));
+    await this.redis.eval(
+      UNADVERTISE,
+      [parkedKey(continuationKey), AGENT_READY_SET_KEY],
+      [queueMember(continuationKey)],
+    );
   }
 
   /**
@@ -626,6 +663,7 @@ export class DeliveryWriter {
    * from the shadow queue, in order.
    */
   async commitReset(continuationKey: string, resetId: string): Promise<boolean> {
+    const dispatchId = (await this.reader.read(continuationKey))?.dispatchId;
     return evalFlag(
       this.redis,
       COMMIT_RESET,
@@ -638,8 +676,27 @@ export class DeliveryWriter {
         QUEUE_INDEX_KEY,
         AGENT_READY_SET_KEY,
         executionKey(continuationKey),
+        AGENT_RENDER_READY_SET_KEY,
+        ...(dispatchId === undefined
+          ? []
+          : [
+              renderIntentKey(dispatchId),
+              renderClaimKey(dispatchId),
+              renderRepaintKey(dispatchId),
+              renderWritesKey(dispatchId),
+              renderWatchKey(dispatchId),
+              AGENT_RENDER_WATCH_KEY,
+              renderTargetKey(dispatchId),
+              renderProjectionKey(dispatchId),
+            ]),
       ],
-      [resetId, queueMember(continuationKey)],
+      [
+        resetId,
+        queueMember(continuationKey),
+        dispatchId ?? "",
+        dispatchId === undefined ? "" : renderMember(dispatchId),
+        RENDER_TTL_SECONDS,
+      ],
     );
   }
 }

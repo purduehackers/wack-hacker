@@ -70,10 +70,12 @@ not interpolate these strings themselves.
 | `agent:active:<continuationKey>`                     | JSON  | strict `DeliveryRecord`: phase, identity, three named leases | One claimed/active delivery                                                  |
 | `agent:reset:<continuationKey>`                      | value | reset UUID                                                   | Fences reset ownership and blocks old admissions                             |
 | `agent:parked:<continuationKey>`                     | JSON  | strict `ParkedPayload`                                       | Durable waiting/terminal marker for active delivery; bounded with its record |
-| `agent:render-target:<dispatchId>`                   | JSON  | immutable `RenderTarget`                                     | Bot-authored channel/requester/anchor authority; seven days from enqueue     |
+| `agent:render-target:<dispatchId>`                   | JSON  | immutable `RenderTarget`                                     | Bot-authored channel, requester and original anchor                          |
 | `agent:render-intent:<dispatchId>`                   | JSON  | latest strict `RenderIntent`                                 | Agent-authored desired Discord presentation                                  |
 | `agent:render-projection:<dispatchId>`               | JSON  | applied revision, anchor and overflow checkpoints            | Resume-safe materialized Discord state                                       |
 | `agent:render-claim:<dispatchId>`                    | value | claim token with lease                                       | One render worker at a time                                                  |
+| `agent:render-writes:<dispatchId>`                   | value | claim token and target                                       | Discord mutation awaiting a checkpoint                                       |
+| `agent:render-repaint:<dispatchId>`                  | value | `repaint` or `seal`                                          | Repeat an interrupted render or finalize it with Components V2               |
 | `agent:render-outcome:<dispatchId>`                  | value | `applied` or `discarded`                                     | Terminal visibility barrier                                                  |
 | `agent:hitl-claim:<dispatchId>`                      | JSON  | revision/request/interaction/status                          | First-winner bot forwarding claim                                            |
 | `agent:interaction-receipt:<interactionId>`          | JSON  | forwarding/accepted identity and response digest             | Agent-ingress idempotency and ambiguity recovery                             |
@@ -87,18 +89,19 @@ being interpreted as an arbitrary Redis key.
 
 ## Leases and retention
 
-| State                                 |              Duration | Consequence                                                                     |
-| ------------------------------------- | --------------------: | ------------------------------------------------------------------------------- |
-| Queue delivery lease                  |            30 seconds | Expired unconfirmed work is inspected for safe recovery, never blindly replayed |
-| Agent admission record                |            15 minutes | Covers long Eve acceptance while retaining an ambiguity fence                   |
-| Render worker claim                   | 45 seconds, renewable | A crashed painter can be reclaimed; stale worker checkpoints fail               |
-| Seen message IDs                      |                7 days | Gateway/deployment replay does not enqueue twice                                |
-| Render intent/projection/outcome data |                7 days | Restart and incident inspection can converge/reconstruct recent work            |
-| HITL claim                            |                7 days | Old component clicks remain recognizably stale/claimed                          |
-| Interaction receipt                   |                7 days | Same interaction can return its accepted acknowledgement                        |
-| Scheduled-fire accepted receipt       |                7 days | Dispatcher retry cannot admit the same occurrence twice                         |
-| Scheduled-fire forwarding claim       |             2 minutes | Failed/abandoned bot admission becomes retryable                                |
-| Recovery sweep                        |      every 15 seconds | HTTP callback loss adds latency, not data loss                                  |
+| State                           |              Duration | Consequence                                                                     |
+| ------------------------------- | --------------------: | ------------------------------------------------------------------------------- |
+| Queue delivery lease            |            30 seconds | Expired unconfirmed work is inspected for safe recovery, never blindly replayed |
+| Agent admission record          |            15 minutes | Covers long Eve acceptance while retaining an ambiguity fence                   |
+| Render worker claim             | 45 seconds, renewable | A crashed painter can be reclaimed; stale worker checkpoints fail               |
+| Seen message IDs                |                7 days | Gateway/deployment replay does not enqueue twice                                |
+| Settled render data             |                7 days | Supports restart and inspection after the final confirmed paint                 |
+| Unconfirmed Discord edits       |                7 days | Record an interrupted edit for takeover while the dispatch is recoverable       |
+| HITL claim                      |                7 days | Old component clicks remain recognizably stale/claimed                          |
+| Interaction receipt             |                7 days | Same interaction can return its accepted acknowledgement                        |
+| Scheduled-fire accepted receipt |                7 days | Dispatcher retry cannot admit the same occurrence twice                         |
+| Scheduled-fire forwarding claim |             2 minutes | Failed/abandoned bot admission becomes retryable                                |
+| Recovery sweep                  |      every 15 seconds | HTTP callback loss adds latency, not data loss                                  |
 
 Authorization challenges derive their TTL from provider expiration with bounded
 fallbacks; their index is cleaned as challenges complete.
@@ -223,6 +226,7 @@ ConversationFlow.sweepOnce()
 │     ├─ store.render.claim()
 │     ├─ loadWork(): intent + immutable target + projection
 │     ├─ createRenderer(...).write()
+│     │  ├─ store.render.renew() records the outstanding write
 │     │  ├─ Discord REST create/edit/delete
 │     │  └─ store.render.checkpoint() after visible effects
 │     ├─ optional turn-message index
@@ -240,11 +244,44 @@ anchor and overflow messages after effects, allowing a replacement process to
 continue without reposting already durable content. Losing the token reports
 `render lease was lost` and prevents stale completion.
 
-If a newer revision arrived while painting, `render.complete()` returns `newer`
-and the worker loops. Terminal success records `applied`. Unrecoverable malformed
-intent/target/projection or selected permanent 4xx paint failures record
-`discarded`, allowing the queue to progress without claiming the user saw a
-successful render. Until one exists, the reconciler reports
+Before a Discord mutation, Redis records the worker token and target, indexes
+the dispatch and clears its terminal outcome in the same operation that renews
+the lease. Each worker sends one mutation at a time. A successful checkpoint
+clears the reservation. Redis ignores every stale acknowledgement, including
+one that arrives after the dispatch leaves the queue.
+
+If a worker loses its lease with a content edit outstanding, the next claim
+sets a `seal` marker. That marker survives further streaming frames. The
+terminal renderer reads the original message flags once per attempt and
+converts the same ID to [Discord Components V2](https://docs.discord.com/developers/components/reference).
+It preserves the permalink and reactions. The answer moves to a Text Display
+alongside any controls and file components. Native embeds become text and
+links. Ordinary replies keep their existing format.
+
+The [Discord edit contract](https://docs.discord.com/developers/resources/message#edit-message)
+makes this transition one-way. The conversion clears the legacy content and
+embeds. A streaming preview always supplies nonempty content, which Discord
+rejects on a V2 message. A preview that reaches Discord first is overwritten
+by the conversion. This relies on Discord enforcing the format rule when the
+edit takes effect. It does not assume a maximum request duration.
+
+The bot verifies the returned ID and V2 flag before checkpointing. It retries
+an ambiguous conversion on the same ID. A lost acknowledgement cannot
+reopen the reply. Once the terminal render succeeds, the bot removes the
+reservation and repair marker. No message polling follows. Normal history
+expires in seven days. This retention period does not determine when an old
+edit becomes safe. The first sweeps migrate any old watches in batches of 32
+and restore expiration to previously persistent records.
+
+The 45-second lease controls takeover. The 30-second client timeout limits
+how long the client waits. Recovery needs access to the message history and
+permission to edit the bot's reply. New messages still use nonce deduplication.
+
+If a newer revision arrives during paint, `render.complete()` returns `newer`
+and the worker loops. Terminal success records `applied`. Unrecoverable
+malformed data or permanent 4xx failures record `discarded`, allowing the
+queue to progress without claiming the user saw a successful render. Until a
+terminal outcome exists, the reconciler reports
 `terminal Discord render is still pending` and does not advance.
 
 ## Human-in-the-loop flow

@@ -2,6 +2,18 @@ import { expect, test } from "bun:test";
 
 import { serializeEnvMetadata, serializeProjects, serializeTokenMetadata } from "./redaction.ts";
 
+test("a missing environment response still serializes to JSON", () => {
+  expect(serializeEnvMetadata(undefined)).toBe("null");
+});
+
+test("a missing token response still serializes to JSON", () => {
+  expect(serializeTokenMetadata(undefined)).toBe("null");
+});
+
+test("a missing project response still serializes to JSON", () => {
+  expect(serializeProjects(undefined)).toBe("null");
+});
+
 test("environment batches retain keys and failures without exposing any stored values", () => {
   const entry = {
     key: "DATABASE_URL",

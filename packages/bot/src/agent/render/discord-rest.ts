@@ -1,6 +1,8 @@
-/** Discord REST port backed by the gateway client's single rate-limit manager. */
+/** @fileoverview Discord REST port backed by the gateway client's single rate-limit manager. */
 
-import { UpstreamError } from "@repo/shared/errors";
+import { DISCORD_WRITE_TIMEOUT_MS } from "@repo/shared/conversations";
+import { Transient, UpstreamError } from "@repo/shared/errors";
+import { wireNull } from "@repo/shared/json";
 import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
 import { Result } from "better-result";
 import type {
@@ -9,7 +11,7 @@ import type {
   RESTPatchAPIChannelMessageJSONBody,
   RESTPostAPIChannelMessageJSONBody,
 } from "discord.js";
-import { ComponentType } from "discord.js";
+import { ComponentType, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { synchronizeAttachments, type ArtifactLoader } from "./attachments.ts";
@@ -22,6 +24,62 @@ type PostedMessage = Pick<APIMessage, "content" | "id">;
 
 /** The only fields this module reads back from a created message. */
 const postedMessageSchema = z.object({ id: z.string().min(1), content: z.string() });
+
+const flaggedMessage = z.object({ id: z.string(), flags: z.int().nonnegative().default(0) });
+
+/**
+ * IS_COMPONENTS_V2 cannot be unset. Discord requires content to be null on
+ * these messages, so an arbitrarily late legacy preview with text is invalid.
+ * https://docs.discord.com/developers/resources/message#edit-message
+ */
+function sealMessage(rest: RestClient) {
+  return async (
+    channelId: string,
+    messageId: string,
+    components: NonNullable<RESTPatchAPIChannelMessageJSONBody["components"]>,
+    beforeWrite: () => Promise<boolean>,
+  ): Promise<Result<undefined, DiscordError>> => {
+    const route = `/channels/${channelId}/messages/${messageId}` as const;
+    const response = await Result.tryPromise({
+      try: () => rest.get(route, { signal: AbortSignal.timeout(20_000) }),
+      catch: toDiscordError("read Discord message flags"),
+    });
+    if (Result.isError(response)) return response;
+    const previous = flaggedMessage.safeParse(response.value);
+    if (!previous.success || previous.data.id !== messageId) return invalidSeal();
+    const flags = previous.data.flags | MessageFlags.IsComponentsV2;
+    if (!(await beforeWrite())) return invalidSeal();
+    const body: RESTPatchAPIChannelMessageJSONBody = {
+      flags,
+      content: wireNull,
+      embeds: [],
+      components,
+      allowed_mentions: { parse: [] },
+    };
+    const edited = await Result.tryPromise({
+      try: () => rest.patch(route, { body, signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS) }),
+      catch: toDiscordError("finalize Discord reply"),
+    });
+    if (Result.isError(edited)) return edited;
+    const saved = flaggedMessage.safeParse(edited.value);
+    if (
+      !saved.success ||
+      saved.data.id !== messageId ||
+      !(saved.data.flags & MessageFlags.IsComponentsV2)
+    )
+      return invalidSeal();
+    return Result.ok(undefined);
+  };
+}
+
+function invalidSeal() {
+  return Result.err(
+    new Transient({
+      operation: "finalize Discord reply",
+      detail: "Unconfirmed Components V2 edit",
+    }),
+  );
+}
 
 /** Validate the unknown response before checkpointing a new message ID. */
 function readPostedMessage(created: unknown): Result<PostedMessage, DiscordError> {
@@ -57,7 +115,7 @@ function embedSync(rest: RestClient) {
       try: async () => {
         await rest.patch(`/channels/${channelId}/messages/${messageId}`, {
           body: { embeds },
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS),
         });
         return undefined;
       },
@@ -71,7 +129,7 @@ function messageDelete(rest: RestClient) {
     const result = await Result.tryPromise({
       try: () =>
         rest.delete(`/channels/${channelId}/messages/${messageId}`, {
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS),
         }),
       catch: toDiscordError("delete discord message"),
     });
@@ -87,6 +145,7 @@ function messageDelete(rest: RestClient) {
 /** Use the gateway client's rate limit manager for every render request. */
 export function createDiscordRest(rest: RestClient) {
   return {
+    sealMessage: sealMessage(rest),
     syncAttachments: attachmentSync(rest),
     setEmbeds: embedSync(rest),
     postMessage: async (
@@ -97,7 +156,7 @@ export function createDiscordRest(rest: RestClient) {
         try: () =>
           rest.post(`/channels/${channelId}/messages`, {
             body,
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS),
           }),
         catch: toDiscordError("post discord message"),
       });
@@ -118,7 +177,7 @@ export function createDiscordRest(rest: RestClient) {
               components,
               allowed_mentions: { parse: [] },
             },
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS),
           });
           return undefined;
         },
@@ -134,7 +193,7 @@ export function createDiscordRest(rest: RestClient) {
         try: async () => {
           await rest.patch(`/channels/${channelId}/messages/${messageId}`, {
             body: { components: [] },
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS),
           });
           return undefined;
         },
@@ -161,7 +220,7 @@ export function createDiscordRest(rest: RestClient) {
               nonce,
               enforce_nonce: true,
             },
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS),
           }),
         catch: toDiscordError("reply to discord message"),
       });

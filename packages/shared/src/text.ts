@@ -5,6 +5,8 @@
  * word only when the entire span lacks a natural break.
  */
 
+import { panic } from "better-result";
+
 /** Reserve 100 characters of Discord's 2,000-character limit for a footer. */
 const DEFAULT_MAX_CHARS = 1_900;
 
@@ -23,7 +25,9 @@ function bestBreak(text: string, limit: number): number {
   const paragraph = text.lastIndexOf("\n\n", limit);
   if (paragraph > 0) return paragraph + 2;
 
-  const sentence = Math.max(...SENTENCE_ENDINGS.map((ending) => text.lastIndexOf(ending, limit)));
+  const sentence = Math.max(
+    ...SENTENCE_ENDINGS.map((ending) => text.lastIndexOf(ending, limit - 1)),
+  );
   if (sentence > 0) return sentence + 2;
 
   const newline = text.lastIndexOf("\n", limit);
@@ -36,10 +40,12 @@ function bestBreak(text: string, limit: number): number {
 /**
  * Splits into chunks of at most `maxChars`.
  *
- * Always returns at least one chunk, so a caller can index the first without
- * checking — an empty input yields a single empty string.
+ * Empty text yields a single empty string. Reject a budget that cannot fit
+ * a whole code point instead of splitting a surrogate pair or looping forever.
  */
 export function splitText(text: string, maxChars: number = DEFAULT_MAX_CHARS): string[] {
+  if (!Number.isSafeInteger(maxChars) || maxChars < 1)
+    return panic("Chunk size must be a positive integer");
   if (text.length <= maxChars) return [text];
 
   const chunks: string[] = [];
@@ -52,6 +58,7 @@ export function splitText(text: string, maxChars: number = DEFAULT_MAX_CHARS): s
     // Never split a UTF-16 surrogate pair during the last-resort hard cut.
     if (previous >= 0xd800 && previous <= 0xdbff && following >= 0xdc00 && following <= 0xdfff)
       cut--;
+    if (cut === 0) return panic("Chunk size cannot fit this code point");
     chunks.push(rest.slice(0, cut).trimEnd());
     rest = rest.slice(cut);
   }
@@ -79,9 +86,13 @@ export function splitWithFooter(
     return chunks;
   }
 
-  // The tail plus footer overflows, so re-split the tail against a budget that
-  // already accounts for the footer.
-  const resplit = splitText(last, maxChars - footer.length);
+  // A separate footer avoids a zero budget or splitting the tail's surrogate pairs.
+  const available = maxChars - footer.length;
+  if (available < 2) {
+    const body = text === "" ? [] : chunks;
+    return [...body, ...splitText(footer, maxChars)];
+  }
+  const resplit = splitText(last, available);
   resplit[resplit.length - 1] = (resplit.at(-1) ?? "") + footer;
   return [...chunks.slice(0, -1), ...resplit];
 }

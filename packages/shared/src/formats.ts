@@ -11,6 +11,9 @@ import { z } from "zod";
 /** Accept only numeric strings in the expected range of snowflake lengths. */
 export const discordSnowflake = z.stringFormat("discord-snowflake", /^\d{17,20}$/u);
 
+/** Preserve the provider's request ID from the question through both answer receipts. */
+export const inputRequestId = z.string().min(1).max(512);
+
 /** W3C trace context persisted through the durable Redis handoff. */
 export const traceparent = z.stringFormat(
   "w3c-traceparent",

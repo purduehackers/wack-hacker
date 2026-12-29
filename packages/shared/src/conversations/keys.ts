@@ -12,6 +12,7 @@ const renderMemberSchema = z.stringFormat("render-member", /^r:[0-9a-f-]{36}$/iu
 export const QUEUE_INDEX_KEY = "agent:queues";
 export const AGENT_READY_SET_KEY = "agent:ready";
 export const AGENT_RENDER_READY_SET_KEY = "agent:render-ready";
+export const AGENT_RENDER_WATCH_KEY = "agent:render-watch";
 export const AGENT_CANCEL_READY_SET_KEY = "agent:cancel-ready";
 
 /** Keep the cancellation command with the dispatch whose turn it targets. */
@@ -82,6 +83,21 @@ export function renderProjectionKey(dispatchId: string): string {
 /** A single lease prevents concurrent renderers from editing the same messages. */
 export function renderClaimKey(dispatchId: string): string {
   return `agent:render-claim:${dispatchId}`;
+}
+
+/** Force repaint after lease loss, including one-way finalization for pending content edits. */
+export function renderRepaintKey(dispatchId: string): string {
+  return `agent:render-repaint:${dispatchId}`;
+}
+
+/** Legacy watch hash. A new worker consumes it on the first recovery claim. */
+export function renderWatchKey(dispatchId: string): string {
+  return `agent:render-watch:${dispatchId}`;
+}
+
+/** The current Discord mutation, registered before the worker submits it. */
+export function renderWritesKey(dispatchId: string): string {
+  return `agent:render-writes:${dispatchId}`;
 }
 
 /** Delivery completion requires a terminal render outcome. */

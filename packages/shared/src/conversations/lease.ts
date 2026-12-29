@@ -27,6 +27,9 @@ export const LeaseDuration = {
  */
 export const RECORD_TTL_MS = 2 * LeaseDuration.Person;
 
+/** Limit the client wait. Discord may still process an aborted request. */
+export const DISCORD_WRITE_TIMEOUT_MS = 30_000;
+
 export const leaseSchema = z.strictObject({
   /** Each acquisition gets an opaque token. Compare the whole token. */
   holder: z.string().min(1).max(128),

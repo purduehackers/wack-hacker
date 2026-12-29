@@ -70,6 +70,7 @@ export const deliveryMachine = setup({
     },
     [DeliveryPhase.Parked]: {
       on: {
+        CONFIRM_SESSION: DeliveryPhase.Parked,
         // A turn can resume on an answer and park again under the same delivery.
         PARK: DeliveryPhase.Parked,
         COMPLETE: { target: DeliveryPhase.Done, guard: "renderSettled" },

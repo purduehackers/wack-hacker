@@ -274,6 +274,59 @@ test("a restarted gateway waits for Eve before replacing the approval with a rec
   });
 });
 
+describe("Discord Components V2 recovery", () => {
+  test("a converted answer preserves the work card buttons, links, files and original reactions", async () => {
+    const f = fixture();
+    await f.renderer.write(workCardFrame("Looking up results", 1, "streaming"));
+    f.reactions.set(ANCHOR, ["⭐"]);
+    const answer = workCardFrame("Read [the notes](https://purduehackers.com/).", 2, "completed");
+    expect(
+      Result.isOk(await f.recovering().write({ ...answer, artifacts: [chart(1)], embeds: [card] })),
+    ).toBe(true);
+    expect(f.messages.get(ANCHOR)).toContain("https://purduehackers.com/");
+    expect(f.messages.get(ANCHOR)).toContain("https://commit.purduehackers.com/@rayhanadev");
+    expect(f.controls.get(ANCHOR)).toMatchObject([
+      { type: ComponentType.TextDisplay },
+      ...answer.card.components,
+      { type: ComponentType.File, file: { url: `attachment://${f.filenames()[0]}` } },
+    ]);
+    expect(f.writes.at(-1)?.body).toMatchObject({
+      flags: MessageFlags.IsComponentsV2,
+      embeds: [],
+      allowed_mentions: { parse: [] },
+    });
+    expect(f.reactions.get(ANCHOR)).toEqual(["⭐"]);
+    expect(f.messages.size).toBe(1);
+    expect(f.deleted).toEqual([]);
+    expect(f.nonces).toHaveLength(1);
+    expect(Result.isError(await f.rest.editMessage(f.channelId, ANCHOR, "delayed"))).toBe(true);
+    expect(f.messages.get(ANCHOR)).toContain(answer.card.text);
+  });
+
+  test("a long converted reply still offers its Markdown file and full result button", async () => {
+    const f = fixture();
+    await f.renderer.write(workCardFrame("Working", 1, "streaming"));
+    const result = workCardFrame("detailed result ".repeat(250), 2, "completed");
+    expect(Result.isOk(await f.recovering().write(result))).toBe(true);
+    expect(f.filenames()[0]).toEndWith("response.md");
+    expect(f.messages.size).toBe(1);
+    expect(f.controls.get(ANCHOR)).toMatchObject([
+      { type: ComponentType.TextDisplay, content: result.card.text },
+      ...result.card.components,
+      { type: ComponentType.File },
+    ]);
+  });
+
+  test("an ordinary final edit needs neither conversion nor background readback", async () => {
+    const f = fixture();
+    await f.renderer.write(workCardFrame("Working", 1, "streaming"));
+    await f.renderer.write(workCardFrame("Finished", 2, "completed"));
+    expect(f.flags.get(ANCHOR)).toBe(0);
+    expect(f.beforeRead).not.toHaveBeenCalled();
+    expect(f.state.sealed).toBeUndefined();
+  });
+});
+
 describe("Discord work card recovery", () => {
   test("a deleted streaming card gets one new nonce even if the replacement acknowledgement is lost", async () => {
     const f = fixture();

@@ -16,7 +16,13 @@ import type { Client, ThreadChannel } from "discord.js";
 
 import type { Schedule } from "../framework/schedules.ts";
 import { TIME_ZONE } from "../utils/dates.ts";
-import { collectThread, listForumThreads, seasonThread, type Bridge } from "./commit-overflow.ts";
+import {
+  collectThread,
+  listForumThreads,
+  PREVIEW_END,
+  seasonThread,
+  type Bridge,
+} from "./commit-overflow.ts";
 
 export const START = "2026-12-21";
 export const END = "2027-01-11";
@@ -59,10 +65,14 @@ export function dayOf(timestamp: number) {
   return stamp < START && timestamp < FIRST_DAY_ENDS ? START : stamp;
 }
 
+// Only listed days have a deadline. This winter season stays on Eastern Standard Time.
+const deadlines = new Map(
+  days.map((day) => [day, Date.parse(`${day}T06:00:00-05:00`) + 86_400_000]),
+);
+
 /** Get the next 6 am reset for a winter season day in Indianapolis. */
 export function dayEnds(day: string) {
-  const next = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
-  return Date.parse(`${next}T06:00:00-05:00`);
+  return deadlines.get(day);
 }
 
 /** Include the opt-out hint after two consecutive missed days since the builder joined. */
@@ -93,7 +103,9 @@ export function notificationsMention(commandId: string | undefined) {
 
 /** Report the time left until reset, even when the bot starts late. */
 export function timeLeft(now: number, today: string) {
-  const remaining = Math.max(0, dayEnds(today) - now);
+  const end = dayEnds(today);
+  if (end === undefined) return "no deadline";
+  const remaining = Math.max(0, end - now);
   const totalMinutes = Math.floor(remaining / 60_000);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
@@ -112,18 +124,22 @@ export function reminderMessage(
   commandId?: string,
   now = Date.now(),
 ) {
-  const reset = Math.floor(dayEnds(today) / 1000);
+  const end = dayEnds(today);
+  if (end === undefined) return "There is no Commit Overflow deadline for this day.";
+  const reset = Math.floor(end / 1000);
   const line = `<@${owner}> ${timeLeft(now, today)} left to commit today! Post an update in this thread and react with 🟩 to count it. The day resets at <t:${reset}>.`;
   return hint ? `${line}\n\n-# HINT: ${HINT} ${notificationsMention(commandId)}.` : line;
 }
 
 /** Allow catch-up from 6 pm until reset, or earlier on opening day. */
 export function shouldCatchUp(now: number) {
+  if (now < PREVIEW_END) return false;
   const today = dayOf(now);
-  if (!days.includes(today) || now >= dayEnds(today)) return false;
+  const end = dayEnds(today);
+  if (end === undefined || now >= end) return false;
   // Opening day starts the feature in the afternoon, so catch up before 6 pm.
   if (today === START) return true;
-  return part(dayFormatter.formatToParts(now), "hour") >= 18;
+  return now >= end - 12 * 60 * 60 * 1000;
 }
 
 function reminderFailure(cause: unknown) {
@@ -184,6 +200,7 @@ export async function remindThread(
   });
   if (Result.isError(enabled)) return enabled;
   const now = (deps.now ?? Date.now)();
+  if (!deps.bridge.preview && now < PREVIEW_END) return Result.ok(false);
   const today = dayOf(now);
   const committed = new Set(
     collected.value.snapshot.posts
@@ -226,7 +243,9 @@ export async function runReminders(
   bridge: Bridge,
   redis: ReminderDeps["redis"],
 ) {
-  if (!days.includes(dayOf(Date.now()))) return Result.ok({ sent: 0, skipped: 0, failures: 0 });
+  const now = Date.now();
+  if ((!bridge.preview && now < PREVIEW_END) || !days.includes(dayOf(now)))
+    return Result.ok({ sent: 0, skipped: 0, failures: 0 });
   const commandId = await notificationsCommandId(client);
   if (Result.isError(commandId)) return commandId;
   const seasonThreads = await listForumThreads(client);

@@ -1,10 +1,11 @@
+/** @fileoverview Simulate Discord message edits, reads, uploads and nonce deduplication. */
 import { expect, mock } from "bun:test";
 import { createHash } from "node:crypto";
 
 import type { ConversationStore } from "@repo/shared/conversations";
 import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
 import { Result } from "better-result";
-import { MessageFlags } from "discord.js";
+import { ComponentType, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { createDiscordRest } from "./discord-rest.ts";
@@ -30,19 +31,70 @@ export function chart(index: number): RenderArtifact {
   };
 }
 
+const rows = z.array(z.looseObject({ type: z.number() }));
 const postSchema = z.union([
-  z.object({ content: z.string(), nonce: z.string() }),
+  z.object({ content: z.string(), nonce: z.string(), components: rows.optional() }),
   z.object({
     flags: z.literal(MessageFlags.IsComponentsV2),
-    components: z.array(z.object({ type: z.number() })).min(1),
+    components: rows.min(1),
     nonce: z.string(),
     content: z.undefined().optional(),
   }),
 ]);
 const patchSchema = z.object({
-  content: z.string().optional(),
+  content: z.string().nullable().optional(),
+  flags: z.number().optional(),
+  components: rows.optional(),
+  embeds: z.array(z.looseObject({ title: z.string().optional() })).optional(),
   attachments: z.array(z.object({ id: z.string(), filename: z.string() })).optional(),
 });
+
+function visibleMessages() {
+  const messages = new Map<string, string>();
+  const controls = new Map<string, unknown>();
+  const embeds = new Map<string, unknown>();
+  const flags = new Map<string, number>();
+  const reactions = new Map<string, string[]>();
+  const deleted: string[] = [];
+  const read = (id: string) => ({
+    id,
+    content: messages.get(id),
+    flags: flags.get(id) ?? 0,
+    components: controls.get(id),
+    embeds: embeds.get(id),
+    reactions: reactions.get(id),
+  });
+  const remove = (id: string) => {
+    deleted.push(id);
+    reactions.delete(id);
+    messages.delete(id);
+  };
+  const invalid = mock(async () => undefined).mockRejectedValue({
+    status: 400,
+    message: "Incompatible V2 message edit",
+  });
+  function edit(id: string, patch: z.output<typeof patchSchema>) {
+    const previous = flags.get(id) ?? 0;
+    const next = patch.flags ?? previous;
+    if (previous & MessageFlags.IsComponentsV2 && !(next & MessageFlags.IsComponentsV2))
+      return invalid();
+    if (next & MessageFlags.IsComponentsV2) {
+      if (z.string().safeParse(patch.content).success || patch.embeds?.length) return invalid();
+      const display = z
+        .string()
+        .safeParse(
+          patch.components?.find((item) => item.type === ComponentType.TextDisplay)?.["content"],
+        );
+      if (display.success) messages.set(id, display.data);
+    } else if (patch.content !== undefined && patch.content !== null)
+      messages.set(id, patch.content);
+    if (patch.components) controls.set(id, patch.components);
+    if (patch.embeds) embeds.set(id, patch.embeds);
+    flags.set(id, next);
+    return Promise.resolve();
+  }
+  return { messages, controls, embeds, reactions, deleted, read, remove, flags, edit, invalid };
+}
 
 /** Discord replaces the attachment list on PATCH only when the request includes that field. */
 export function fixture(
@@ -51,7 +103,8 @@ export function fixture(
 ) {
   const writes: Array<{ readonly method: string; readonly body: unknown; readonly id: string }> =
     [];
-  const messages = new Map<string, string>();
+  const { messages, controls, embeds, reactions, deleted, read, remove, flags, edit, invalid } =
+    visibleMessages();
   const nonces: string[] = [];
   let attachments: Array<{ id: string; filename: string }> = [];
   const files = new Map<string, Uint8Array>();
@@ -61,12 +114,12 @@ export function fixture(
   const afterPost = mock(async () => undefined);
   const posted = new Map<string, string>();
   const rest: Parameters<typeof createDiscordRest>[0] = {
-    get: async () => {
+    get: async (route) => {
       await beforeRead();
-      return { attachments };
+      return { ...read(route.split("/").at(-1) ?? ""), attachments };
     },
     delete: async (route) => {
-      messages.delete(route.split("/").at(-1) ?? "");
+      remove(route.split("/").at(-1) ?? "");
     },
     post: async (_endpoint, options) => {
       const parsed = postSchema.safeParse(options?.body);
@@ -79,6 +132,8 @@ export function fixture(
       writes.push({ method: "post", body: options?.body, id });
       posted.set(nonce, id);
       messages.set(id, content);
+      controls.set(id, parsed.data.components);
+      if ("flags" in parsed.data) flags.set(id, parsed.data.flags);
       await afterPost();
       return { id, content };
     },
@@ -88,9 +143,9 @@ export function fixture(
       writes.push({ method: "patch", body: options?.body, id });
       const parsed = patchSchema.safeParse(options?.body);
       if (!parsed.success) return expect.unreachable(parsed.error);
-      const { content, attachments: desired } = parsed.data;
+      const { attachments: desired } = parsed.data;
       if (options?.files?.length) await upload();
-      if (content !== undefined) messages.set(id, content);
+      await edit(id, parsed.data);
       if (desired) {
         expect(messages.has(id)).toBe(true);
         for (const file of options?.files ?? []) {
@@ -103,7 +158,7 @@ export function fixture(
           id: `1300000000000000${200 + i}`,
         }));
       }
-      return { attachments };
+      return { ...read(id), attachments };
     },
   };
   const state: RendererProjection = { overflow: [] };
@@ -120,10 +175,17 @@ export function fixture(
     rest: deps.rest,
     channelId: deps.channelId,
     renderer: createRenderer(deps, state),
+    recovering: () => createRenderer({ ...deps, seal: true }, state),
     restart: () => createRenderer(deps, structuredClone(state)),
     state,
     writes,
     messages,
+    flags,
+    invalid,
+    controls,
+    embeds,
+    reactions,
+    deleted,
     nonces,
     beforeRead,
     beforePatch,

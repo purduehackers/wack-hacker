@@ -7,6 +7,7 @@ import {
   activeKey,
   AGENT_READY_SET_KEY,
   AGENT_RENDER_READY_SET_KEY,
+  AGENT_RENDER_WATCH_KEY,
   parkedKey,
   pendingKey,
   QUEUE_INDEX_KEY,
@@ -16,7 +17,10 @@ import {
   renderMember,
   renderOutcomeKey,
   renderProjectionKey,
+  renderRepaintKey,
   renderTargetKey,
+  renderWatchKey,
+  renderWritesKey,
   resetKey,
   resetPendingKey,
   seenKey,
@@ -77,10 +81,18 @@ async function scrubProbe(
       renderTargetKey(dispatchId),
       renderIntentKey(dispatchId),
       renderProjectionKey(dispatchId),
+      renderRepaintKey(dispatchId),
+      renderWritesKey(dispatchId),
+      renderWatchKey(dispatchId),
       renderClaimKey(dispatchId),
       renderOutcomeKey(dispatchId),
     );
     await redis.srem(AGENT_RENDER_READY_SET_KEY, renderMember(dispatchId));
+    await redis.eval(
+      'return redis.call("ZREM", KEYS[1], ARGV[1])',
+      [AGENT_RENDER_WATCH_KEY],
+      [renderMember(dispatchId)],
+    );
   }
   minted.clear();
   await redis.srem(QUEUE_INDEX_KEY, queueMember(continuationKey));

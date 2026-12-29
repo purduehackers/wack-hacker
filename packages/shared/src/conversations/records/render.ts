@@ -16,6 +16,8 @@ export const renderProjectionSchema = z.object({
   embedHash: contentHash.optional(),
   embedMessageId: discordSnowflake.optional(),
   anchorMessageId: discordSnowflake.optional(),
+  /** Discord confirmed the one-way transition to Components V2. */
+  sealed: z.boolean().optional(),
   anchorContentHash: contentHash.optional(),
   /** Advance the nonce after a deletion and keep it stable across retries. */
   anchorGeneration: z.int().nonnegative().optional(),
@@ -26,6 +28,8 @@ export const renderProjectionSchema = z.object({
    * when the bot adds a mention through an edit to the streaming reply.
    */
   hitlMessageId: discordSnowflake.optional(),
+  /** Derive a new, stable create nonce after deleting a request message. */
+  replacedRequestId: discordSnowflake.optional(),
   hitlContentHash: contentHash.optional(),
   /**
    * The same turn can ask a question and then request approval.
@@ -48,13 +52,13 @@ export type StoredRenderProjection = z.output<typeof renderProjectionSchema>;
 /** The writer adds the revision at commit time. */
 export type RenderProjection = Omit<StoredRenderProjection, "appliedRevision">;
 
-/**
- * Both outcomes release the delivery. A permanent failure must let the next turn proceed.
- */
-export const RenderOutcome = { Applied: "applied", Discarded: "discarded" } as const;
+export const RenderOutcome = {
+  Applied: "applied",
+  Discarded: "discarded",
+} as const;
 export type RenderOutcome = (typeof RenderOutcome)[keyof typeof RenderOutcome];
 
-/** How long every key in this aggregate lives: intent, target, projection, outcome. */
+/** Render history is temporary, including records from a lost worker. */
 export const RENDER_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**

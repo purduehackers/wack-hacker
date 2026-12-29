@@ -18,7 +18,7 @@ import type { RESTPostAPIChannelMessageJSONBody } from "discord.js";
 import { ComponentType, MessageFlags } from "discord.js";
 
 import { approvalKey, approvalReceipt } from "../hitl/components.ts";
-import { fitsReply, markdownReply, type ArtifactLoader } from "./attachments.ts";
+import { fitsReply, markdownReply, remoteName, type ArtifactLoader } from "./attachments.ts";
 import type { DiscordError, DiscordRest } from "./discord-rest.ts";
 import type { renderWorkCard } from "./work-card.ts";
 
@@ -142,13 +142,14 @@ interface RendererDeps {
   readonly latestClaim: () => ReturnType<ConversationStore["hitl"]["latest"]>;
   readonly loadArtifact?: ArtifactLoader | undefined;
   readonly rest: DiscordRest;
+  readonly seal?: boolean;
   readonly channelId: string;
   readonly sourceMessageId: string;
   readonly replyToMessageId?: string | undefined;
   /** Save progress under the lease after every visible change. */
   readonly checkpoint: (state: RendererProjection) => Promise<boolean>;
   /** Renews and verifies ownership immediately before every Discord mutation. */
-  readonly verifyLease: () => Promise<boolean>;
+  readonly verifyLease: (messageId?: string) => Promise<boolean>;
 }
 
 interface RenderContext {
@@ -166,8 +167,11 @@ async function checkpoint(rendering: RenderContext): Promise<Result<undefined, T
   );
 }
 
-async function verifyLease(rendering: RenderContext): Promise<Result<undefined, Transient>> {
-  if (await rendering.deps.verifyLease()) return Result.ok(undefined);
+async function verifyLease(
+  rendering: RenderContext,
+  messageId?: string,
+): Promise<Result<undefined, Transient>> {
+  if (await rendering.deps.verifyLease(messageId)) return Result.ok(undefined);
   return Result.err(
     new Transient({
       operation: "verify Discord render lease",
@@ -215,8 +219,8 @@ async function createAnchor(
 }
 
 /** A replay must reuse the replacement nonce, never the deleted message's original nonce. */
-async function resetAnchor(rendering: RenderContext) {
-  const { state } = rendering;
+function forgetAnchor(state: RendererProjection) {
+  delete state.sealed;
   delete state.anchorMessageId;
   delete state.anchorContentHash;
   delete state.artifactHash;
@@ -225,6 +229,10 @@ async function resetAnchor(rendering: RenderContext) {
   delete state.embedHash;
   delete state.embedMessageId;
   state.anchorGeneration = (state.anchorGeneration ?? 0) + 1;
+}
+
+async function resetAnchor(rendering: RenderContext) {
+  forgetAnchor(rendering.state);
   return checkpoint(rendering);
 }
 
@@ -239,7 +247,7 @@ async function writeAnchor(
   if (state.anchorContentHash === contentHash) return Result.ok(undefined);
   if (state.anchorMessageId === undefined) return createAnchor(rendering, content, components);
 
-  const owned = await verifyLease(rendering);
+  const owned = await verifyLease(rendering, state.anchorMessageId);
   if (Result.isError(owned)) return owned;
   const edited = await deps.rest.editMessage(
     deps.channelId,
@@ -287,7 +295,7 @@ async function createOverflow(
   const saved = await checkpoint(rendering);
   if (Result.isError(saved) || created.value.content === content) return saved;
 
-  const renewed = await verifyLease(rendering);
+  const renewed = await verifyLease(rendering, created.value.id);
   if (Result.isError(renewed)) return renewed;
   const edited = await deps.rest.editMessage(deps.channelId, created.value.id, content);
   if (Result.isError(edited)) return edited;
@@ -310,7 +318,7 @@ async function writeOverflow(
       continue;
     }
 
-    const owned = await verifyLease(rendering);
+    const owned = await verifyLease(rendering, existing.messageId);
     if (Result.isError(owned)) return owned;
     const edited = await deps.rest.editMessage(deps.channelId, existing.messageId, content);
     if (Result.isOk(edited)) {
@@ -325,6 +333,19 @@ async function writeOverflow(
     if (Result.isError(recreated)) return recreated;
   }
   return removeStaleOverflow(rendering, chunks.length);
+}
+
+function forgetRequest(state: RendererProjection) {
+  state.replacedRequestId = state.hitlMessageId;
+  delete state.hitlMessageId;
+  delete state.hitlContentHash;
+  delete state.hitlRequestKey;
+}
+
+function questionNonce(source: string, state: RendererProjection, key?: string): string {
+  if (state.replacedRequestId)
+    return hash(`request:${source}:${state.replacedRequestId}:${key ?? ""}`);
+  return key === undefined ? nonce(source, HITL_NONCE_INDEX) : requestNonce(source, key);
 }
 
 /** Rebuild the same receipt after a restart once Eve acknowledges the decision. */
@@ -354,7 +375,7 @@ async function retireRequestMessage(
 ): Promise<Result<undefined, RenderWriteError>> {
   const { deps, state } = rendering;
   if (state.hitlMessageId === undefined) return Result.ok(undefined);
-  const owned = await verifyLease(rendering);
+  const owned = await verifyLease(rendering, "clear");
   if (Result.isError(owned)) return owned;
   const cleared = state.hitlRequestKey?.startsWith("approval:")
     ? await closeApproval(rendering, state.hitlRequestKey, state.hitlMessageId)
@@ -363,6 +384,13 @@ async function retireRequestMessage(
   delete state.hitlMessageId;
   delete state.hitlContentHash;
   delete state.hitlRequestKey;
+  return checkpoint(rendering);
+}
+
+/** Both a successful edit and a new prompt establish the current request. */
+function saveRequest(rendering: RenderContext, contentHash: string, requestKey?: string) {
+  rendering.state.hitlContentHash = contentHash;
+  if (requestKey !== undefined) rendering.state.hitlRequestKey = requestKey;
   return checkpoint(rendering);
 }
 
@@ -394,7 +422,7 @@ async function writeHitl(
     return Result.ok(undefined);
   }
 
-  const owned = await verifyLease(rendering);
+  const owned = await verifyLease(rendering, state.hitlMessageId);
   if (Result.isError(owned)) return owned;
 
   if (state.hitlMessageId !== undefined) {
@@ -404,15 +432,13 @@ async function writeHitl(
       content,
       components,
     );
-    if (Result.isOk(edited)) {
-      state.hitlContentHash = contentHash;
-      if (requestKey !== undefined) state.hitlRequestKey = requestKey;
-      return checkpoint(rendering);
-    }
+    if (Result.isOk(edited)) return saveRequest(rendering, contentHash, requestKey);
     if (!isMissingMessage(edited.error)) return edited;
-    delete state.hitlMessageId;
-    delete state.hitlContentHash;
-    delete state.hitlRequestKey;
+    forgetRequest(state);
+    const saved = await checkpoint(rendering);
+    if (Result.isError(saved)) return saved;
+    const renewed = await verifyLease(rendering);
+    if (Result.isError(renewed)) return renewed;
   }
 
   const created = await deps.rest.postMessage(deps.channelId, {
@@ -421,17 +447,12 @@ async function writeHitl(
       : { content }),
     components,
     allowed_mentions: { parse: [], users: [...mentionUserIds] },
-    nonce:
-      requestKey === undefined
-        ? nonce(deps.sourceMessageId, HITL_NONCE_INDEX)
-        : requestNonce(deps.sourceMessageId, requestKey),
+    nonce: questionNonce(deps.sourceMessageId, state, requestKey),
     enforce_nonce: true,
   });
   if (Result.isError(created)) return created;
   state.hitlMessageId = created.value.id;
-  state.hitlContentHash = contentHash;
-  if (requestKey !== undefined) state.hitlRequestKey = requestKey;
-  return checkpoint(rendering);
+  return saveRequest(rendering, contentHash, requestKey);
 }
 
 /** Remove the anchor when the turn finishes without a response. */
@@ -440,7 +461,7 @@ async function removeAnchor(
 ): Promise<Result<undefined, RenderWriteError>> {
   const { deps, state } = rendering;
   if (state.anchorMessageId === undefined) return Result.ok(undefined);
-  const owned = await verifyLease(rendering);
+  const owned = await verifyLease(rendering, "delete");
   if (Result.isError(owned)) return owned;
   const removed = await deps.rest.deleteMessage(deps.channelId, state.anchorMessageId);
   if (Result.isError(removed) && !isMissingMessage(removed.error)) return removed;
@@ -455,7 +476,7 @@ async function removeStaleOverflow(
   while (state.overflow.length > keep) {
     const stale = state.overflow.at(-1);
     if (stale === undefined) break;
-    const owned = await verifyLease(rendering);
+    const owned = await verifyLease(rendering, "delete");
     if (Result.isError(owned)) return owned;
     const deleted = await deps.rest.deleteMessage(deps.channelId, stale.messageId);
     if (Result.isError(deleted)) return deleted;
@@ -489,12 +510,8 @@ async function writeArtifacts(
       new Transient({ operation: "render artifacts", detail: "Attachment loader missing" }),
     );
   };
-  const result = await deps.rest.syncAttachments(
-    deps.channelId,
-    messageId,
-    files,
-    load,
-    deps.verifyLease,
+  const result = await deps.rest.syncAttachments(deps.channelId, messageId, files, load, () =>
+    deps.verifyLease(messageId),
   );
   if (Result.isError(result)) return result;
   state.artifactHash = artifactHash;
@@ -518,7 +535,7 @@ async function writeEmbeds(
     return Result.err(
       new Transient({ operation: "render embeds", detail: "Reply message missing" }),
     );
-  const owned = await verifyLease(rendering);
+  const owned = await verifyLease(rendering, messageId);
   if (Result.isError(owned)) return owned;
   const result = await deps.rest.setEmbeds(deps.channelId, messageId, embeds);
   if (Result.isError(result)) return result;
@@ -580,6 +597,89 @@ async function writeAnswer(
   return writeArtifacts(rendering, artifacts);
 }
 
+/** Components V2 disables native embeds. Preserve their text and links in the answer. */
+function embedText(embed: RenderEmbed): string {
+  return [
+    embed.author?.name,
+    embed.author?.url,
+    embed.title,
+    embed.url,
+    embed.description,
+    ...(embed.fields ?? []).map(({ name, value }) => `**${name}**\n${value}`),
+    embed.image?.url,
+    embed.thumbnail?.url,
+    embed.footer?.text,
+    embed.timestamp,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** Keep a Markdown copy of long results when Discord accepts the upload. */
+async function sealedContent(rendering: RenderContext, body: string, input: RenderInput) {
+  const files = input.artifacts ?? [];
+  const additions = (input.embeds ?? []).map(embedText);
+  if (body.length > MAX_MESSAGE_CHARS && rendering.state.overflow.length === 0) {
+    const markdown = markdownReply(input.card?.fullResult ?? body);
+    const combined = [...files, markdown.descriptor];
+    if (fitsReply(combined)) {
+      const result = await writeArtifacts(rendering, files, markdown);
+      if (Result.isOk(result)) {
+        const summary = input.card?.text ?? preview(body, FILE_NOTICE);
+        return Result.ok({ files: combined, text: [summary, ...additions].join("\n\n") });
+      }
+      if (!refusedUpload(result.error)) return result;
+    }
+  }
+  const uploaded = await writeArtifacts(rendering, files);
+  const text = [body, ...additions].filter(Boolean).join("\n\n");
+  if (Result.isError(uploaded)) {
+    if (!refusedUpload(uploaded.error)) return uploaded;
+    // If Discord rejects the upload, still protect the original reply and its text.
+    return Result.ok({ files: [], text });
+  }
+  return Result.ok({ files, text });
+}
+
+/** Only a terminal answer may cross Discord's irreversible format boundary. */
+async function writeSealedAnswer(
+  rendering: RenderContext,
+  messageId: string,
+  body: string,
+  input: RenderInput,
+): Promise<Result<undefined, RenderWriteError>> {
+  const { deps, state } = rendering;
+  const content = await sealedContent(rendering, body, input);
+  if (Result.isError(content)) return content;
+  const { files, text } = content.value;
+  const [first = "", ...tail] = finalChunks(text);
+  const controls = input.card?.components ?? [];
+  const saved = await deps.rest.sealMessage(
+    deps.channelId,
+    messageId,
+    [
+      { type: ComponentType.TextDisplay, content: first },
+      ...controls,
+      ...files.map(
+        (artifact) =>
+          ({
+            type: ComponentType.File,
+            file: { url: `attachment://${remoteName(artifact)}` },
+          }) as const,
+      ),
+    ],
+    () => deps.verifyLease(messageId),
+  );
+  if (Result.isError(saved)) return saved;
+  state.sealed = true;
+  state.anchorContentHash = anchorHash(first, controls);
+  delete state.embedHash;
+  delete state.embedMessageId;
+  const confirmed = await checkpoint(rendering);
+  if (Result.isError(confirmed)) return confirmed;
+  return writeOverflow(rendering, tail);
+}
+
 /** Keep the reply and input requests in sync with one dispatch's latest frame. */
 export function createRenderer(deps: RendererDeps, state: RendererProjection) {
   const rendering: RenderContext = { deps, state };
@@ -607,14 +707,16 @@ export function createRenderer(deps: RendererDeps, state: RendererProjection) {
           input.hitlKey,
         );
       }
-      const retired = await retireRequestMessage(rendering);
-      if (Result.isError(retired)) return retired;
+      const controls = await retireRequestMessage(rendering);
+      if (Result.isError(controls)) return controls;
       const body = input.card?.fullText ?? renderBody(input);
       if (body === "") {
         const cleared = await removeAnchor(rendering);
         if (Result.isError(cleared)) return cleared;
         return removeStaleOverflow(rendering, 0);
       }
+      if ((deps.seal || state.sealed) && state.anchorMessageId !== undefined)
+        return writeSealedAnswer(rendering, state.anchorMessageId, body, input);
       const answer = await writeAnswer(rendering, body, input);
       if (Result.isOk(answer) || !isMissingMessage(answer.error)) return answer;
       // A moderator can remove the anchor between upload and preview. Recreate once under the same lease.

@@ -235,9 +235,11 @@ const held = await writer.claim(spare);
 if (held === undefined) panic("could not claim a paint to release");
 check("release gives the lease back", await writer.release(spare, held), true);
 check("releasing twice is refused", await writer.release(spare, held), false);
-check("so another painter can take it", (await writer.claim(spare)) !== undefined, true);
+const replacement = await writer.claim(spare);
+if (replacement === undefined) panic("could not reclaim the paint");
+check("old painter cannot discard it", await writer.discard(spare, held), false);
 
-await writer.discard(spare);
+await writer.discard(spare, replacement);
 check("discard records the outcome", await reader.outcome(spare), "discarded");
 check("and withdraws the dispatch", await advertised(spare), false);
 check("the intent survives, bounded", (await redis.pttl(`agent:render-intent:${spare}`)) > 0, true);
