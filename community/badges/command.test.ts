@@ -23,6 +23,7 @@ const userId = "1418162647005790344";
 const messageId = "1418162647005790345";
 const replyId = "1418162647005790348";
 const botId = "1418162647005790349";
+const published = "https://phack.rs/badge-7-9";
 const route = Routes.channelMessage(threadId, replyId);
 
 function discord(channelId: string) {
@@ -195,6 +196,7 @@ function workshop(readQueue: () => Promise<unknown>, loseResponse: boolean) {
       isDesigner: true,
       version: state.published ? 2 : 1,
       step: state.published ? "done" : "draft",
+      published: state.published ? published : undefined,
     });
   });
   return { state, request };
@@ -273,12 +275,15 @@ for (const response of ["acknowledged", "lost after persistence"]) {
         expect(rest.patch.mock.calls.map(([path]) => path)).toEqual([route, route]);
         expect(post).toMatchObject({
           embeds: [
-            { description: "Your badge is published.", footer: { text: `${reviewId} · v2` } },
+            {
+              description: `Your badge is published. [Open the cutting files](${published})`,
+              footer: { text: `${reviewId} · v2` },
+            },
           ],
           components: [],
         });
         const edits = JSON.stringify(rest.patch.mock.calls);
-        for (const sensitive of ["https://", "#claim=", secret, interaction.token])
+        for (const sensitive of [origin, "#claim=", secret, interaction.token])
           expect(edits).not.toContain(sensitive);
         expect(interaction.editReply).not.toHaveBeenCalled();
         expect(await restored.redis.exists(key)).toBe(0);

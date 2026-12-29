@@ -13,7 +13,7 @@ import { discordSnowflake } from "../core/formats.ts";
 import type { RedisClient } from "../core/redis/client.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import { badgeControls } from "./access.ts";
-import { previewOrigin, previewTransport } from "./preview.ts";
+import { previewChannel, previewOrigin, previewTransport } from "./preview.ts";
 import { createBadgeClient, type BadgeStatus } from "./service.ts";
 
 export interface BadgeSettings {
@@ -39,16 +39,14 @@ export function configuredBadges(
 ) {
   const dedicated = env.BADGES_API_SECRET;
   const share = env.BADGES_VERCEL_BYPASS;
+  const preview = env.DISCORD_BOT_CLIENT_ID === devverId;
   const reserved = [env.AGENT_INGRESS_SECRET, env.BOT_INGRESS_SECRET, env.DISCORD_BOT_TOKEN];
   if (
     !dedicated ||
     reserved.includes(dedicated) ||
-    (share &&
-      (share === dedicated ||
-        reserved.includes(share) ||
-        env.DISCORD_BOT_CLIENT_ID !== devverId ||
-        env.BADGES_CHANNEL_ID !== "1463772489380401310" ||
-        URL.parse(env.BADGES_URL ?? "")?.origin !== previewOrigin))
+    preview !== (env.BADGES_CHANNEL_ID === previewChannel) ||
+    preview !== (URL.parse(env.BADGES_URL ?? "")?.origin === previewOrigin) ||
+    (share && (!preview || share === dedicated || reserved.includes(share)))
   )
     return { enabled: false } as const;
   const badges = badgeIntegration(
@@ -122,16 +120,20 @@ const replySchema = z.object({
     .default([]),
 });
 
-function label(step: BadgeStatus["step"]) {
-  switch (step) {
+function label(status: BadgeStatus, preview: boolean) {
+  switch (status.step) {
     case "draft":
       return "Your badge artwork is ready for review.";
     case "confirmed":
-      return "Artwork confirmed. A Badger or organizer can now publish it.";
+      return preview
+        ? "Artwork confirmed. A Badger or organizer can now publish a private preview."
+        : "Artwork confirmed. A Badger or organizer can now publish it.";
     case "publishing":
-      return "Publishing your badge…";
+      return preview ? "Preparing your private badge preview…" : "Publishing your badge…";
     case "done":
-      return "Your badge is published.";
+      return preview
+        ? `Your private badge preview is ready. [Open the private archive](${status.published})`
+        : `Your badge is published. [Open the cutting files](${status.published})`;
     case "error":
       return "Badge production needs attention. Please contact a Badger.";
   }
@@ -230,7 +232,7 @@ async function updateReply(
         });
         return "retire";
       }
-      const description = label(status.step);
+      const description = label(status, botId === devverId);
       const components = badgeControls(status);
       if (footer !== undefined) {
         const [id, revision, extra] = footer.split(" · v");

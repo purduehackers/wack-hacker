@@ -8,6 +8,7 @@ import { ButtonStyle, ComponentType, RESTJSONErrorCodes, Routes } from "discord-
 import { DiscordAPIError } from "discord.js";
 
 import { builder, validArtwork } from "../commands/badge.ts";
+import { devverId } from "../core/discord/constants.ts";
 import { Transient, UpstreamError } from "../core/errors.ts";
 import { closeRedis, getRedis } from "../core/redis/loopback.ts";
 import {
@@ -20,7 +21,8 @@ import {
   type BadgeIntegration,
   type BadgeReceipt,
 } from "./delivery.ts";
-import type { BadgeStatus } from "./service.ts";
+import { previewChannel, previewOrigin } from "./preview.ts";
+import { createBadgeClient, type BadgeStatus } from "./service.ts";
 
 const channelId = "1418162647005790342";
 const botId = "1418162647005790347";
@@ -38,6 +40,12 @@ const draft = {
   reviewId: "d831fb15-680c-47d9-a1a4-8de16b8f02a0",
   version: 7,
   step: "draft",
+} satisfies BadgeStatus;
+const done = {
+  ...draft,
+  version: 8,
+  step: "done",
+  published: "https://phack.rs/badge-7-9",
 } satisfies BadgeStatus;
 const draftCard = {
   content: "",
@@ -155,7 +163,7 @@ test("only a dedicated credential and a matching approved channel enable the wor
 });
 
 test("a gateway that lost its lease cannot claim a badge or replace a reply after slow I/O", async () => {
-  const { redis, rest, integration } = fixture({ ...draft, step: "done" });
+  const { redis, rest, integration } = fixture(done);
   expect(Result.isError(await pollBadges(integration, rest, botId, async () => false))).toBe(true);
   expect(redis.eval).not.toHaveBeenCalled();
   const renew = mock(async () => false);
@@ -386,12 +394,8 @@ test("expired receipts stop polling without any workshop or Discord request", as
   expect(redis.eval.mock.calls[0]?.[0]).toContain("ZREM");
 });
 
-test("publication clears the control on the same review and never discloses admin links", async () => {
-  const { integration, rest, redis, access } = fixture({
-    ...draft,
-    version: 8,
-    step: "done",
-  });
+test("publication clears the control on the same review and shares only the badge link", async () => {
+  const { integration, rest, redis, access } = fixture(done);
   rest.get.mockResolvedValueOnce({
     ...message,
     content: "",
@@ -401,11 +405,44 @@ test("publication clears the control on the same review and never discloses admi
   await refreshBadge(integration, rest, botId, record);
   const body = rest.patch.mock.calls[0]?.[1]?.body;
   expect(body).toMatchObject({
-    embeds: [{ description: "Your badge is published." }],
+    embeds: [
+      { description: `Your badge is published. [Open the cutting files](${done.published})` },
+    ],
     components: [],
   });
-  expect(JSON.stringify(body)).not.toContain("https://");
+  expect(JSON.stringify(body)).not.toContain("/admin");
   expect(access).not.toHaveBeenCalled();
+  expect(redis.eval.mock.calls[0]?.[0]).toContain("ZREM");
+});
+
+test("Devver replaces its handoff with a private archive and retires only after the edit", async () => {
+  const { integration, rest, redis } = fixture();
+  const published = `${previewOrigin}/api/admin/archive/8f452753-5b62-5013-b95a-e072cfaaba5e/${"a".repeat(64)}`;
+  const api = createBadgeClient(previewOrigin, "z".repeat(32), previewChannel, async () =>
+    Response.json({
+      ...done,
+      isDesigner: true,
+      published,
+      workshopUrl: previewOrigin + "/admin#claim=private",
+    }),
+  );
+  const badges = { ...integration, channelId: previewChannel, api };
+  rest.get.mockResolvedValue({ ...message, ...draftCard, author: { id: devverId } });
+  rest.patch.mockRejectedValueOnce(new Error("lost acknowledgment"));
+  expect(Result.isError(await refreshBadge(badges, rest, devverId, record))).toBe(true);
+  expect(redis.eval).not.toHaveBeenCalled();
+  expect(await refreshBadge(badges, rest, devverId, record)).toEqual(Result.ok());
+  const body = rest.patch.mock.calls[1]?.[1]?.body;
+  expect(body).toMatchObject({
+    embeds: [
+      {
+        description: `Your private badge preview is ready. [Open the private archive](${published})`,
+      },
+    ],
+    components: [],
+    allowed_mentions: { parse: [] },
+  });
+  expect(JSON.stringify(body)).not.toContain("#claim");
   expect(redis.eval.mock.calls[0]?.[0]).toContain("ZREM");
 });
 
@@ -414,7 +451,7 @@ test.skipIf(!localRedis)(
   "Redis recovers duplicate deliveries after restart and one worker edits the final reply",
   async () => {
     if (!localRedis) return;
-    const { integration, rest } = fixture({ ...draft, step: "done" });
+    const { integration, rest } = fixture(done);
     const id = crypto.randomUUID();
     const key = `badges:replies:v1:${id}`;
     const item = { ...record, startedAt: Date.now() - 180_000 };

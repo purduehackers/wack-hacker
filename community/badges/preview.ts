@@ -4,6 +4,16 @@ import { Result } from "better-result";
 import { Transient } from "../core/errors.ts";
 
 export const previewOrigin = "https://wack-devver-badges.vercel.app";
+export const previewChannel = "1463772489380401310";
+const archivePrefix = previewOrigin + "/api/admin/archive/";
+const archiveKey =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/[a-f0-9]{64}$/u;
+
+/** Only a batch ID and manifest digest may appear in the shared preview link. */
+export function previewArchive(url: string) {
+  return url.startsWith(archivePrefix) && archiveKey.test(url.slice(archivePrefix.length));
+}
+
 type Transport = (url: URL, init: RequestInit) => Promise<Response>;
 
 /** Vercel sets its session cookie on the redirect. Never visit the redirect target. */

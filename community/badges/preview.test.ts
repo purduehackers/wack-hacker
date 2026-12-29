@@ -54,6 +54,39 @@ test("only the pinned Devver alias, channel and bot can use the preview credenti
     ).toBe(false);
 });
 
+test("Devver stays isolated even when Vercel needs no bypass", () => {
+  const redis = { eval: async () => 1 };
+  const pilot = {
+    BADGES_API_SECRET: secret,
+    BADGES_URL: previewOrigin,
+    BADGES_CHANNEL_ID: channelId,
+    DISCORD_BOT_CLIENT_ID: devverId,
+  };
+  const production = {
+    ...pilot,
+    DISCORD_BOT_CLIENT_ID: wackHackerId,
+    BADGES_URL: "https://badges.purduehackers.com",
+    BADGES_CHANNEL_ID: "1418162647005790342",
+  };
+  const parents = [channelId, production.BADGES_CHANNEL_ID];
+  expect(configuredBadges(redis, parents, pilot).enabled).toBe(true);
+  expect(configuredBadges(redis, parents, production).enabled).toBe(true);
+  for (const field of ["BADGES_URL", "BADGES_CHANNEL_ID", "DISCORD_BOT_CLIENT_ID"] as const) {
+    expect(configuredBadges(redis, parents, { ...pilot, [field]: production[field] }).enabled).toBe(
+      false,
+    );
+    expect(configuredBadges(redis, parents, { ...production, [field]: pilot[field] }).enabled).toBe(
+      false,
+    );
+  }
+  expect(
+    configuredBadges(redis, parents, { ...production, BADGES_VERCEL_BYPASS: share }).enabled,
+  ).toBe(false);
+  expect(
+    configuredBadges(redis, parents, { ...pilot, BADGES_URL: previewOrigin + ".example" }).enabled,
+  ).toBe(false);
+});
+
 test("the share link reaches only the challenge and only its session reaches workshop access", async () => {
   const link = previewOrigin + "/admin#claim=" + "z".repeat(43);
   const send = mock(async (_url: URL, init: RequestInit) =>

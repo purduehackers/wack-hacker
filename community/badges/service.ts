@@ -7,6 +7,7 @@ import { InvalidInput, RecoveryRequired, Transient, UpstreamError } from "../cor
 import type { KnownError } from "../core/errors.ts";
 import { discordSnowflake } from "../core/formats.ts";
 import { jsonCodec } from "../core/json.ts";
+import { previewArchive, previewChannel, previewOrigin } from "./preview.ts";
 
 const contextSchema = z.object({
   threadId: discordSnowflake,
@@ -29,16 +30,25 @@ const review = z.object({
   sourceMessageId: discordSnowflake,
   userId: discordSnowflake,
 });
-const statusSchema = review.extend({
-  step: z.enum(["draft", "confirmed", "publishing", "done", "error"]),
-});
-const designerStatus = jsonCodec(statusSchema.extend({ isDesigner: z.literal(true) }));
+const statusSchema = z.discriminatedUnion("step", [
+  review.extend({
+    step: z.enum(["draft", "confirmed", "publishing", "error"]),
+    published: z.never().optional(),
+  }),
+  review.extend({ step: z.literal("done"), published: z.string().max(256) }),
+]);
+const designerStatus = jsonCodec(statusSchema.and(z.object({ isDesigner: z.literal(true) })));
 const accessSchema = review
   .extend({ actorId: discordSnowflake, canPublish: z.boolean() })
   .refine(({ actorId, userId, canPublish }) => canPublish || actorId === userId);
 const accessReply = jsonCodec(z.object({ workshopUrl: z.string() }));
 
 export type BadgeStatus = z.output<typeof statusSchema>;
+
+/** Validate the unmodified string. URL parsing can hide credentials, whitespace and dot segments. */
+function publicationMatches(url: string, preview: boolean) {
+  return preview ? previewArchive(url) : /^https:\/\/phack\.rs\/badge-\d+(?:-\d+)+$/u.test(url);
+}
 
 export interface BadgeAccess extends z.output<typeof review> {
   readonly actorId: string;
@@ -100,6 +110,7 @@ export function createBadgeClient(
   request: Transport = fetch,
 ): BadgeClient {
   const endpoint = URL.parse(origin);
+  const preview = endpoint?.origin === previewOrigin;
   const post = async (
     operation: Operation,
     payload: z.JSONType,
@@ -107,6 +118,7 @@ export function createBadgeClient(
     if (
       !endpoint ||
       endpoint.protocol !== "https:" ||
+      preview !== (channelId === previewChannel) ||
       (origin !== endpoint.origin && origin !== `${endpoint.origin}/`) ||
       secret.trim().length < 32 ||
       !discordSnowflake.safeParse(channelId).success
@@ -157,6 +169,8 @@ export function createBadgeClient(
       const { isDesigner: _designer, ...status } = parsed.data;
       if (status.threadId !== input.threadId || status.userId !== input.userId)
         return Result.err(invalid("unexpected owner or thread"));
+      if (status.step === "done" && !publicationMatches(status.published, preview))
+        return Result.err(invalid("invalid publication link"));
       // A newer source message retires the earlier poller without editing its Discord reply.
       return Result.ok(status);
     },
