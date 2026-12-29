@@ -3,6 +3,9 @@ import { Result } from "better-result";
 import type { RedisClient } from "bun";
 import { z } from "zod";
 
+import { redisClient } from "../shared/core/redis/client.ts";
+import { deliveryEmbeds } from "../shared/embed-queue.ts";
+
 const owned = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end\n";
 const unchanged = "if redis.call('HGET', KEYS[2], ARGV[2]) ~= ARGV[3] then return 0 end\n";
 const entries = z.array(z.tuple([z.string(), z.string()]));
@@ -36,6 +39,11 @@ export class Ledger {
   async #apply(script: string, ...args: string[]): Promise<boolean> {
     const result = await this.#run(script, ...args);
     return !this.#fenced && Result.isOk(result) && result.value === 1;
+  }
+
+  /** Providers can stage cards for one request, but cannot post the bot's reply. */
+  async embeds(source: string) {
+    return deliveryEmbeds(redisClient(this.#redis), source);
   }
 
   /** Only the leader may log in to Discord. */

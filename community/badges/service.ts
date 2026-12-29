@@ -3,10 +3,15 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
-import { InvalidInput, RecoveryRequired, Transient, UpstreamError } from "../core/errors.ts";
-import type { KnownError } from "../core/errors.ts";
-import { discordSnowflake } from "../core/formats.ts";
-import { jsonCodec } from "../core/json.ts";
+import {
+  InvalidInput,
+  RecoveryRequired,
+  Transient,
+  UpstreamError,
+} from "../../shared/core/errors.ts";
+import type { KnownError } from "../../shared/core/errors.ts";
+import { discordSnowflake } from "../../shared/core/formats.ts";
+import { jsonCodec } from "../../shared/core/json.ts";
 import { previewArchive, previewChannel, previewOrigin } from "./preview.ts";
 
 const contextSchema = z.object({

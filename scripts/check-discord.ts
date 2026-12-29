@@ -203,7 +203,14 @@ async function stubDiscord(cwd: string, origin: string) {
     const original = await Bun.file(path).text();
     assert(original.includes("https://discord.com/api/v10"));
     const stub = original.replace("https://discord.com/api/v10", origin);
-    await Bun.write(path, stub.replace("https://wack-eve-pilot.vercel.app", origin));
+    const loopback =
+      file === "agent/lib/calendar.ts"
+        ? stub.replace(
+            "z.url({ protocol: /^https$/u })",
+            "z.literal(" + JSON.stringify(origin + "/eve/v1/calendar") + ")",
+          )
+        : stub;
+    await Bun.write(path, loopback);
   }
 }
 

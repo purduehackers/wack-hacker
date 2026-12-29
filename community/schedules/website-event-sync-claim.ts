@@ -1,9 +1,9 @@
 /** @fileoverview A Discord create has no idempotency key. Keep its reservation past the start time. */
 import { Result } from "better-result";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { Transient } from "../core/errors.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { Transient } from "../../shared/core/errors.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 
 export interface EventWriter {
   readonly redis: Pick<RedisClient, "set">;

@@ -3,7 +3,16 @@ import { Result } from "better-result";
 import type { RedisClient } from "bun";
 import { z } from "zod";
 
+import { wackHackerId } from "../shared/core/discord/constants.ts";
+
 const owned = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end\n";
+
+/** The sandbox and the daemon must see one another's first claim during a handoff or rollback. */
+function legacyKey(key: string) {
+  return key
+    .replace(/^community:schedule:/u, "bot:schedule:")
+    .replace(/^community:event:/u, "dedup:");
+}
 
 /** A new process gets a new token. A late shutdown cannot release the next bot's lease. */
 export class Ledger {
@@ -11,10 +20,12 @@ export class Ledger {
   readonly #token = crypto.randomUUID();
   readonly #prefix: string;
   readonly #lease: string;
+  readonly #production: boolean;
   #closed = false;
 
   constructor(redis: RedisClient, namespace: string) {
     this.#redis = redis;
+    this.#production = namespace === "wack:" + wackHackerId;
     // Keep existing command, event and schedule receipts across the move.
     this.#prefix = "{" + namespace + "}:pending:done:state:";
     this.#lease = "{" + namespace + "}:community:writer";
@@ -42,6 +53,10 @@ export class Ledger {
   async #run(script: string, key: string, ...args: string[]) {
     if (this.#closed) return Result.ok(0);
     const targets = key ? [this.#lease, this.#prefix + key] : [this.#lease];
+    if (this.#production && args[0] === "") {
+      const shared = legacyKey(key);
+      if (shared !== key) targets.push(shared);
+    }
     const result = await Result.tryPromise(() =>
       this.#redis.eval(owned + script, targets.length, ...targets, this.#token, ...args),
     );
@@ -66,6 +81,7 @@ export class Ledger {
     return this.#apply(
       `local before = redis.call('GET', KEYS[2])
        if (before or '') ~= ARGV[2] then return 0 end
+       if KEYS[3] and not redis.call('SET', KEYS[3], '1', 'EX', ARGV[4], 'NX') then return 0 end
        redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[4])
        return 1`,
       key,

@@ -15,3 +15,8 @@ export const channelIds = z
       .filter(Boolean),
   )
   .pipe(z.array(discordId));
+
+/** Without a deployment scope, Discord's guild membership and channel permissions decide access. */
+export function includesChannel(ids: readonly string[], parent: string) {
+  return ids.includes(parent) || (ids.includes("*") && discordId.safeParse(parent).success);
+}

@@ -1,7 +1,7 @@
 import type { Result } from "better-result";
 import type { z } from "zod";
 
-import type { KnownError } from "../../core/errors.ts";
+import type { KnownError } from "../../../shared/core/errors.ts";
 import type { socialPostSchema } from "./schemas.ts";
 
 export type SocialPlatform = "blog" | "youtube" | "instagram";

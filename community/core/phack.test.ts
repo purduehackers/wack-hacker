@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 
 import { Result } from "better-result";
 
-import { InvalidInput, messageOf } from "./errors.ts";
-import { writePhackLink } from "./phack.ts";
+import { InvalidInput, messageOf } from "../../shared/core/errors.ts";
+import { writePhackLink } from "../../shared/core/phack.ts";
 
 const destination = "https://purduehackers.com/events";
 

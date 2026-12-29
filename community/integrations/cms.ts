@@ -8,8 +8,8 @@ import { upload } from "@vercel/blob/client";
 import { Result } from "better-result";
 import { json as jsonSchema, z } from "zod";
 
-import { httpStatusOf, messageOf, Transient, UpstreamError } from "../core/errors.ts";
-import { jsonCodec } from "../core/json.ts";
+import { httpStatusOf, messageOf, Transient, UpstreamError } from "../../shared/core/errors.ts";
+import { jsonCodec } from "../../shared/core/json.ts";
 import { retryResult, upstreamRetry } from "../core/result/retry.ts";
 
 const MEDIA = "media";

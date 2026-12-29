@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { Result } from "better-result";
 
-import { InvalidInput, Transient, messageOf } from "../core/errors.ts";
+import { InvalidInput, Transient, messageOf } from "../../shared/core/errors.ts";
 
 const FRAME_COUNT = 3;
 export const MAX_VIDEO_BYTES = 32 * 1_024 * 1_024;

@@ -60,6 +60,8 @@ export const work = z.discriminatedUnion("phase", [
   snapshot.extend({
     phase: z.literal("paint"),
     audit: z.literal(true).optional(),
+    session: z.string().optional(),
+    turn: z.string().optional(),
     artifacts: artifacts.optional(),
     history: z.array(historySource).max(48).optional(),
     text: z.string(),
@@ -216,6 +218,8 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
   return {
     ...target,
     phase: "paint",
+    ...(job.phase === "running" &&
+      result.kind === "answer" && { session: job.session, turn: job.turn }),
     text,
     artifacts: result.kind === "answer" ? result.artifacts : undefined,
     history: result.kind === "answer" ? result.history : undefined,
@@ -235,6 +239,15 @@ export async function latest(ledger: Ledger, thread: string) {
 
 /** A delayed acknowledgement cannot replace a newer completed task. */
 export async function remember(ledger: Ledger, job: Final, replyId?: string) {
+  if (replyId && job.session && job.turn && !job.question && !job.audit) {
+    const { source, parent, thread, owner, organizer, session, turn } = job;
+    await ledger.cas(
+      "feedback:" + replyId,
+      undefined,
+      JSON.stringify({ source, parent, thread, owner, organizer, session, turn, action: "finish" }),
+      7 * 24 * 60 * 60,
+    );
+  }
   if (!job.objective) return;
   const { key, raw, task } = await latest(ledger, job.thread);
   if (task && !before(task.source, job.source)) return;

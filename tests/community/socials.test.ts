@@ -5,13 +5,14 @@ import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import { ChannelType, Client } from "discord.js";
 
-import { redisClient } from "../../community/core/redis/client.ts";
 import { verifySocialsAccess } from "../../community/integrations/socials/deliver.ts";
 import { pollSocialSource } from "../../community/integrations/socials/poll.ts";
 import { createSocialStore } from "../../community/integrations/socials/store.ts";
 import type { SocialSource } from "../../community/integrations/socials/types.ts";
-import { socialsSchedules } from "../../community/schedules/socials.ts";
+import { feedNamespace, socialsSchedules } from "../../community/schedules/socials.ts";
 import { socialTarget } from "../../community/socials.ts";
+import { DISCORD_IDS, devverId, wackHackerId } from "../../shared/core/discord/constants.ts";
+import { redisClient } from "../../shared/core/redis/client.ts";
 import { guildId, organizerRole } from "../../shared/discord-members.ts";
 
 const bot = "100000000000000001";
@@ -23,6 +24,19 @@ const config = {
   ORGANIZER_CHANNEL_IDS: [privateRoom],
 };
 const target = { botId: bot, channelId: privateRoom, crosspost: false };
+
+test("only the original public destination resumes production feed checkpoints", () => {
+  const original = {
+    botId: wackHackerId,
+    channelId: DISCORD_IDS.channels.SOCIALS,
+    crosspost: true,
+  };
+  const legacy = "socials:v1:" + guildId;
+  expect(feedNamespace(original)).toBe(legacy);
+  expect(feedNamespace({ ...original, botId: devverId })).not.toBe(legacy);
+  expect(feedNamespace({ ...original, channelId: publicRoom })).not.toBe(legacy);
+  expect(feedNamespace({ ...original, crosspost: false })).not.toBe(legacy);
+});
 
 test("an accepted feed target requires an explicit destination and audience", () => {
   const env = { WACK_SOCIALS_CHANNEL_ID: privateRoom };

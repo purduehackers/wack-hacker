@@ -5,8 +5,8 @@ import type { RequestData } from "@discordjs/rest";
 import { MessageFlags, MessageType, RESTJSONErrorCodes, Routes } from "discord-api-types/v10";
 import { DiscordAPIError } from "discord.js";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { Result } from "../core/result/index.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { Result } from "../../shared/core/result/index.ts";
 import { createSpamDetector } from "./anti-spam.ts";
 import directMessage from "./fixtures/discord-text-message.json" with { type: "json" };
 

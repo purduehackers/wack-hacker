@@ -1,8 +1,8 @@
 import { expect, mock, test } from "bun:test";
 import { createHmac } from "node:crypto";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { wireNull } from "../core/json.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { wireNull } from "../../shared/core/json.ts";
 import { portfolio } from "./commit-overflow-portfolio.ts";
 import { SITE } from "./commit-overflow.ts";
 

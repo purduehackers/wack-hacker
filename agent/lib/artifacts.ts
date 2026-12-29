@@ -67,7 +67,7 @@ export async function prepareArtifact(
     !db ||
     !current ||
     !artifactSession(session) ||
-    (!workspace && toolName !== "render_chart") ||
+    (!workspace && toolName !== "render_chart" && toolName !== "commit_overflow_pfp") ||
     !ctx.callId
   )
     return unavailable;
@@ -100,7 +100,9 @@ export function stagedFiles(records: readonly CallObservation[]) {
   const selected = new Map<string, z.output<typeof staged>["files"][number]>();
   for (const call of records) {
     if (
-      (call.name !== "publish_artifact" && call.name !== "render_chart") ||
+      (call.name !== "publish_artifact" &&
+        call.name !== "render_chart" &&
+        call.name !== "commit_overflow_pfp") ||
       call.state !== "completed" ||
       call.outcome !== "completed" ||
       call.error ||

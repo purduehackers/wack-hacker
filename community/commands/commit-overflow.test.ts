@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 import { z } from "zod";
 
-import { UserRole } from "../core/discord/index.ts";
-import { jsonCodec, wireNull } from "../core/json.ts";
+import { UserRole } from "../../shared/core/discord/index.ts";
+import { jsonCodec, wireNull } from "../../shared/core/json.ts";
 import { builder, notificationsReply, viewReply } from "./commit-overflow.ts";
 
 const ME = "1300000000000000001";

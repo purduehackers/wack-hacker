@@ -6,10 +6,10 @@
 import { MessageFlags, SlashCommandBuilder } from "discord.js";
 import type { ChatInputCommandInteraction } from "discord.js";
 
-import { messageOf, Transient } from "../core/errors.ts";
-import { explicitConsent, isOptedOut, optIn, optOut } from "../core/privacy.ts";
-import type { RedisClient } from "../core/redis/client.ts";
-import { Result } from "../core/result/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
+import { isOptedOut, optIn, optOut } from "../../shared/core/privacy.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
+import { Result } from "../../shared/core/result/index.ts";
 import type { SlashCommand } from "../framework/commands.ts";
 
 /** Opting out stops future uploads. Organizers handle removal of past uploads separately. */
@@ -21,8 +21,6 @@ const OPTED_OUT_NOTICE =
 const OPTED_IN_NOTICE =
   "You are **opted in**. This bot may mirror your messages, ships, and " +
   "photos to Purdue Hackers' public sites.";
-
-const PILOT = "\n\nThis setting applies only to Wack Devver. Wack Hacker keeps its own preference.";
 
 export const builder = new SlashCommandBuilder();
 builder
@@ -79,7 +77,7 @@ export function privacyCommand(redis: RedisClient) {
       if (Result.isError(outcome)) return Result.err(outcome.error);
 
       if (runtime && !(await runtime.renew())) return Result.ok();
-      await interaction.editReply(outcome.value + (explicitConsent() ? PILOT : ""));
+      await interaction.editReply(outcome.value);
       return Result.ok(undefined);
     },
   } satisfies SlashCommand;

@@ -1,9 +1,9 @@
 /** @fileoverview Check community permissions without loading any conversation credentials. */
 import { expect, test } from "bun:test";
 
-import { devverId, wackHackerId } from "../../community/core/discord/constants.ts";
 import { modes } from "../../community/features.ts";
 import { channelPolicy, organizerDestination, settings } from "../../community/settings.ts";
+import { devverId, wackHackerId } from "../../shared/core/discord/constants.ts";
 import { pilot } from "./fixture.ts";
 
 const app = {

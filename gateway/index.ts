@@ -11,12 +11,14 @@ import {
 } from "discord.js";
 
 import { revokeSource } from "../agent/lib/memory/store.ts";
-import { guildId } from "../shared/access.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
+import { guildId, recheckMember } from "../shared/discord-members.ts";
+import { operation } from "../shared/wire.ts";
 import { watchAnnouncements } from "./announcement-receipts.ts";
 import { Discord } from "./discord.ts";
 import { Ledger } from "./ledger.ts";
 import { settings, type Settings } from "./settings.ts";
-import { checkBinding } from "./work.ts";
+import { checkBinding, contact } from "./work.ts";
 
 /** Stop intake first. A listener can still launch a background operation before it settles. */
 export class GatewayDrain {
@@ -101,6 +103,62 @@ export function agentButton(input: Interaction): input is ButtonInteraction {
   return input.isButton() && input.customId.startsWith("wack:");
 }
 
+/** Index reaction feedback only for an acknowledged final Eve reply. */
+function watchFeedback(
+  client: Client<true>,
+  config: Settings,
+  ledger: Ledger,
+  tasks: GatewayDrain,
+) {
+  client.on(Events.MessageReactionAdd, (reaction, user) =>
+    tasks.track(async () => {
+      const { message, emoji } = reaction;
+      if (user.bot || message.guildId !== guildId || !emoji.name) return;
+      const raw = await ledger.read("feedback:" + message.id);
+      if (!raw) return;
+      const event = Result.try((): unknown => JSON.parse(raw));
+      const task = operation.safeParse(event.unwrapOr({})).data;
+      if (
+        task?.action !== "finish" ||
+        task.thread !== message.channelId ||
+        !includesChannel(config.DISCORD_CHANNEL_IDS, task.parent)
+      )
+        return;
+      if (
+        !(await ledger.cas(
+          ["feedback", message.id, user.id, emoji.id ?? emoji.name].join(":"),
+          undefined,
+          "1",
+          7 * 24 * 60 * 60,
+        ))
+      )
+        return;
+      const sentiment = ["👍", "❤️", "🔥", "💯", "✅"].includes(emoji.name)
+        ? "positive"
+        : ["👎", "❌"].includes(emoji.name)
+          ? "negative"
+          : "unknown";
+      console.info("ai.feedback", {
+        sentiment,
+        emoji: emoji.name,
+        session: task.session,
+        turn: task.turn,
+        user: user.id,
+        message: message.id,
+      });
+      if (emoji.name !== "✅" || emoji.id) return;
+      const allowed = await recheckMember({
+        owner: user.id,
+        parent: task.parent,
+        thread: task.thread,
+        organizer: false,
+        review: user.id !== task.owner,
+      });
+      if (allowed && (await ledger.renew())) await contact(config, task);
+    }),
+  );
+}
+
 async function listen(client: Client<true>, config: Settings, ledger: Ledger, tasks: GatewayDrain) {
   const gateway = new Discord(client, config, ledger);
   watchAnnouncements(client, ledger, tasks);
@@ -109,6 +167,7 @@ async function listen(client: Client<true>, config: Settings, ledger: Ledger, ta
   client.on(Events.GuildScheduledEventUpdate, onEvent);
   client.on(Events.GuildScheduledEventDelete, onEvent);
   watchEvidence(client, config, ledger, tasks);
+  watchFeedback(client, config, ledger, tasks);
   console.info("Discord ready", {
     bot: client.user.id,
     channels: config.DISCORD_CHANNEL_IDS.length,
@@ -163,11 +222,12 @@ async function run(config: Settings, tasks: GatewayDrain) {
   const redis = new RedisClient(config.REDIS_URL);
   const ledger = new Ledger(redis, "wack:" + config.DISCORD_BOT_CLIENT_ID);
   const client = new Client({
-    partials: [Partials.Message, Partials.Channel],
+    partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
     rest: { retries: 0 },
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.GuildMessageReactions,
       GatewayIntentBits.GuildScheduledEvents,
       GatewayIntentBits.MessageContent,
     ],
@@ -215,7 +275,7 @@ async function main() {
       return new Response(tasks.draining ? "draining" : "alive");
     },
   });
-  if (process.env.WACK_GATEWAY_ENABLED === "1") {
+  if (process.env.DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_CLIENT_ID) {
     const parsed = settings.safeParse(process.env);
     if (parsed.success) await run(parsed.data, tasks);
     else {
@@ -226,7 +286,7 @@ async function main() {
       process.exitCode = 1;
     }
   } else {
-    console.log("Gateway disabled. No Discord login.");
+    console.log("Gateway awaiting Discord credentials. No login.");
     await tasks.shutdown;
   }
   await server.stop(true);

@@ -4,10 +4,10 @@ import { createHmac } from "node:crypto";
 import { panic, Result } from "better-result";
 import { ChannelType, type ThreadChannel } from "discord.js";
 
+import type { SaveGrant } from "../../shared/core/commit-overflow.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { Transient } from "../../shared/core/errors.ts";
 import { commitCredential, commitEnabled } from "../commit.ts";
-import type { SaveGrant } from "../core/commit-overflow.ts";
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../core/discord/index.ts";
-import { Transient } from "../core/errors.ts";
 import {
   ANNOUNCEMENT_THREAD,
   collectThread,

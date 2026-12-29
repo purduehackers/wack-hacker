@@ -107,7 +107,7 @@ test("the project service audience exception cannot grant user access or move to
   expect(await recheckMember(target, read)).toBe(false);
   expect(await recheckMember(target, read, client)).toBe(false);
   expect(await recheckMember(target, read, bot)).toBe(true);
-  expect(await access()).toBe(false);
+  expect(await access()).toBe(true);
   granted.pop();
   expect(await recheckMember(target, read, bot)).toBe(false);
   data.set("/users/@me", { id: client, bot: true });

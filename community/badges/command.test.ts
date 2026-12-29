@@ -8,9 +8,9 @@ import { Routes } from "discord-api-types/v10";
 import { MessageFlags } from "discord.js";
 import { z } from "zod";
 
+import { DISCORD_GUILD_ID as guildId } from "../../shared/core/discord/index.ts";
+import { jsonCodec, wireNull } from "../../shared/core/json.ts";
 import { badgeCommand } from "../commands/badge.ts";
-import { DISCORD_GUILD_ID as guildId } from "../core/discord/index.ts";
-import { jsonCodec, wireNull } from "../core/json.ts";
 import { closeRedis, getRedis } from "../core/redis/loopback.ts";
 import { PENDING, pollBadges } from "./delivery.ts";
 import { createBadgeClient } from "./service.ts";

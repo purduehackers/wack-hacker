@@ -12,7 +12,7 @@ import type {
   SlashCommandBuilder,
 } from "discord.js";
 
-import type { KnownError } from "../core/errors.ts";
+import type { KnownError } from "../../shared/core/errors.ts";
 
 /** Recheck the caller, destination and gateway lease before each delayed effect. */
 export interface CommandRuntime {

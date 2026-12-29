@@ -15,7 +15,7 @@ import {
   RateLimited,
   Transient,
   UpstreamError,
-} from "../core/errors.ts";
+} from "../../shared/core/errors.ts";
 import { retryResult, upstreamRetry } from "../core/result/retry.ts";
 
 const SHIPS_URL = "https://ships.purduehackers.com";

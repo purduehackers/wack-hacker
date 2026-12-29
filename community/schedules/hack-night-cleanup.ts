@@ -9,7 +9,7 @@ import {
   type User,
 } from "discord.js";
 
-import { messageOf, Transient } from "../core/errors.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import type { HackNightSettings } from "../hack.ts";
 import { rankPhotographers, type CmsClient, type DropImage } from "../integrations/cms.ts";

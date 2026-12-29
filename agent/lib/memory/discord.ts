@@ -75,7 +75,10 @@ async function publicSibling(parent: string, channel: string, read: DiscordReade
 /** Verify the destination class independently of any individual caller's authority. */
 export async function audienceCheck(parent: string, read: DiscordReader = discordRead) {
   const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
-  const allowed = channelIds.safeParse(process.env.DISCORD_CHANNEL_IDS).data;
+  const allowed =
+    process.env.DISCORD_CHANNEL_IDS === undefined
+      ? [parent]
+      : channelIds.safeParse(process.env.DISCORD_CHANNEL_IDS).data;
   const expected = discordId.safeParse(process.env.DISCORD_BOT_CLIENT_ID).data;
   if (!expected || !restricted || !allowed?.includes(parent)) return false;
   const [identity, room, permissions] = await Promise.all([

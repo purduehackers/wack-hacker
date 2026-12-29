@@ -6,6 +6,7 @@ import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
 import { guildId } from "../shared/discord-members.ts";
 import { Ledger } from "./coordination.ts";
 import { Tasks } from "./lifecycle.ts";
+import { registerCommands } from "./register-commands.ts";
 import { listen } from "./runtime.ts";
 import { settings, type Settings } from "./settings.ts";
 
@@ -49,6 +50,13 @@ async function run(config: Settings, tasks: Tasks) {
       return;
     }
     const tick = listen(client, config, ledger, redis, tasks);
+    void tasks.track(() =>
+      registerCommands(["--apply"], process.env).then((result) => {
+        if (Result.isError(result))
+          console.warn("Community command registration failed", result.error.message);
+        else console.info("Community commands synchronized", result.value.changed);
+      }),
+    );
     console.info("Community bot ready", {
       bot: client.user.id,
       channels: config.DISCORD_CHANNEL_IDS.length,

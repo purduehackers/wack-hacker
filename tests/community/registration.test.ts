@@ -83,8 +83,6 @@ test("registration defaults to validating all seven builders without credentials
     expect(Result.isError(await registerCommands(args, environment, box.connect))).toBe(true);
   for (const invalid of [
     { DISCORD_BOT_CLIENT_ID: "bad" },
-    { DISCORD_BOT_CLIENT_ID: unrelated },
-    { DISCORD_BOT_CLIENT_ID: main },
     { DISCORD_BOT_TOKEN: "" },
     { DISCORD_GUILD_ID: unrelated },
     { CONFIRM_COMMAND_GUILD: unrelated },
@@ -179,19 +177,19 @@ test("stop on a mismatched receipt and recover without repeating the accepted wr
   expect(box.writes).toHaveLength(8);
 });
 
-test("production registration requires explicit flags and Wack Hacker's own credentials", async () => {
+test("the same registration command verifies the target application against the supplied token", async () => {
   const box = fixture(main);
   const target = { ...environment, DISCORD_BOT_CLIENT_ID: main };
-  const flags = ["--apply", "--production"];
+  const flags = ["--apply"];
   for (const invalid of [
-    ["--apply"],
+    ["apply"],
     ["--production"],
     [...flags, "--production"],
     ["--apply", "--apply"],
   ])
     expect(Result.isError(await registerCommands(invalid, target, box.connect))).toBe(true);
-  expect(Result.isError(await registerCommands(flags, environment, box.connect))).toBe(true);
   expect(box.reads).toEqual([]);
+  expect(Result.isError(await registerCommands(flags, environment, box.connect))).toBe(true);
   expect(box.writes).toEqual([]);
   box.overrides.set(Routes.currentApplication(), { id: devver });
   expect(Result.isError(await registerCommands(flags, target, box.connect))).toBe(true);

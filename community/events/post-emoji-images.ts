@@ -4,7 +4,7 @@ import { Result } from "better-result";
 import type { Attachment, Embed } from "discord.js";
 import sharp from "sharp";
 
-import { InvalidInput, messageOf, Transient, UpstreamError } from "../core/errors.ts";
+import { InvalidInput, messageOf, Transient, UpstreamError } from "../../shared/core/errors.ts";
 import { MAX_VIDEO_BYTES, videoFrames } from "./post-video.ts";
 
 export interface PostEmojiImage {

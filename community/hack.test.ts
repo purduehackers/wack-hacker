@@ -1,16 +1,15 @@
-/** @fileoverview Exercise audience transitions and the pilot dashboard without a live gateway. */
+/** @fileoverview Exercise audience transitions and the event calendar without a live gateway. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { panic } from "better-result";
 import { RedisClient } from "bun";
 import { ChannelType, Client } from "discord.js";
 
+import { devverId as bot } from "../shared/core/discord/constants.ts";
+import { redisClient } from "../shared/core/redis/client.ts";
 import { guildId, organizerRole } from "../shared/discord-members.ts";
 import type { CommunityContext } from "./config.ts";
-import { devverId as bot } from "./core/discord/constants.ts";
-import { redisClient } from "./core/redis/client.ts";
 import { hackNight, hackNightSettings } from "./hack.ts";
-import { pilotDashboard } from "./integrations/dashboard.ts";
 
 const parent = "1463772489380401310";
 const services = "809628659253248000";
@@ -122,18 +121,6 @@ test("a private rehearsal cannot export photos, ping subscribers or own the guil
   box.status.unrelated = false;
   box.status.restricted = false;
   expect(await target.renew()).toBe(false);
-});
-
-test("the isolated version requires the current writer and eligible Discord audience", async () => {
-  await using box = fixture();
-  const target = hackNightSettings(box.context) ?? panic("rehearsal unavailable");
-  const dashboard = pilotDashboard(box.context, target);
-  expect(dashboard.pilot).toBe(true);
-  expect((await dashboard.setVersion("8.1")).isOk()).toBe(true);
-  expect((await dashboard.setVersion("8.2", async () => false)).isErr()).toBe(true);
-  box.status.lease = false;
-  expect((await dashboard.setVersion("8.2")).isErr()).toBe(true);
-  expect(box.posted).toEqual(["hack-night:pilot:" + bot + ":" + parent + ":8.1"]);
 });
 
 test("channel assignments must match the allowlist and live rollout", async () => {

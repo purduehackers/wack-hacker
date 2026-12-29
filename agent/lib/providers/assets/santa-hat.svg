@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 36" width="56" height="36" shape-rendering="crispEdges">
+  <defs>
+    <pattern id="wool" width="2" height="2" patternUnits="userSpaceOnUse">
+      <path fill="#891d36" d="M0 0h2v2H0z"/>
+      <path fill="#df2e41" d="M0 0h1v1H0zM1 1h1v1H1z"/>
+    </pattern>
+    <pattern id="snow" width="2" height="2" patternUnits="userSpaceOnUse">
+      <path fill="#a4ffbb" d="M0 0h2v2H0z"/>
+      <path fill="#f5fff7" d="M0 0h1v1H0zM1 1h1v1H1z"/>
+    </pattern>
+  </defs>
+  <!-- Folded cap -->
+  <path fill="#0d0d0d" d="M3 28v-6h2v-5h2v-4h3v-3h3V7h4V5h4V3h6V1h13v2h4v2h3v3h2v3h2v8h-9v-3h-3v3h2v4h2v6z"/>
+  <path fill="#891d36" d="M5 27v-5h2v-5h2v-4h3v-3h3V8h3V6h4V4h6V3h11v2h4v2h3v2h1v3h2v5h-5v-3h-4v-2h-3v7h2v4h2v4z"/>
+  <path fill="url(#wool)" d="M13 26l7-9 12-5-2 7 6-4 3 9zM39 6h4v2h2v2h2v4l-5-3-4-1z"/>
+  <path fill="#ef3444" d="M5 27v-5h2v-5h2v-4h3v-3h3V8h3V6h4V4h6V3h11v2h4v2h-7v2h-3v3h-2v4h-3v4h-6v2h-6v4z"/>
+  <path fill="#ff7464" d="M10 17v-3h2v-3h4V9h4V7h4V5h6v2h-4v2h-4v2h-4v2h-3v2h-2v2zM8 20h2v2H8z"/>
+  <path fill="#c41e39" d="M28 23l7-5 2 6zM16 20l8-7-2 5z"/>
+  <!-- Snowball -->
+  <path fill="#0d0d0d" d="M45 14h7v2h2v2h2v7h-2v2h-2v2h-7v-2h-2v-2h-2v-7h2v-2h2z"/>
+  <path fill="#a4ffbb" d="M46 16h5v2h2v1h1v5h-2v2h-2v1h-4v-2h-2v-2h-1v-4h1v-2h2z"/>
+  <path fill="#f5fff7" d="M46 16h5v2h2v4h-2v2h-6v-1h-2v-4h1v-2h2z"/>
+  <path fill="url(#snow)" d="M47 23h4v-2h2v3h-2v2h-4z"/>
+  <!-- Fluffy brim -->
+  <path fill="#0d0d0d" d="M0 27h2v-2h4v-2h7v-2h21v1h6v2h4v2h2v8h-2v2h-7v-2h-7v-1H16v1H9v2H2v-2H0z"/>
+  <path fill="#a4ffbb" d="M2 28h2v-2h3v-1h7v-2h19v1h6v2h4v2h1v5h-6v-1h-7v-1H15v1H8v2H2z"/>
+  <path fill="url(#snow)" d="M3 29h4v-2h7v-1h20v1h5v2h4v3h-6v-2H11v1H7v2H3z"/>
+  <path fill="#f5fff7" d="M2 28h2v-2h3v-1h7v-2h19v1h6v2h3v4h-3v-1h-5v-1h-7v1h-4v-1h-9v1H8v2H2z"/>
+</svg>

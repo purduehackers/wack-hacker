@@ -106,6 +106,7 @@ export const operation = z.discriminatedUnion("action", [
   }),
   subject.extend({ action: z.literal("read"), session: z.string().min(1).max(256) }),
   active.extend({ action: z.literal("stop") }),
+  active.extend({ action: z.literal("finish") }),
   amendment,
   decision,
   questionAnswer,

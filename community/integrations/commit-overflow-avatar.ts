@@ -9,11 +9,11 @@ import {
 } from "discord.js";
 import { z } from "zod";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { NotFound, UpstreamError } from "../core/errors.ts";
-import { discordSnowflake } from "../core/formats.ts";
-import { isOptedOut } from "../core/privacy.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { NotFound, UpstreamError } from "../../shared/core/errors.ts";
+import { discordSnowflake } from "../../shared/core/formats.ts";
+import { isOptedOut } from "../../shared/core/privacy.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import {
   hatEditSchema,
   moveHat,

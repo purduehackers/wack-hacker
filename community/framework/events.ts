@@ -1,4 +1,5 @@
 /** @fileoverview Route community events in the bot’s approved channels. */
+
 import { Result } from "better-result";
 import {
   ChannelType,
@@ -11,11 +12,13 @@ import {
   type Message,
 } from "discord.js";
 
+import { DISCORD_IDS } from "../../shared/core/discord/constants.ts";
+import type { KnownError } from "../../shared/core/errors.ts";
 import { addressed } from "../../shared/discord-access.ts";
+import { includesChannel } from "../../shared/discord-ids.ts";
 import { channelIds } from "../../shared/discord-ids.ts";
 import { guildId, organizerAudience } from "../../shared/discord-members.ts";
 import type { Ledger } from "../coordination.ts";
-import type { KnownError } from "../core/errors.ts";
 import { instrument, type Reporter } from "../core/result/observe.ts";
 import { modes } from "../features.ts";
 import type { Tasks } from "../lifecycle.ts";
@@ -139,7 +142,7 @@ interface Room {
 
 function active(config: Settings, parent: string) {
   return (
-    config.DISCORD_CHANNEL_IDS.includes(parent) &&
+    includesChannel(config.DISCORD_CHANNEL_IDS, parent) &&
     modes(config.COMMUNITY_CHANNEL_MODES, parent).events === "live"
   );
 }
@@ -159,8 +162,10 @@ export async function permitted(client: Client<true>, parent: string, config: Se
     return false;
   const view = PermissionFlagsBits.ViewChannel;
   const visible = room.permissionsFor(room.guild.roles.everyone).has(view);
-  if (!config.ORGANIZER_CHANNEL_IDS.includes(parent)) return visible;
-  if (visible || !organizerDestination(parent, config)) return false;
+  const moderation =
+    config.DISCORD_CHANNEL_IDS.includes("*") && parent === DISCORD_IDS.channels.COMMUNITY;
+  if (!moderation && !config.ORGANIZER_CHANNEL_IDS.includes(parent)) return visible;
+  if (visible || (!moderation && !organizerDestination(parent, config))) return false;
   const roster = await Result.tryPromise(() => room.guild.roles.fetch());
   if (Result.isError(roster)) return false;
   const grants = room.permissionOverwrites.cache.map(({ id, type, allow, deny }) => ({
@@ -185,7 +190,14 @@ export async function permitted(client: Client<true>, parent: string, config: Se
 /** A test bot may act on an explicit event. Only the designated production owner can cover the guild. */
 function enrolled(id: string) {
   const ids = channelIds.safeParse(process.env.WACK_RSVP_EVENT_IDS ?? "");
-  return process.env.WACK_HACK_NIGHT_GUILD_SYNC === "1" || (ids.success && ids.data.includes(id));
+  return (
+    process.env.WACK_HACK_NIGHT_GUILD_SYNC === "1" ||
+    (process.env.WACK_HACK_NIGHT_GUILD_SYNC === undefined &&
+      !process.env.COMMUNITY_CHANNEL_IDS &&
+      !process.env.DISCORD_CHANNEL_IDS &&
+      !process.env.WACK_HACK_NIGHT_CHANNEL_ID) ||
+    (ids.success && ids.data.includes(id))
+  );
 }
 
 async function runAll<P>(

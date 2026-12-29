@@ -6,9 +6,9 @@ import { MessageFlags } from "discord.js";
 import type { Client, InteractionEditReplyOptions, User } from "discord.js";
 import { z } from "zod";
 
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../core/discord/index.ts";
-import { Transient } from "../core/errors.ts";
-import { discordSnowflake } from "../core/formats.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { Transient } from "../../shared/core/errors.ts";
+import { discordSnowflake } from "../../shared/core/formats.ts";
 import type { BadgeIntegration } from "./delivery.ts";
 import type { BadgeStatus } from "./service.ts";
 

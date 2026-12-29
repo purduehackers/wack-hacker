@@ -5,8 +5,8 @@ import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import { z } from "zod";
 
-import { redisClient } from "../../community/core/redis/client.ts";
-import { createPhackLinkWriter } from "../../community/integrations/phack-links.ts";
+import { createPhackLinkWriter } from "../../shared/core/phack-links.ts";
+import { redisClient } from "../../shared/core/redis/client.ts";
 
 const url = process.env.REDIS_TEST_URL;
 const redisTest = test.skipIf(!url);

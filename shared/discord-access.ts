@@ -27,10 +27,15 @@ export async function refreshAccess(
       channel === parent ? directory : client.channels.fetch(channel, { force: true }),
       client.guilds.cache.get(guildId)?.members.fetch(lookup),
     ]);
-    if (home?.id !== parent || home.type !== ChannelType.GuildText || home.guildId !== guildId)
+    if (
+      home?.id !== parent ||
+      (home.type !== ChannelType.GuildText && home.type !== ChannelType.GuildForum) ||
+      home.guildId !== guildId
+    )
       return "ignore" as const;
     if (
       room?.id !== channel ||
+      room.type === ChannelType.GuildForum ||
       !(
         room === home ||
         (room.type === ChannelType.PublicThread &&
@@ -42,7 +47,7 @@ export async function refreshAccess(
     const member = current ?? (await home.guild.members.fetch(lookup));
     if (member.id !== owner || !home.permissionsFor(member).has(PermissionFlagsBits.ViewChannel))
       return "ignore" as const;
-    return { home, room, member, checkedAt };
+    return { home: home.type === ChannelType.GuildForum ? room : home, room, member, checkedAt };
   });
 }
 

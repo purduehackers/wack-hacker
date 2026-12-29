@@ -4,19 +4,19 @@ import { expect, spyOn, test } from "bun:test";
 import { panic, Result } from "better-result";
 import { ChannelType, Client, Message, type MessageCreateOptions, SnowflakeUtil } from "discord.js";
 
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../community/core/discord/index.ts";
 import { autoThread, submission, submissionState } from "../../community/events/auto-thread.ts";
 import { emitDashboardMessages } from "../../community/events/emit-dashboard-message.ts";
 import { emitShipMessage, deleteShipMessage } from "../../community/events/emit-ship-message.ts";
 import { mirrorAllowed } from "../../community/events/ship-scope.ts";
 import { createShipsClient } from "../../community/integrations/ships.ts";
 import { shipChannels } from "../../community/ships.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../shared/core/discord/index.ts";
 
 const { SHIP, CHECKPOINTS } = DISCORD_IDS.channels;
 const pilot = "100000000000000001";
 const bot = "100000000000000002";
 const human = "100000000000000003";
-const rooms = { ship: pilot, checkpoint: pilot };
+const rooms = { ship: SHIP, checkpoint: CHECKPOINTS };
 const valid = "I just finished my embedded machine https://example.org";
 const approved = new Set([SHIP, CHECKPOINTS]);
 const react = async () => ["👾", "🧩", "🚀"];
@@ -111,21 +111,12 @@ function setup(channel: string, text: string) {
   };
 }
 
-test("pilot room markers cannot activate public mirroring or cross the allowlist", () => {
+test("only the two submission channels feed public mirrors", () => {
   const config = {
     DISCORD_CHANNEL_IDS: [pilot, SHIP, CHECKPOINTS],
     ORGANIZER_CHANNEL_IDS: [pilot],
   };
-  const custom = shipChannels(config, {
-    WACK_SHIP_CHANNEL_ID: pilot,
-    WACK_CHECKPOINTS_CHANNEL_ID: pilot,
-    PUBLIC_MIRROR_CHANNEL_IDS: config.DISCORD_CHANNEL_IDS.join(","),
-  });
-  expect(custom.mirrors.size).toBe(0);
-  expect(submission(custom, pilot, "regular chat")).toBe("other");
-  expect(submission(custom, pilot, "#ship " + valid)).toBe("ship");
-  expect(submission(custom, pilot, "#checkpoints https://example.org")).toBe("checkpoint");
-  expect(submission(custom, SHIP, "#ship " + valid)).toBe("other");
+  expect(submission(rooms, pilot)).toBe("other");
   const normal = shipChannels(config, {
     PUBLIC_MIRROR_CHANNEL_IDS: config.DISCORD_CHANNEL_IDS.join(","),
   });
@@ -149,41 +140,18 @@ test("pilot room markers cannot activate public mirroring or cross the allowlist
   expect(paused.mirrors.size).toBe(0);
 });
 
-test("pilot checkpoints and both dedicated rooms open a single discussion with three reactions", async () => {
+test("both dedicated rooms open a single discussion with three reactions", async () => {
   for (const [room, text] of [
-    [pilot, "#checkpoints https://example.org"],
     [SHIP, valid],
     [CHECKPOINTS, "https://example.org"],
   ] as const) {
     await using box = setup(room, text);
-    const handler = autoThread(
-      room === pilot ? rooms : { ship: SHIP, checkpoint: CHECKPOINTS },
-      react,
-    );
+    const handler = autoThread(rooms, react);
     expect(Result.isOk(await handler.handle(box.message, box.context))).toBe(true);
     expect(box.activity).toEqual(["thread"]);
     expect(box.reactions).toEqual(await react());
     expect(box.replies).toHaveLength(1);
   }
-});
-
-test("a valid pilot ship starts one thread, gives three reactions and celebrates WACKY", async () => {
-  await using box = setup(pilot, "#ship " + valid);
-  const handler = autoThread(rooms, react);
-  expect(handler.dedupKey?.(box.message)).toBe(box.id);
-  expect(Result.isOk(await handler.handle(box.message, box.context))).toBe(true);
-  expect(box.activity).toEqual(["thread"]);
-  expect(box.reactions).toEqual(await react());
-  expect(box.replies).toHaveLength(1);
-  expect(box.replies[0]?.content).toContain("👾 🧩 🚀");
-  expect(box.replies[0]?.nonce).toBe(box.id);
-});
-
-test("an explicit pilot test can fail validation without losing a message", async () => {
-  await using box = setup(pilot, "#ship one two three four five https://example.org");
-  await autoThread(rooms, react).handle(box.message, box.context);
-  expect(box.activity).toEqual([]);
-  expect(box.replies[0]?.content).toContain("five words");
 });
 
 test("only dedicated channels remove bad submissions and send the original text privately", async () => {

@@ -1,9 +1,11 @@
 /** @fileoverview Decide whether to listen, remember a reply edge or admit one speaker's request. */
+
 import { Result, type InferOk } from "better-result";
 import { ChannelType, type Client, type Message, MessageReferenceType } from "discord.js";
 
 import { collectFiles } from "../shared/attachments.ts";
 import { addressed, refreshAccess } from "../shared/discord-access.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import { guildId } from "../shared/discord-members.ts";
 import { attention, Bursts } from "./attention.ts";
 import { control } from "./controls.ts";
@@ -75,7 +77,8 @@ export class Intake {
     if (room.type !== ChannelType.GuildText && room.type !== ChannelType.PublicThread)
       return "ignore" as const;
     const parent = room.isThread() ? room.parentId : room.id;
-    if (!parent || !this.#config.DISCORD_CHANNEL_IDS.includes(parent)) return "ignore" as const;
+    if (!parent || !includesChannel(this.#config.DISCORD_CHANNEL_IDS, parent))
+      return "ignore" as const;
     const request = input(message, parent, this.#config.DISCORD_BOT_CLIENT_ID);
     const flags = modes(this.#config.WACK_CONVERSATION, parent);
     if (preview(flags, request)) return "ignore" as const;

@@ -1,9 +1,12 @@
 /** @fileoverview Each destination has its own feed baseline and queue. */
+
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { DISCORD_IDS } from "../shared/core/discord/constants.ts";
+import { Forbidden } from "../shared/core/errors.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import type { CommunityContext } from "./config.ts";
-import { Forbidden } from "./core/errors.ts";
 import { modes } from "./features.ts";
 import type { Schedule } from "./framework/schedules.ts";
 import type { SocialTarget } from "./integrations/socials/deliver.ts";
@@ -38,8 +41,10 @@ export function socialTarget(
         actual: "unverified",
       }),
     );
-  const channelId = discordId.safeParse(env.WACK_SOCIALS_CHANNEL_ID).data;
-  if (!channelId || !config.DISCORD_CHANNEL_IDS.includes(channelId)) return deny();
+  const channelId = discordId.safeParse(
+    env.WACK_SOCIALS_CHANNEL_ID ?? DISCORD_IDS.channels.SOCIALS,
+  ).data;
+  if (!channelId || !includesChannel(config.DISCORD_CHANNEL_IDS, channelId)) return deny();
   const channel = channelPolicy(channelId, config);
   if (
     modes(config.COMMUNITY_CHANNEL_MODES, channelId).events !== "live" ||
@@ -47,7 +52,9 @@ export function socialTarget(
     !channel.capabilities.includes("public.create")
   )
     return deny();
-  const crosspost = env.WACK_SOCIALS_CROSSPOST === "1";
+  const crosspost =
+    env.WACK_SOCIALS_CROSSPOST === "1" ||
+    (env.WACK_SOCIALS_CROSSPOST === undefined && channelId === DISCORD_IDS.channels.SOCIALS);
   if (
     crosspost
       ? config.ORGANIZER_CHANNEL_IDS.includes(channelId)
@@ -62,7 +69,15 @@ export function socials(context: CommunityContext): Schedule[] {
   const resolved = socialTarget(context.config);
   if (Result.isError(resolved)) return [];
   const target = resolved.value;
-  const settings = credentials.safeParse(process.env).data;
+  const env = process.env;
+  const legacy = target.crosspost && target.channelId === DISCORD_IDS.channels.SOCIALS;
+  const settings = credentials.safeParse({
+    WACK_INSTAGRAM_USER_ID:
+      env.WACK_INSTAGRAM_USER_ID ?? (legacy ? env.INSTAGRAM_USER_ID : undefined),
+    WACK_INSTAGRAM_ACCESS_TOKEN:
+      env.WACK_INSTAGRAM_ACCESS_TOKEN ?? (legacy ? env.INSTAGRAM_ACCESS_TOKEN : undefined),
+    WACK_INSTAGRAM_REFRESH: env.WACK_INSTAGRAM_REFRESH ?? (legacy ? "1" : "0"),
+  }).data;
   const current = () => {
     const active = socialTarget(context.config);
     return (

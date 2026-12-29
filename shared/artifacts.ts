@@ -57,7 +57,9 @@ interface PrivateStore {
 
 const privateStore: PrivateStore = {
   async upload(path, bytes) {
-    const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+    const token = (
+      process.env.BLOB_READ_WRITE_TOKEN ?? process.env.ARTIFACT_READ_WRITE_TOKEN
+    )?.trim();
     if (!token) return false;
     const sdk = await Result.tryPromise(() => import("@vercel/blob"));
     if (Result.isError(sdk)) return false;
@@ -75,7 +77,9 @@ const privateStore: PrivateStore = {
     return result.pathname === path;
   },
   async download(path, size) {
-    const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+    const token = (
+      process.env.BLOB_READ_WRITE_TOKEN ?? process.env.ARTIFACT_READ_WRITE_TOKEN
+    )?.trim();
     if (!token) return unavailable();
     const sdk = await Result.tryPromise(() => import("@vercel/blob"));
     if (Result.isError(sdk)) return unavailable();

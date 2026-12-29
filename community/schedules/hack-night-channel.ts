@@ -1,8 +1,8 @@
 import { Result } from "better-result";
 import { ChannelType, type Client, type TextChannel } from "discord.js";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import type { HackNightSettings } from "../hack.ts";
 import { HACK_NIGHT_THREAD_PREFIX } from "../integrations/image-drop.ts";
 import { calendarDate } from "../utils/dates.ts";

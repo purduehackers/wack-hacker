@@ -14,8 +14,8 @@ import {
   type MessageCreateOptions,
 } from "discord.js";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { messageOf, tagOf, Transient } from "../core/errors.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { messageOf, tagOf, Transient } from "../../shared/core/errors.ts";
 import type { Reporter } from "../core/result/observe.ts";
 import { defineEvent } from "../framework/events.ts";
 import type { HackNightSettings } from "../hack.ts";

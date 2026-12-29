@@ -408,6 +408,34 @@ function routinePaths() {
   ];
 }
 
+/** Both Redis claim orders must remain reachable for each legacy key family. */
+function overlapPaths() {
+  return ["event", "schedule"].flatMap((slot) => {
+    const start = { phase: "tick", reason: "valid", slot, legacy: "waiting", reserved: false };
+    const old = { ...start, reserved: true, owner: 0, legacy: "won", receipt: "none" };
+    const claim = { ...start, reserved: true, phase: "claimed", owner: 1, receipt: "claimed" };
+    const confirmed = { ...claim, phase: "confirmed", receipt: "confirmed", calls: 1 };
+    return [
+      via([start, old, { ...old, phase: "skipped" }], "Legacy", "Occupied"),
+      slot === "event"
+        ? via([start, claim, { ...claim, legacy: "blocked" }], "Claim", "Legacy")
+        : via(
+            [
+              start,
+              claim,
+              { ...claim, phase: "executing" },
+              confirmed,
+              { ...confirmed, legacy: "blocked" },
+            ],
+            "Claim",
+            "Dispatch",
+            "Confirm",
+            "Legacy",
+          ),
+    ];
+  });
+}
+
 /** A trace constrains observed fields only. The checker must find a path through all of them. */
 export function traces(name: string): { state: { phase: string }; action?: string }[][] {
   switch (name) {
@@ -430,7 +458,7 @@ export function traces(name: string): { state: { phase: string }; action?: strin
     case "Ownership":
       return ownership.paths();
     case "Community":
-      return communityPaths();
+      return [...communityPaths(), ...overlapPaths()];
     default:
       assert.fail("No conformance trace for " + name);
   }

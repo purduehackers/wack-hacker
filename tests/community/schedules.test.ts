@@ -174,6 +174,59 @@ redisTest(
   },
 );
 
+for (const name of [
+  "commit-overflow.reconcile",
+  "commit-overflow.remind",
+  "commit-overflow.catchup",
+]) {
+  redisTest(
+    `${name} keeps a long scan fenced without admitting late or duplicate starts`,
+    async () => {
+      await using box = fixture();
+      const ledger = new Ledger(box.redis, box.namespace);
+      expect(await ledger.acquire()).toBe(true);
+      const tick = { bot: parent, at, revision: "a".repeat(64) };
+      let now = at + 120_000;
+      let scope = tick;
+      let enabled = true;
+      let visits = 0;
+      const input = {
+        ledger,
+        tick,
+        current: () => scope,
+        enabled: () => enabled,
+        now: () => now,
+        job: {
+          name,
+          cron: "* * * * *",
+          async execute(renew: () => Promise<boolean>) {
+            for (let i = 0; i < 61; i++) {
+              now += 5000;
+              if (await renew()) visits++;
+            }
+            scope = { ...tick, revision: "b".repeat(64) };
+            expect(await renew()).toBe(false);
+            scope = tick;
+            enabled = false;
+            expect(await renew()).toBe(false);
+            enabled = true;
+            now = at + 30 * 60_000;
+            expect(await renew()).toBe(false);
+            return Result.ok();
+          },
+        },
+      };
+      expect(await dispatchSchedule(input)).toBe("skipped");
+      now = at + 60_000;
+      expect(await dispatchSchedule(input)).toBe("confirmed");
+      now = at + 61_000;
+      expect(await dispatchSchedule(input)).toBe("skipped");
+      expect(visits).toBe(61);
+      await ledger.release();
+    },
+  );
+}
+
 redisTest("community leases leave other clients alone and honor pre-move receipts", async () => {
   await using box = fixture();
   const first = new Ledger(box.redis, box.namespace);

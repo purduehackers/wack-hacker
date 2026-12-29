@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { Result } from "better-result";
 
-import { isRetryable, retryAfterMs } from "../errors.ts";
+import { isRetryable, retryAfterMs } from "../../../shared/core/errors.ts";
 
 /** Attempts start at one. Forward the signal to each cancellable operation. */
 export interface RetryContext {

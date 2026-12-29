@@ -5,8 +5,8 @@ import { GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel } from "
 import type { GuildScheduledEvent, GuildScheduledEventCreateOptions } from "discord.js";
 import { z } from "zod";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { InvalidInput, messageOf, Transient } from "../core/errors.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { InvalidInput, messageOf, Transient } from "../../shared/core/errors.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import type { HackNightSettings } from "../hack.ts";
 import type { CmsClient, CmsError, CmsSyncEvent } from "../integrations/cms.ts";

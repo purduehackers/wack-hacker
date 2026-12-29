@@ -2,8 +2,8 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
-import { Forbidden, InvalidInput, RecoveryRequired } from "../../../core/errors.ts";
-import { jsonCodec } from "../../../core/json.ts";
+import { Forbidden, InvalidInput, RecoveryRequired } from "../../../../shared/core/errors.ts";
+import { jsonCodec } from "../../../../shared/core/json.ts";
 import { socialRequest } from "../http.ts";
 import { socialPostSchema } from "../schemas.ts";
 import type { SocialFetch, SocialPost, SocialResult, SocialSource } from "../types.ts";

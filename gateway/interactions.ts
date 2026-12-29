@@ -1,9 +1,11 @@
 /** @fileoverview Redis owns each review card. Only the current Discord writer can act on it. */
+
 import { Result } from "better-result";
 import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../shared/access.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import { retryable } from "../shared/nonce.ts";
 import { channelPolicy, organizerDestination, publicProjectReview } from "../shared/policy.ts";
 import { approval, type Approval, decision } from "../shared/wire.ts";
@@ -93,7 +95,7 @@ export class Interactions {
 
   #enabled(job: Running, capability?: Approval["capability"]) {
     if (
-      !this.#config.DISCORD_CHANNEL_IDS.includes(job.parent) ||
+      !includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent) ||
       modes(this.#config.WACK_CONVERSATION, job.parent).threading !== "live"
     )
       return false;
@@ -101,7 +103,7 @@ export class Interactions {
       return (
         job.organizer &&
         organizerDestination(job.parent, this.#config) &&
-        channelPolicy(job.parent, this.#config).capabilities.includes(capability)
+        channelPolicy(job.parent, this.#config, job.organizer).capabilities.includes(capability)
       );
     return (
       this.#config.WACK_MEMORY_REVIEW === "1" &&

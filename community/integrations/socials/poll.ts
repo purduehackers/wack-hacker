@@ -1,6 +1,6 @@
 import { Result } from "better-result";
 
-import { InvalidInput, RecoveryRequired, retryAfterMs } from "../../core/errors.ts";
+import { InvalidInput, RecoveryRequired, retryAfterMs } from "../../../shared/core/errors.ts";
 import type { SocialLease } from "./store.ts";
 import type { SocialPost, SocialResult, SocialSource } from "./types.ts";
 

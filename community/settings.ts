@@ -1,9 +1,10 @@
 /** @fileoverview The community process reads only its channel grants and connection settings. */
+
 import { z } from "zod";
 
+import { includesChannel } from "../shared/discord-ids.ts";
 import { channelIds, discordId } from "../shared/discord-ids.ts";
 import { recheckMember, type DiscordReader } from "../shared/discord-members.ts";
-import { devverId } from "./core/discord/constants.ts";
 import { features, json, modes } from "./features.ts";
 
 export { channelIds, discordId };
@@ -25,7 +26,7 @@ export const settings = z
     REDIS_URL: z.url({ protocol: /^rediss?$/u }),
     COMMUNITY_CHANNEL_IDS: channelIds.optional(),
     COMMUNITY_ORGANIZER_CHANNEL_IDS: channelIds.optional(),
-    DISCORD_CHANNEL_IDS: channelIds.default([]),
+    DISCORD_CHANNEL_IDS: channelIds.default(["*"]),
     ORGANIZER_CHANNEL_IDS: channelIds.default([]),
     COMMUNITY_CHANNEL_MODES: features.optional(),
     COMMUNITY_PERMISSIONS: grants.optional(),
@@ -37,7 +38,7 @@ export const settings = z
       DISCORD_CHANNEL_IDS: channels,
       ORGANIZER_CHANNEL_IDS:
         COMMUNITY_ORGANIZER_CHANNEL_IDS ??
-        config.ORGANIZER_CHANNEL_IDS.filter((id) => channels.includes(id)),
+        config.ORGANIZER_CHANNEL_IDS.filter((id) => includesChannel(channels, id)),
     };
   })
   .refine((value) => value.DISCORD_CHANNEL_IDS.length > 0, "Allow at least one community channel.")
@@ -47,7 +48,7 @@ export const settings = z
         ...value.ORGANIZER_CHANNEL_IDS,
         ...Object.keys(value.COMMUNITY_CHANNEL_MODES ?? {}),
         ...Object.keys(value.COMMUNITY_PERMISSIONS ?? {}),
-      ].every((id) => value.DISCORD_CHANNEL_IDS.includes(id)),
+      ].every((id) => includesChannel(value.DISCORD_CHANNEL_IDS, id)),
     "Configure only allowed community channels.",
   )
   .refine(
@@ -69,14 +70,15 @@ type Rooms = Pick<
 /** A private room must also appear on the general allowlist. */
 export function organizerDestination(parent: string, config: Rooms) {
   return (
-    config.DISCORD_CHANNEL_IDS.includes(parent) && config.ORGANIZER_CHANNEL_IDS.includes(parent)
+    includesChannel(config.DISCORD_CHANNEL_IDS, parent) &&
+    config.ORGANIZER_CHANNEL_IDS.includes(parent)
   );
 }
 
 /** Organizer access alone never grants permission to write. */
 export function channelPolicy(parent: string, config: Rooms) {
   const defaults: Permission[] = [];
-  if (!config.DISCORD_CHANNEL_IDS.includes(parent)) return { capabilities: defaults };
+  if (!includesChannel(config.DISCORD_CHANNEL_IDS, parent)) return { capabilities: defaults };
   defaults.push("public.read", "public.create");
   if (organizerDestination(parent, config)) defaults.push("organization.read");
   return { capabilities: config.COMMUNITY_PERMISSIONS?.[parent] ?? defaults };
@@ -100,6 +102,8 @@ export async function recheckOrganizer(
     return !!active && allowed(active) && allowed(config);
   }
   return (
-    current() && (await recheckMember({ ...member, organizer: true }, read, devverId)) && current()
+    current() &&
+    (await recheckMember({ ...member, organizer: true }, read, config.DISCORD_BOT_CLIENT_ID)) &&
+    current()
   );
 }

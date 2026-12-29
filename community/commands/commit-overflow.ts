@@ -5,14 +5,14 @@ import { MessageFlags, SlashCommandBuilder } from "discord.js";
 import type { ChatInputCommandInteraction, InteractionEditReplyOptions, User } from "discord.js";
 import { z } from "zod";
 
+import { profileSchema, projectEmbed } from "../../shared/core/commit-overflow-card.ts";
+import type { Profile } from "../../shared/core/commit-overflow-card.ts";
+import { remindersEnabled, setReminders } from "../../shared/core/commit-overflow.ts";
+import { DISCORD_IDS, UserRole, roleAtLeast } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
+import { isOptedOut } from "../../shared/core/privacy.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import { commitEnabled } from "../commit.ts";
-import { profileSchema, projectEmbed } from "../core/commit-overflow-card.ts";
-import type { Profile } from "../core/commit-overflow-card.ts";
-import { remindersEnabled, setReminders } from "../core/commit-overflow.ts";
-import { DISCORD_IDS, UserRole, roleAtLeast } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
-import { isOptedOut } from "../core/privacy.ts";
-import type { RedisClient } from "../core/redis/client.ts";
 import type { CommandRuntime, SlashCommand } from "../framework/commands.ts";
 import { avatar, avatarCommand } from "../integrations/commit-overflow-avatar.ts";
 import { markUpdate } from "../integrations/commit-overflow-marker.ts";
@@ -64,13 +64,6 @@ for (const operation of ["save", "unsave"] as const) {
           .setDescription("Discord message ID or link in this project thread")
           .setMinLength(17)
           .setMaxLength(150),
-      )
-      .addBooleanOption((opt) =>
-        opt
-          .setName("rehearse")
-          .setDescription(
-            "Try a specific update in an organizer thread without publishing or reacting",
-          ),
       ),
   );
 }
@@ -254,8 +247,7 @@ async function commandReply(
       const state = await notificationsReply(user, enable, redis);
       const content = commitEnabled(config, publisher)
         ? state
-        : state.split(".")[0] +
-          ". This setting applies only to this bot. Wack Hacker manages the live forum separately.";
+        : state.split(".")[0] + ". Reminder delivery is unavailable.";
       return Result.ok({ content });
     }
     case "avatar":

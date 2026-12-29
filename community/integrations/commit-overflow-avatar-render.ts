@@ -4,7 +4,7 @@ import { Result } from "better-result";
 import sharp, { type Sharp } from "sharp";
 import { z } from "zod";
 
-import { UpstreamError } from "../core/errors.ts";
+import { UpstreamError } from "../../shared/core/errors.ts";
 
 const sticker = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 36" width="56" height="36" shape-rendering="crispEdges">
   <defs>

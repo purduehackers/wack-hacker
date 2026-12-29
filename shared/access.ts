@@ -31,16 +31,14 @@ export {
   roles,
 } from "./discord-members.ts";
 
-const devver = "1587315053214965762";
-
-/** Only the Devver application can use its project room audience exception. */
+/** Use the application authenticated by Discord for both deployments. */
 export function organizerAudience(
   entries: Parameters<typeof audience>[0],
   guildRoles: Parameters<typeof audience>[1],
   bot: string,
   parentId?: string,
 ) {
-  return audience(entries, guildRoles, bot, parentId, devver);
+  return audience(entries, guildRoles, bot, parentId, process.env.DISCORD_BOT_CLIENT_ID);
 }
 
 const coordinates = z.object({
@@ -81,12 +79,12 @@ export function capabilities(auth: Credentials): Capability[] {
   const { channelId, organizer } = subject.attributes;
   const settings = policySettings.safeParse(process.env).data;
   if (!settings) return [];
-  const privateChannel = organizerDestination(channelId, settings);
+  const privateChannel = organizer === "true" && organizerDestination(channelId, settings);
   if (organizer === "true" && !privateChannel) return [];
   return effectiveCapabilities({
     principal: { kind: "member", userId: subject.principalId },
     organizer: organizer === "true",
-    channel: channelPolicy(channelId, settings),
+    channel: channelPolicy(channelId, settings, privateChannel),
     audience: privateChannel ? "organizers" : "public",
     workflow: capability.options,
     provider: capability.options.filter(
@@ -133,7 +131,7 @@ function currentAccess(
       review,
     },
     read,
-    devver,
+    process.env.DISCORD_BOT_CLIENT_ID,
   );
 }
 

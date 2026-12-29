@@ -4,9 +4,9 @@ import { Result } from "better-result";
 import { Cron } from "croner";
 import type { Client } from "discord.js";
 
+import type { KnownError } from "../../shared/core/errors.ts";
 import { communityTick, type CommunityTick } from "../clock.ts";
 import type { Ledger } from "../coordination.ts";
-import type { KnownError } from "../core/errors.ts";
 import { minuteId, TIME_ZONE } from "../utils/dates.ts";
 
 type Renew = () => Promise<boolean>;
@@ -32,13 +32,22 @@ interface Dispatch {
 }
 
 const retention = 14 * 86_400;
+const startWindow = 120_000;
+
+// A forum scan reads each thread in sequence. Only an admitted scan gets the extra time.
+const executionWindows = new Map([
+  ["commit-overflow.reconcile", 30 * 60_000],
+  ["commit-overflow.remind", 30 * 60_000],
+  ["commit-overflow.catchup", 30 * 60_000],
+  ["hack-night-countdown", startWindow + 10_000],
+]);
 
 /** A change to credentials or policy cannot authorize a second send for this local minute. */
 export function slotKey(name: string, at: number) {
   return "community:schedule:" + name + ":" + minuteId(new Date(at));
 }
 
-function eligible({ current, tick, now, enabled }: Dispatch, grace = 0) {
+function eligible({ current, tick, now, enabled }: Dispatch, windowMs = startWindow) {
   const scope = current();
   const age = now() - tick.at;
   return (
@@ -47,7 +56,7 @@ function eligible({ current, tick, now, enabled }: Dispatch, grace = 0) {
     scope.revision === tick.revision &&
     communityTick.safeParse(tick).success &&
     age >= 0 &&
-    age < 120_000 + grace
+    age < windowMs
   );
 }
 
@@ -66,9 +75,8 @@ export async function dispatchSchedule(input: Dispatch) {
     await ledger.cas(key, "claimed", "skipped", retention);
     return "skipped";
   }
-  // The Friday countdown starts at 23:58. Only that job can finish its midnight edit.
-  const grace = job.name === "hack-night-countdown" ? 10_000 : 0;
-  const renew = async () => (await ledger.renew()) && eligible(input, grace);
+  const windowMs = executionWindows.get(job.name);
+  const renew = async () => (await ledger.renew()) && eligible(input, windowMs);
   const result = await Result.tryPromise(() => job.execute(renew));
   const state = Result.isOk(result) && Result.isOk(result.value) ? "confirmed" : "unknown";
   return (await ledger.cas(key, "claimed", state, retention)) ? state : "unknown";

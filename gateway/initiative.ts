@@ -1,4 +1,5 @@
 /** @fileoverview The gateway waits for people first. No routine receives a member's authority or an Eve session. */
+
 import { createHash } from "node:crypto";
 
 import type { LanguageModel } from "ai";
@@ -16,6 +17,7 @@ import { z } from "zod";
 
 import { guildId, organizerAudience, organizerRole } from "../shared/access.ts";
 import { database } from "../shared/database.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import { channelPolicy, discordId, type ChannelPolicy } from "../shared/policy.ts";
 import { routineLeaseMs, RoutineStore, type Claim } from "../shared/routine-store.ts";
 import {
@@ -281,7 +283,7 @@ export class Initiative {
   #live(parent: string) {
     const flags = modes(this.#config.WACK_CONVERSATION, parent);
     return (
-      this.#config.DISCORD_CHANNEL_IDS.includes(parent) &&
+      includesChannel(this.#config.DISCORD_CHANNEL_IDS, parent) &&
       this.#config.ORGANIZER_CHANNEL_IDS.includes(parent) ===
         (this.#policy(parent).environment === "organizer") &&
       this.#client.user.id === this.#config.DISCORD_BOT_CLIENT_ID &&

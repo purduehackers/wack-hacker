@@ -17,21 +17,19 @@ import { commands } from "../../community/commands/index.ts";
 import { createShortLink } from "../../community/commands/phack.ts";
 import { commitOverflow } from "../../community/commit.ts";
 import type { CommunityContext } from "../../community/config.ts";
-import { devverId as application } from "../../community/core/discord/constants.ts";
-import { DISCORD_IDS } from "../../community/core/discord/index.ts";
-import { redisClient } from "../../community/core/redis/client.ts";
 import { signedRequest, SITE } from "../../community/integrations/commit-overflow.ts";
-import {
-  createPhackLinkWriter,
-  type PhackLinkWriter,
-} from "../../community/integrations/phack-links.ts";
 import { registerCommands } from "../../community/register-commands.ts";
+import { devverId as application } from "../../shared/core/discord/constants.ts";
+import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { createPhackLinkWriter, type PhackLinkWriter } from "../../shared/core/phack-links.ts";
+import { redisClient } from "../../shared/core/redis/client.ts";
 import { guildId, organizerRole } from "../../shared/discord-members.ts";
 import { pilot } from "./fixture.ts";
 const origin = "https://purduehackers.com/";
 const runtime = { renew: async () => true };
 const keys = [
   "DISCORD_BOT_CLIENT_ID",
+  "DISCORD_PRIVACY_MODE",
   "AGENT_INGRESS_SECRET",
   "WACK_HACK_NIGHT_CHANNEL_ID",
   "PAYLOAD_CMS_API_KEY",
@@ -52,6 +50,7 @@ beforeEach(() => {
     delete process.env[key];
   }
   process.env.DISCORD_BOT_CLIENT_ID = application;
+  process.env.DISCORD_PRIVACY_MODE = "opt-in";
   process.env.AGENT_INGRESS_SECRET = "identity-fixture";
 });
 afterEach(() => {
@@ -200,7 +199,7 @@ test.serial.each(["reader", "publisher", "both"] as const)(
     const notices = await app.run({ command, subcommand: "notifications" });
     const enabled = mode !== "reader";
     expect(notices[1]).toMatchObject({
-      content: expect.stringContaining(enabled ? "will ping" : "only to this bot"),
+      content: expect.stringContaining(enabled ? "will ping" : "unavailable"),
     });
     const registration = commitOverflow(app.context);
     expect(registration.events.length > 0).toBe(enabled);
@@ -250,18 +249,8 @@ test("the pilot confirms only the speaker's own consent privately", async () => 
     hidden,
     expect.stringContaining("**opted out**"),
   ]);
-  expect(await run("opt-out")).toEqual([hidden, expect.stringContaining("only to Wack Devver")]);
+  expect(await run("opt-out")).toEqual([hidden, expect.stringContaining("opted out")]);
   expect(await run("view")).toEqual([hidden, expect.stringContaining("**opted out**")]);
-});
-
-test("an assigned organizer room can rehearse image drops without a public CMS", async () => {
-  process.env.WACK_HACK_NIGHT_CHANNEL_ID = pilot.parent;
-  await using app = fixture(true);
-  const response = await app.run({ command: "image-drop", destination: "bad label" });
-  expect(response).toEqual([
-    { flags: MessageFlags.Ephemeral },
-    { content: expect.stringContaining("event slug"), allowedMentions: { parse: [] } },
-  ]);
 });
 
 test("a reused token or a different shortener origin never installs a writer", async () => {

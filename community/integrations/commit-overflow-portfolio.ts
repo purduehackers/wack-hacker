@@ -2,13 +2,13 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { profileSchema } from "../../shared/core/commit-overflow-card.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { Transient } from "../../shared/core/errors.ts";
+import { isOptedOut } from "../../shared/core/privacy.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import { discordId } from "../../shared/discord-ids.ts";
 import { eventFeed } from "../../shared/event-feed.ts";
-import { profileSchema } from "../core/commit-overflow-card.ts";
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../core/discord/index.ts";
-import { Transient } from "../core/errors.ts";
-import { isOptedOut } from "../core/privacy.ts";
-import type { RedisClient } from "../core/redis/client.ts";
 import { signedRequest, SITE } from "./commit-overflow.ts";
 
 interface PortfolioDeps {

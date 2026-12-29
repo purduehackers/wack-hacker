@@ -10,7 +10,17 @@ const endpoint =
   "https://discord.com/api/v10/guilds/" + guildId + "/scheduled-events?with_user_count=false";
 export const calendarRoute = "/eve/v1/calendar";
 const credentials = z.object({
-  DISCORD_MCP_URL: z.literal("https://wack-eve-pilot.vercel.app" + calendarRoute),
+  DISCORD_MCP_URL: z.url({ protocol: /^https$/u }).refine((value) => {
+    const url = URL.parse(value);
+    return (
+      !!url &&
+      !url.username &&
+      !url.password &&
+      url.pathname === calendarRoute &&
+      !url.search &&
+      !url.hash
+    );
+  }),
   DISCORD_MCP_TOKEN: z
     .string()
     .trim()
@@ -25,7 +35,7 @@ const credentials = z.object({
 export const calendarPrincipal = {
   authenticator: "discord-calendar",
   principalType: "service",
-  principalId: "devver-calendar",
+  principalId: "discord-calendar",
   attributes: {},
 };
 export const calendarInput = z.strictObject({

@@ -18,10 +18,10 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 
-import { DISCORD_IDS } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
-import { wireNull } from "../core/json.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
+import { wireNull } from "../../shared/core/json.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import { retryResult, upstreamRetry } from "../core/result/retry.ts";
 import { defineEvent } from "../framework/events.ts";
 import { TIME_ZONE } from "../utils/dates.ts";

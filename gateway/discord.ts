@@ -1,9 +1,12 @@
 /** @fileoverview One daemon owns Discord. Only the requester controls a live Eve turn. */
+
 import type { LanguageModel } from "ai";
 import { Result } from "better-result";
 import {
   DiscordAPIError,
+  PermissionFlagsBits,
   ChannelType,
+  type APIEmbed,
   type ButtonInteraction,
   type Client,
   type Message,
@@ -21,6 +24,8 @@ import {
 } from "../shared/access.ts";
 import { deliveryFiles } from "../shared/artifacts.ts";
 import { access } from "../shared/discord-access.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
+import { renderEmbedsSchema } from "../shared/embeds.ts";
 import { recheckHistory } from "../shared/history.ts";
 import type { MemoryHit } from "../shared/memory.ts";
 import { retryable } from "../shared/nonce.ts";
@@ -102,7 +107,7 @@ async function promote(message: Message<true>, name: string) {
   return message.channel;
 }
 
-/** The channel allowlist controls the pilot audience. */
+/** Resolve speaker and audience from the current Discord event. */
 export class Discord {
   readonly #client: Client<true>;
   readonly #config: Settings;
@@ -360,7 +365,12 @@ export class Discord {
   #subject(job: Received, data: RequestData, thread = job.channel): Subject {
     const { parent, source, owner } = job;
     const organizer =
-      organizerDestination(parent, this.#config) && data.member.roles.cache.has(organizerRole);
+      organizerDestination(parent, this.#config) &&
+      data.member.roles.cache.has(organizerRole) &&
+      (!this.#config.DISCORD_CHANNEL_IDS.includes("*") ||
+        !data.home
+          .permissionsFor(data.home.guild.roles.everyone)
+          .has(PermissionFlagsBits.ViewChannel));
     return { parent, source, owner, organizer, thread };
   }
 
@@ -680,6 +690,11 @@ export class Discord {
   }
 
   async #post(job: Final, raw: string) {
+    const cards =
+      job.objective && !job.question && !job.audit
+        ? await this.#ledger.embeds(job.source)
+        : undefined;
+    if (cards && Result.isError(cards)) return;
     const uploaded = job.artifacts ? await deliveryFiles(job, job.artifacts) : Result.ok([]);
     if (Result.isError(uploaded)) {
       await this.#unverified(
@@ -706,6 +721,9 @@ export class Discord {
       return;
     }
     const payload = paint(job.text, job.source, job.channel === job.thread);
+    const validCards = (value: unknown): value is APIEmbed[] =>
+      renderEmbedsSchema.safeParse(value).success;
+    if (cards?.value && validCards(cards.value)) payload.embeds = cards.value;
     if (uploaded.value.length) payload.files = [...(payload.files ?? []), ...uploaded.value];
     const post = await target.send(payload);
     if (!post.id) return;
@@ -813,7 +831,7 @@ export class Discord {
   async #delivery(job: Work) {
     const flags = this.#flags(job.parent);
     if (
-      !this.#config.DISCORD_CHANNEL_IDS.includes(job.parent) ||
+      !includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent) ||
       !Object.values(flags).includes("live") ||
       (job.phase === "ready" && flags.threading !== "live")
     )

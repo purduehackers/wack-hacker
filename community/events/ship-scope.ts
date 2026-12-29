@@ -2,10 +2,10 @@
 import { Result } from "better-result";
 import { ChannelType, MessageFlags, PermissionFlagsBits, type Message } from "discord.js";
 
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../core/discord/index.ts";
-import { Forbidden } from "../core/errors.ts";
-import { isOptedOut } from "../core/privacy.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { Forbidden } from "../../shared/core/errors.ts";
+import { isOptedOut } from "../../shared/core/privacy.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 
 type Privacy = Pick<RedisClient, "sismember">;
 

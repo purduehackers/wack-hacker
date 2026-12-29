@@ -1,10 +1,12 @@
 /** @fileoverview Route Discord, CMS and reminder work to the explicitly assigned Hack Night room. */
+
 import { Result } from "better-result";
 import { ChannelType, PermissionFlagsBits } from "discord.js";
 
+import { DISCORD_IDS } from "../shared/core/discord/constants.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import { guildId, organizerAudience } from "../shared/discord-members.ts";
 import type { CommunityContext } from "./config.ts";
-import { devverId } from "./core/discord/constants.ts";
 import { imageDropRemoval, imageDropUploads } from "./events/image-drops.ts";
 import { rsvpReminder } from "./events/rsvp-reminder.ts";
 import { modes } from "./features.ts";
@@ -53,14 +55,14 @@ async function audience(context: CommunityContext, id: string, restricted: boole
       })),
       context.client.user.id,
       id,
-      devverId,
+      context.config.DISCORD_BOT_CLIENT_ID,
     );
   });
   return evaluated.unwrapOr(false);
 }
 
 function assigned(config: CommunityContext["config"], channelId: string) {
-  if (!config.DISCORD_CHANNEL_IDS.includes(channelId)) return false;
+  if (!includesChannel(config.DISCORD_CHANNEL_IDS, channelId)) return false;
   const restricted = config.ORGANIZER_CHANNEL_IDS.includes(channelId);
   const policy = channelPolicy(channelId, config);
   return (
@@ -80,7 +82,9 @@ export function hackNightSettings(context: CommunityContext): HackNightSettings 
     .transform((channelId) => {
       const restricted = config.ORGANIZER_CHANNEL_IDS.includes(channelId);
       const archive = !restricted && !!process.env.PAYLOAD_CMS_API_KEY?.trim();
-      const ping = discordId.safeParse(process.env.WACK_HACK_NIGHT_PING_ROLE_ID).data;
+      const ping = discordId.safeParse(
+        process.env.WACK_HACK_NIGHT_PING_ROLE_ID ?? DISCORD_IDS.roles.HACK_NIGHT_PING,
+      ).data;
       const renew = async () => {
         if (context.client.user.id !== config.DISCORD_BOT_CLIENT_ID) return false;
         return (await audience(context, channelId, restricted)) && context.renew();
@@ -89,14 +93,18 @@ export function hackNightSettings(context: CommunityContext): HackNightSettings 
         channelId,
         restricted,
         pingRoleId: !restricted && ping !== guildId ? ping : undefined,
-        sync: !restricted && process.env.WACK_HACK_NIGHT_GUILD_SYNC === "1",
+        sync:
+          !restricted &&
+          (process.env.WACK_HACK_NIGHT_GUILD_SYNC === "1" ||
+            (process.env.WACK_HACK_NIGHT_GUILD_SYNC === undefined &&
+              channelId === DISCORD_IDS.channels.HACK_NIGHT)),
         rsvpEventIds: channelIds.safeParse(process.env.WACK_RSVP_EVENT_IDS).data ?? [],
         archive,
         renew,
         canArchive: async () => archive && renew(),
       };
     })
-    .safeParse(process.env.WACK_HACK_NIGHT_CHANNEL_ID).data;
+    .safeParse(process.env.WACK_HACK_NIGHT_CHANNEL_ID ?? DISCORD_IDS.channels.HACK_NIGHT).data;
 }
 
 /** A private room can rehearse the schedules without publishing photos or messaging subscribers. */

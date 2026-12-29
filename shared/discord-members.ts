@@ -76,6 +76,7 @@ export const parentChannel = z.object({
   type: z.literal(0),
   permission_overwrites: z.array(overwrite),
 });
+const publicParent = parentChannel.extend({ type: z.literal([0, 15]) });
 const publicThread = z.object({
   id: discordId,
   guild_id: z.literal(guildId),
@@ -89,12 +90,12 @@ const administrator = 1n << 3n;
 
 /** Discord applies @everyone, then combined role overrides, then individual overrides. */
 function canView(
-  user: z.output<typeof member>,
+  user: z.output<typeof member> | undefined,
   guildRoles: z.output<typeof roles>,
   entries: Overwrites,
   required: bigint,
 ) {
-  const assigned = new Set([guildId, ...user.roles]);
+  const assigned = new Set([guildId, ...(user?.roles ?? [])]);
   const active = guildRoles.filter((role) => assigned.has(role.id));
   if (active.length !== assigned.size) return false;
   const base = active.reduce((permissions, role) => permissions | role.permissions, 0n);
@@ -108,6 +109,7 @@ function canView(
     base,
     entries.filter((entry) => entry.type === 0 && entry.id === guildId),
   );
+  if (!user) return (everyone & required) === required;
   const granted = apply(
     everyone,
     entries.filter((entry) => entry.type === 0 && entry.id !== guildId && assigned.has(entry.id)),
@@ -150,10 +152,34 @@ interface Membership {
   organizer: boolean;
   history?: boolean;
   review?: boolean;
+  /** Public slash-command reads also require @everyone visibility. */
+  publicOnly?: boolean;
+}
+
+function destinationMatches(
+  parent: z.output<typeof publicParent>,
+  threadId: string,
+  destination: unknown,
+  guildRoles: z.output<typeof roles>,
+  publicOnly: boolean | undefined,
+) {
+  if (publicOnly && !canView(undefined, guildRoles, parent.permission_overwrites, view))
+    return false;
+  if (threadId === parent.id) return parent.type === 0;
+  const thread = publicThread.safeParse(destination).data;
+  return thread?.id === threadId && thread.parent_id === parent.id;
 }
 
 async function currentAccess(
-  { owner, parent: channelId, thread: threadId, organizer, history, review }: Membership,
+  {
+    owner,
+    parent: channelId,
+    thread: threadId,
+    organizer,
+    history,
+    review,
+    publicOnly,
+  }: Membership,
   read: DiscordReader,
   approvedProjectBot?: string,
 ) {
@@ -171,7 +197,7 @@ async function currentAccess(
   const self = botIdentity.safeParse(identity).data;
   const user = member.safeParse(membership).data;
   const guildRoles = roles.safeParse(allRoles).data;
-  const parent = parentChannel.safeParse(room).data;
+  const parent = (organizer ? parentChannel : publicParent).safeParse(room).data;
   if (
     self?.id !== clientId ||
     !user ||
@@ -182,10 +208,7 @@ async function currentAccess(
     parent?.id !== channelId
   )
     return false;
-  if (threadId !== channelId) {
-    const thread = publicThread.safeParse(destination).data;
-    if (thread?.id !== threadId || thread.parent_id !== channelId) return false;
-  }
+  if (!destinationMatches(parent, threadId, destination, guildRoles, publicOnly)) return false;
   const required = history ? view | (1n << 16n) : view;
   if (history) {
     const bot = member.safeParse(botMember).data;
@@ -216,6 +239,7 @@ export async function recheckMember(
   read: DiscordReader = discordRead,
   approvedProjectBot?: string,
 ): Promise<boolean> {
+  if (subject.publicOnly && (subject.organizer || subject.history || subject.review)) return false;
   const result = await Result.tryPromise(() => currentAccess(subject, read, approvedProjectBot));
   return Result.isOk(result) && result.value;
 }

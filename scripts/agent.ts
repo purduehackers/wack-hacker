@@ -80,7 +80,8 @@ export default defineAgent({
         return "I limited it to last year.";
       return "Unexpected correction history.";
     }
-    if (tools.some((tool) => tool.name !== "ask_question")) return "Unexpected tools";
+    if (tools.some((tool) => !["ask_question", "sleep"].includes(tool.name)))
+      return "Unexpected tools " + tools.map((tool) => tool.name).join(",");
     if (
       lastUserMessage === "New request." &&
       !userMessages.some(

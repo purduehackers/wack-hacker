@@ -6,9 +6,9 @@ import { InteractionType, Routes } from "discord-api-types/v10";
 import { MessageFlags } from "discord.js";
 import type { InteractionEditReplyOptions } from "discord.js";
 
+import { DISCORD_GUILD_ID as guildId, DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { wireNull } from "../../shared/core/json.ts";
 import { badgeCommand } from "../commands/badge.ts";
-import { DISCORD_GUILD_ID as guildId, DISCORD_IDS } from "../core/discord/index.ts";
-import { wireNull } from "../core/json.ts";
 import { badgeControls, openBadgeWorkshop, type BadgeButton } from "./access.ts";
 import { createBadgeClient } from "./service.ts";
 

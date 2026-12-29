@@ -4,8 +4,8 @@ import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import { MessageFlags, Routes } from "discord-api-types/v10";
 
-import { Transient } from "../../core/errors.ts";
-import { redisClient } from "../../core/redis/client.ts";
+import { Transient } from "../../../shared/core/errors.ts";
+import { redisClient } from "../../../shared/core/redis/client.ts";
 import { createSocialDelivery, deliverSocialPosts } from "./deliver.ts";
 import { socialEmbed } from "./embeds.ts";
 import { createSocialStore } from "./store.ts";

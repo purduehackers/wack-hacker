@@ -1,0 +1,62 @@
+# Wack Hacker and Wack Devver feature comparison
+
+The baseline is [main at c2fc2816](https://github.com/purduehackers/wack-hacker/tree/c2fc2816) and the guild commands Discord returned for Wack Hacker. The prior [Devver branch at 7ecf1b52](https://github.com/purduehackers/wack-hacker/tree/7ecf1b52) is the comparison point. The [machine-readable inventory](production-features.json) keeps both command trees, both root tool lists and every production provider operation. [One comparison](../tests/parity.test.ts) checks the branch's builders against that inventory. See the [handoff](community-migration.md) for deployment changes.
+
+## Discord
+
+| Wack Hacker                                                                       | Devver before this change                                                                   | Shared code now                                                                                                                        |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Six guild commands with autocomplete                                              | Seven commands. Two tighter Hack Night length limits and a synthetic Commit Overflow option | All 21 production command, subcommand and argument paths match. The community daemon registers changes at login. No synthetic commands |
+| `/ping`, `/privacy`                                                               | Separate consent behavior by bot ID                                                         | Same commands and opt-out keys. Explicit consent is a deployment option                                                                |
+| `/phack`                                                                          | Organizer test room                                                                         | Shared phack.rs writer, collision handling and verification after uncertain writes                                                     |
+| `/hack-night start` and `reset`                                                   | Local rehearsal dashboard                                                                   | Real Vercel Global Config with the CMS event and Discord room                                                                          |
+| `/image-drop`, upload and removal                                                 | Private rehearsal labels                                                                    | Published event and actual gallery batch                                                                                               |
+| `/commit-overflow view` and `notifications`                                       | Separate reader and simulated publication                                                   | Real profile, admin view and reminder preference. Also avatar, progress, updates, save and unsave                                      |
+| Forum join, edit, deletion, markers, role, receipts, reminders and reconciliation | No live forum owner                                                                         | [Forum bridge](../community/commit.ts) uses the original signer and Redis state. Production remains the sole publisher during overlap  |
+| Ship and checkpoint validation, automatic thread, three reactions and celebration | Test prefixes in the project room                                                           | Real channels only. Gallery, deletion, video frames and dashboard embeds use the original services                                     |
+| Moderation, praise, Bhee and GitHub previews                                      | Rehearsal destinations                                                                      | Guild defaults and current permissions. Discord still owns member onboarding                                                           |
+| Event sync, RSVP, Friday photo thread and countdown, Sunday cleanup               | Private schedule targets                                                                    | Original Hack Night channel, ping role, CMS and calendar                                                                               |
+| YouTube, blog, Instagram                                                          | Feeds pointed at the project room                                                           | Production feed queues and refreshed Instagram credential are reused                                                                   |
+| Uploaded voice-note transcription                                                 | Missing                                                                                     | Original Groq transcription runs in the community bot with its API key. No voice chat                                                  |
+| Agent feedback and ✅ completion                                                  | Missing                                                                                     | Feedback on indexed Eve replies. Only the owner or a current organizer can end the matching idle turn                                  |
+| Badges were absent from the installed production commands                         | Separate workshop preview                                                                   | Additional integration. Workshop sign-in and publication remain unverified                                                             |
+
+## Agent
+
+The former specialist directories now supply a [deferred tool catalog](../agent/lib/providers/catalog.ts) to [one Eve agent](../agent/tools/integrations.ts). There is no specialist dispatch tree. The CMS and Discord MCP readers retain their own names. Provider discovery depends on the current speaker, audience and configured credentials.
+
+| Provider        | Production operations | Previous Devver provider access      | Restored operations | Current Devver credential coverage |
+| --------------- | --------------------: | ------------------------------------ | ------------------: | ---------------------------------: |
+| Buffer          |                    50 | None                                 |                  50 |                                  0 |
+| Cloudflare      |                    29 | None                                 |                  29 |                                  0 |
+| CMS             |                    54 | Event reader                         |                  54 |                                  0 |
+| Commit Overflow |                     6 | Community commands                   |                   6 |                                  4 |
+| Discord         |                    68 | Calendar reader and selected actions |                  68 |                                 68 |
+| Figma           |                    33 | None                                 |                  33 |                                  0 |
+| Finance         |                    16 | None                                 |                  16 |                                  0 |
+| GitHub          |                   119 | Code previews                        |                 119 |                                  0 |
+| Linear          |                    64 | None                                 |                  64 |                                  0 |
+| Notion          |                    24 | None                                 |                  24 |                                  0 |
+| Outreach        |                    23 | None                                 |                  23 |                                  0 |
+| Sentry          |                    68 | None                                 |                  68 |                                  0 |
+| Shopping        |                     6 | None                                 |                   6 |                                  5 |
+| Vercel          |                   166 | Dashboard only                       |                 166 |                                  0 |
+| **Total**       |               **726** |                                      |             **726** |                             **77** |
+
+Production has the variable names required by all 726 operations. The last column counts operations with matching keys in the development environment, before Discord authorization. Counts do not verify provider access or successful execution. Devver also has the two independent MCP connections.
+
+| Production root capability                  | Devver and remaining differences                                                                                                                                                                                                                                                        |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Conversations and work                      | Inline Discord replies, typing, attributed history, independent Eve sessions, corrections, stop, status, questions, approval cards and receipts. Old active sessions must finish on their original deployment                                                                           |
+| Web search and Alexandria                   | Exa and authorized history search. Both the original Alexandria token and the dedicated reader configuration work                                                                                                                                                                       |
+| Bash, write, grep, glob and sleep           | Durable just-bash, file writing, pattern search through shell utilities and Eve sleep. Native execution and reviewed memory use their configured destinations                                                                                                                           |
+| Commit Overflow avatars, short URLs, charts | Restored avatar editing and shared short-link writer. Charts and files arrive on the final Discord reply                                                                                                                                                                                |
+| Public media URLs for social posts          | The separate publish_media action can publish a selected Discord attachment or previously stored artifact after approval. Both Blob stores must be connected                                                                                                                            |
+| Scheduled prompts, list and cancellation    | One-time and recurring literal reminders in configured organizer rooms, plus scheduled routines and Buffer snapshots. Arbitrary scheduled agent prompts and the old multi-agent workflow tool are not reproduced. No pending production scheduled tasks were found in the handoff check |
+| Audit history                               | Current-session receipts include integration writes. Legacy audit data stays in its original tables                                                                                                                                                                                     |
+
+## Evidence and limits
+
+The signed Devver reader returned 60 projects, 345 updates and 274 builder-days. The production Discord scan found 59 readable starters and one deleted starter with no marked updates. The site still counted that empty project. The scan found five reminder opt-outs, 144 reminder receipts and one delegated save. No test post was published to the real forum.
+
+The local upgrade used a schema-only copy of production Turso. It adopted the existing workspace layout and applied the other twelve migrations. Production data was untouched. The production signing key is not exportable through the development environment. The live signer, outbound writes and the transfer of the Discord connection still need a production handoff.

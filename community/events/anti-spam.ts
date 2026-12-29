@@ -9,9 +9,9 @@ import { MessageFlags, MessageType, RESTJSONErrorCodes, Routes } from "discord-a
 import { DiscordAPIError, type Attachment, type Client, type Message } from "discord.js";
 import { z } from "zod";
 
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { messageOf, NotFound, Transient } from "../../shared/core/errors.ts";
 import { retryable } from "../../shared/nonce.ts";
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { messageOf, NotFound, Transient } from "../core/errors.ts";
 import { defineEvent } from "../framework/events.ts";
 
 const WINDOW_MS = 120_000;

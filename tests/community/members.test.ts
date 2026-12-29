@@ -4,11 +4,11 @@ import { expect, mock, test } from "bun:test";
 import { panic } from "better-result";
 import { Client, Message, MessageType, SnowflakeUtil } from "discord.js";
 
-import { DISCORD_IDS } from "../../community/core/discord/index.ts";
-import { wireNull } from "../../community/core/json.ts";
 import { duringHackNight } from "../../community/events/bhee-ping.ts";
 import { praise, preference } from "../../community/events/praise.ts";
 import { moderationPolicy } from "../../community/members.ts";
+import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { wireNull } from "../../shared/core/json.ts";
 import { guildId } from "../../shared/discord-members.ts";
 
 const owner = "100000000000000001";

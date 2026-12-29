@@ -4,7 +4,12 @@ import { expect, mock, test } from "bun:test";
 
 import { Result } from "better-result";
 
-import { InvalidInput, RecoveryRequired, Transient, UpstreamError } from "../core/errors.ts";
+import {
+  InvalidInput,
+  RecoveryRequired,
+  Transient,
+  UpstreamError,
+} from "../../shared/core/errors.ts";
 import { previewChannel, previewOrigin } from "./preview.ts";
 import { type BadgeAccess, type BadgeStatus, createBadgeClient } from "./service.ts";
 

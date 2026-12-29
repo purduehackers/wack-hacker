@@ -1,16 +1,18 @@
 /** @fileoverview Only the public Commit Overflow forum can publish to the portfolio service. */
+
 import { Result } from "better-result";
 import { ChannelType, PermissionFlagsBits } from "discord.js";
 import { z } from "zod";
 
+import { readSaveGrant } from "../shared/core/commit-overflow.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../shared/core/discord/index.ts";
+import { isOptedOut } from "../shared/core/privacy.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import type { CommunityContext } from "./config.ts";
-import { readSaveGrant } from "./core/commit-overflow.ts";
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "./core/discord/index.ts";
-import { isOptedOut } from "./core/privacy.ts";
 import { modes } from "./features.ts";
 import type { AnyEventHandler } from "./framework/events.ts";
 import type { Schedule } from "./framework/schedules.ts";
-import { reminderCatchup, reminderSchedule } from "./integrations/commit-overflow-reminders.ts";
+import { reminderSchedules } from "./integrations/commit-overflow-reminders.ts";
 import { commitEvents, commitSchedule, type Bridge } from "./integrations/commit-overflow.ts";
 
 const forum = DISCORD_IDS.channels.COMMIT_OVERFLOW;
@@ -43,7 +45,7 @@ export function commitCredential(
 /** A slash command reader credential alone cannot enroll anyone or publish a forum post. */
 export function commitEnabled(config: ForumSettings, secret: string | undefined) {
   return (
-    config.DISCORD_CHANNEL_IDS.includes(forum) &&
+    includesChannel(config.DISCORD_CHANNEL_IDS, forum) &&
     !config.ORGANIZER_CHANNEL_IDS.includes(forum) &&
     modes(config.COMMUNITY_CHANNEL_MODES, forum).events === "live" &&
     credential.safeParse(secret).success
@@ -80,10 +82,6 @@ export function commitOverflow(context: CommunityContext): Registration {
   };
   return {
     events: commitEvents(bridge),
-    schedules: [
-      commitSchedule(bridge),
-      reminderSchedule(bridge, redis),
-      reminderCatchup(bridge, redis),
-    ],
+    schedules: [commitSchedule(bridge), ...reminderSchedules(bridge, redis)],
   };
 }

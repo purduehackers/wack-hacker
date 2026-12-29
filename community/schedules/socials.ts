@@ -1,7 +1,8 @@
 import { Result } from "better-result";
 
-import { Transient } from "../core/errors.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { DISCORD_IDS, wackHackerId } from "../../shared/core/discord/constants.ts";
+import { Transient } from "../../shared/core/errors.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import {
   createInstagramCredentials,
@@ -23,6 +24,26 @@ function lost() {
   );
 }
 
+function botNamespace(target: SocialTarget) {
+  return "{wack:" + target.botId + "}:" + SOCIALS_NAMESPACE;
+}
+
+/** Only Wack Hacker posting to its original public channel can resume the legacy feeds. */
+export function feedNamespace(target: SocialTarget) {
+  if (
+    target.botId === wackHackerId &&
+    target.channelId === DISCORD_IDS.channels.SOCIALS &&
+    target.crosspost
+  )
+    return SOCIALS_NAMESPACE;
+  return (
+    botNamespace(target) +
+    ":" +
+    target.channelId +
+    (target.crosspost ? ":announcement" : ":private")
+  );
+}
+
 /** Schedule delivery separately so the queue drains during source outages. */
 export function socialsSchedules(
   redis: RedisClient,
@@ -30,12 +51,12 @@ export function socialsSchedules(
   current: () => boolean,
   config?: InstagramConfig,
 ): Schedule[] {
-  const namespace = "{wack:" + target.botId + "}:" + SOCIALS_NAMESPACE;
   const credentials =
     config &&
     createInstagramCredentials({
       redis,
-      namespace,
+      namespace: feedNamespace(target),
+      resumeExisting: feedNamespace(target) === SOCIALS_NAMESPACE,
       accountId: config.accountId,
       bootstrapToken: config.token,
       allowRefresh: config.allowRefresh,
@@ -43,10 +64,7 @@ export function socialsSchedules(
   const adapters = createSocialSources(
     config && credentials && { accountId: config.accountId, token: credentials.current },
   );
-  const store = createSocialStore(
-    redis,
-    namespace + ":" + target.channelId + (target.crosspost ? ":announcement" : ":private"),
-  );
+  const store = createSocialStore(redis, feedNamespace(target));
   const jobs = adapters.flatMap((source): Schedule[] => [
     {
       name: `socials-poll-${source.id}`,

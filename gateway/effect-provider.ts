@@ -57,7 +57,7 @@ function enabled(client: Client<true>, parent: string) {
   return (
     client.user.id === process.env.DISCORD_BOT_CLIENT_ID &&
     organizerDestination(parent) &&
-    channelPolicy(parent).capabilities.includes("organization.write")
+    channelPolicy(parent, undefined, true).capabilities.includes("organization.write")
   );
 }
 

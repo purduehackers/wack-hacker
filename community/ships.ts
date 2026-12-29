@@ -1,7 +1,9 @@
 /** @fileoverview Only the two real PH channels can publish outside Discord. */
+
+import { DISCORD_IDS } from "../shared/core/discord/index.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import { channelIds } from "../shared/discord-ids.ts";
 import type { CommunityContext } from "./config.ts";
-import { DISCORD_IDS } from "./core/discord/index.ts";
 import { autoThread } from "./events/auto-thread.ts";
 import { emitDashboardMessages } from "./events/emit-dashboard-message.ts";
 import { deleteShipMessage, emitShipMessage } from "./events/emit-ship-message.ts";
@@ -13,7 +15,7 @@ import type { Settings } from "./settings.ts";
 const { SHIP, CHECKPOINTS } = DISCORD_IDS.channels;
 const dashboard = "https://api.purduehackers.com";
 
-/** A pilot can test both formats in one room. This never grants publication rights. */
+/** Only the original public channels can feed the gallery and dashboard. */
 export function shipChannels(
   config: Pick<
     Settings,
@@ -24,30 +26,29 @@ export function shipChannels(
   const enabled = (id: string) => {
     const channel = modes(config.COMMUNITY_CHANNEL_MODES, id);
     return (
-      config.DISCORD_CHANNEL_IDS.includes(id) &&
+      includesChannel(config.DISCORD_CHANNEL_IDS, id) &&
       channel.events === "live" &&
       channel.threading === "live"
     );
   };
-  const ship = env.WACK_SHIP_CHANNEL_ID ?? SHIP;
-  const checkpoint = env.WACK_CHECKPOINTS_CHANNEL_ID ?? CHECKPOINTS;
-  const allowed = channelIds.safeParse(env.PUBLIC_MIRROR_CHANNEL_IDS ?? "").data ?? [];
+  const allowed =
+    channelIds.safeParse(env.PUBLIC_MIRROR_CHANNEL_IDS ?? [SHIP, CHECKPOINTS].join(",")).data ?? [];
   const mirrors = new Set(
     allowed.filter(
       (id) =>
         enabled(id) &&
         !config.ORGANIZER_CHANNEL_IDS.includes(id) &&
-        ((id === SHIP && ship === id) || (id === CHECKPOINTS && checkpoint === id)),
+        (id === SHIP || id === CHECKPOINTS),
     ),
   );
   return {
-    ship: enabled(ship) ? ship : undefined,
-    checkpoint: enabled(checkpoint) ? checkpoint : undefined,
+    ship: enabled(SHIP) ? SHIP : undefined,
+    checkpoint: enabled(CHECKPOINTS) ? CHECKPOINTS : undefined,
     mirrors,
   };
 }
 
-/** Mirror credentials never authorize a room by themselves. */
+/** Thread submissions even if an external mirror is offline. */
 export function ships({ config, redis }: CommunityContext): AnyEventHandler[] {
   const rooms = shipChannels(config);
   const handlers: AnyEventHandler[] = [];

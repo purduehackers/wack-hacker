@@ -2,8 +2,8 @@ import { expect, mock, test } from "bun:test";
 
 import { Result } from "better-result";
 
-import { RateLimited } from "../../core/errors.ts";
-import { stored } from "../../core/json.ts";
+import { RateLimited } from "../../../shared/core/errors.ts";
+import { stored } from "../../../shared/core/json.ts";
 import { pollSocialSource } from "./poll.ts";
 import { createSocialStore, socialStateSchema } from "./store.ts";
 import type { SocialState } from "./store.ts";

@@ -197,7 +197,7 @@ test("only the authenticated pilot bot and explicitly enabled organizer channel 
   expect(box.writes).toHaveLength(0);
 });
 
-test("the Starship Bots exception is exclusive to Wack Devver's private project room", async () => {
+test("both applications enforce the same audience in the private project room", async () => {
   const project = "1463772489380401310";
   const devver = "1587315053214965762";
   const policy = channelPolicy(parent);
@@ -216,7 +216,7 @@ test("the Starship Bots exception is exclusive to Wack Devver's private project 
     box.history.push(ack);
     box.roles.push(role(projectServices, 1));
     box.room.permission_overwrites.push({ id: projectServices, type: 0, allow: view, deny: "0" });
-    const approved = channel === project && botId === devver;
+    const approved = channel === project;
     expect((await box.run(announce)).status).toBe(approved ? "confirmed" : "failed");
     expect((await box.recover(announce)).status).toBe(approved ? "confirmed" : "unknown");
     box.room.permission_overwrites.push({ id: user, type: 1, allow: view, deny: "0" });

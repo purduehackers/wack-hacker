@@ -5,12 +5,12 @@ import { Routes, RESTJSONErrorCodes } from "discord-api-types/v10";
 import { DiscordAPIError, type Client } from "discord.js";
 import { z } from "zod";
 
-import { devverId } from "../core/discord/constants.ts";
-import { workshopSettings } from "../core/env/badges.ts";
-import { InvalidInput, Transient, UpstreamError } from "../core/errors.ts";
-import type { KnownError } from "../core/errors.ts";
-import { discordSnowflake } from "../core/formats.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { workshopSettings } from "../../shared/core/env/badges.ts";
+import { InvalidInput, Transient, UpstreamError } from "../../shared/core/errors.ts";
+import type { KnownError } from "../../shared/core/errors.ts";
+import { discordSnowflake } from "../../shared/core/formats.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
+import { includesChannel } from "../../shared/discord-ids.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import { badgeControls } from "./access.ts";
 import { previewChannel, previewOrigin, previewTransport } from "./preview.ts";
@@ -39,13 +39,12 @@ export function configuredBadges(
 ) {
   const dedicated = env.BADGES_API_SECRET;
   const share = env.BADGES_VERCEL_BYPASS;
-  const preview = env.DISCORD_BOT_CLIENT_ID === devverId;
+  const preview = URL.parse(env.BADGES_URL ?? "")?.origin === previewOrigin;
   const reserved = [env.AGENT_INGRESS_SECRET, env.BOT_INGRESS_SECRET, env.DISCORD_BOT_TOKEN];
   if (
     !dedicated ||
     reserved.includes(dedicated) ||
     preview !== (env.BADGES_CHANNEL_ID === previewChannel) ||
-    preview !== (URL.parse(env.BADGES_URL ?? "")?.origin === previewOrigin) ||
     (share && (!preview || share === dedicated || reserved.includes(share)))
   )
     return { enabled: false } as const;
@@ -58,7 +57,8 @@ export function configuredBadges(
     },
     share ? previewTransport(share) : undefined,
   );
-  if (!badges.enabled || !parents.includes(badges.channelId)) return { enabled: false } as const;
+  if (!badges.enabled || !includesChannel(parents, badges.channelId))
+    return { enabled: false } as const;
   return badges;
 }
 
@@ -232,7 +232,10 @@ async function updateReply(
         });
         return "retire";
       }
-      const description = label(status, botId === devverId);
+      const description = label(
+        status,
+        URL.parse(status.published ?? process.env.BADGES_URL ?? "")?.origin === previewOrigin,
+      );
       const components = badgeControls(status);
       if (footer !== undefined) {
         const [id, revision, extra] = footer.split(" · v");

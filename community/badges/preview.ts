@@ -1,7 +1,7 @@
 /** @fileoverview Only Devver may exchange the Vercel share link for a private preview cookie. */
 import { Result } from "better-result";
 
-import { Transient } from "../core/errors.ts";
+import { Transient } from "../../shared/core/errors.ts";
 
 export const previewOrigin = "https://wack-devver-badges.vercel.app";
 export const previewChannel = "1463772489380401310";

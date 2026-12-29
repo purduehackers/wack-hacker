@@ -1,12 +1,12 @@
-/** @fileoverview Read-only pilots need no credential store. Rotation is an explicit opt-in. */
+/** @fileoverview Preserve the latest Instagram token across processes and releases. */
 import { createHash } from "node:crypto";
 
 import { Result } from "better-result";
 import { z } from "zod";
 
-import { Forbidden, RecoveryRequired, Transient } from "../../core/errors.ts";
-import { stored } from "../../core/json.ts";
-import type { RedisClient } from "../../core/redis/client.ts";
+import { Forbidden, RecoveryRequired, Transient } from "../../../shared/core/errors.ts";
+import { stored } from "../../../shared/core/json.ts";
+import type { RedisClient } from "../../../shared/core/redis/client.ts";
 import { createInstagramClient, instagramToken } from "./sources/instagram.ts";
 import type { SocialFetch, SocialResult } from "./types.ts";
 
@@ -72,7 +72,18 @@ function credentialStore(redis: Store, key: string) {
         Result.tryPromise({ try: () => redis.get(key), catch: unavailable }),
       );
       if ((raw ?? undefined) === undefined) return Result.ok(seed());
-      const parsed = stored(credentialSchema).safeParse(raw);
+      const previous = z
+        .strictObject({
+          ...header,
+          token: instagramToken,
+          expiresAt: z.int().positive().optional(),
+        })
+        .transform((entry): Credential =>
+          entry.expiresAt
+            ? { ...entry, expiresAt: entry.expiresAt, phase: "active" }
+            : { phase: "bootstrap", revision: entry.revision, refreshAt: entry.refreshAt },
+        );
+      const parsed = stored(z.union([credentialSchema, previous])).safeParse(raw);
       if (!parsed.success) return Result.err(recovery("invalid stored credential"));
       if (parsed.data.phase === "pending")
         return Result.err(recovery("refresh outcome is unknown"));
@@ -102,6 +113,7 @@ function credentialStore(redis: Store, key: string) {
 export function createInstagramCredentials(options: {
   readonly redis: Store;
   readonly namespace: string;
+  readonly resumeExisting?: boolean;
   readonly accountId: string;
   readonly bootstrapToken: string;
   readonly allowRefresh?: boolean | undefined;
@@ -122,7 +134,8 @@ export function createInstagramCredentials(options: {
     };
 
   const fingerprint = createHash("sha256").update(bootstrap.data).digest("hex");
-  const key = `${options.namespace}:instagram:${options.accountId}:credential:${fingerprint}`;
+  const original = `${options.namespace}:instagram:${options.accountId}:credential`;
+  const key = options.resumeExisting ? original : original + ":" + fingerprint;
   const { load, save, seed } = credentialStore(options.redis, key);
   return {
     current: () =>

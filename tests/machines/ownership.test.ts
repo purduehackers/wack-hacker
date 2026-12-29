@@ -14,6 +14,7 @@ import { Interactions } from "../../gateway/interactions.ts";
 import { Ledger as Gateway } from "../../gateway/ledger.ts";
 import { Relationships } from "../../gateway/relationships.ts";
 import type { Settings } from "../../gateway/settings.ts";
+import { DISCORD_IDS } from "../../shared/core/discord/constants.ts";
 import { guildId } from "../../shared/discord-members.ts";
 import { paths } from "../../verification/ownership.ts";
 import { bot, pilot } from "../community/fixture.ts";
@@ -31,8 +32,8 @@ type Session = ReturnType<typeof discord>;
 type Trace = ReturnType<typeof paths>[number];
 type Kind = Trace[number]["state"]["event"];
 
-function message(box: Session, content: string) {
-  const room = { id: pilot.parent, guildId, type: ChannelType.GuildText, isThread: () => false };
+function message(box: Session, content: string, id = pilot.parent) {
+  const room = { id, guildId, type: ChannelType.GuildText, isThread: () => false };
   Object.assign(box.client.channels, { resolve: () => room });
   const post = Reflect.construct(Message, [
     box.client,
@@ -69,7 +70,11 @@ function input(box: Session, event: Kind) {
     case "chat":
       return message(box, "<@" + bot + "> meowdy");
     case "ship":
-      return message(box, "#ship I built a new machine with friends https://example.org");
+      return message(
+        box,
+        "I built a new machine with friends https://example.org",
+        DISCORD_IDS.channels.SHIP,
+      );
     case "unknown":
       return box.entry("other", { source: "button" });
   }
@@ -92,9 +97,12 @@ function replay(box: Session, event: Kind, calls: string[]) {
       const job = await intake.receive(item);
       if (job !== "ignore" && (await gateway.admit(job.source, JSON.stringify(job))))
         calls.push("agent");
-      const rooms = { ship: pilot.parent, checkpoint: pilot.parent };
+      const rooms = {
+        ship: DISCORD_IDS.channels.SHIP,
+        checkpoint: DISCORD_IDS.channels.CHECKPOINTS,
+      };
       if (
-        submission(rooms, item.channelId, item.content) !== "other" &&
+        submission(rooms, item.channelId) !== "other" &&
         (await createDeduplicator(community).claim("auto-thread:" + item.id))
       )
         calls.push("bot");

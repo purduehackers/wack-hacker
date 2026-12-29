@@ -4,8 +4,8 @@ import {
   RecoveryRequired,
   Transient,
   UpstreamError,
-} from "../../core/errors.ts";
-import type { KnownError } from "../../core/errors.ts";
+} from "../../../shared/core/errors.ts";
+import type { KnownError } from "../../../shared/core/errors.ts";
 
 /** Transport and schema exceptions may contain provider response bodies or tokens. */
 export function socialError(cause: unknown): KnownError {

@@ -4,7 +4,7 @@ import { LightningTime } from "@purduehackers/time";
 import { Result } from "better-result";
 import type { Client } from "discord.js";
 
-import { messageOf, Transient } from "../core/errors.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import type { HackNightSettings } from "../hack.ts";
 import { minuteId, nextMidnight, wallClockDate } from "../utils/dates.ts";

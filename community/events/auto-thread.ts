@@ -2,15 +2,14 @@
  * @fileoverview Check posts in #ship and #checkpoints before opening discussion threads.
  *
  * Both channels require a URL or attachment. Ships also need six words about the work.
- * Only a dedicated production channel removes invalid posts. Pilot posts stay in place.
  * Valid posts get a thread. WACKY members get a reply even if reaction selection fails.
  */
 
 import { Result } from "better-result";
 import type { Message } from "discord.js";
 
-import { DISCORD_IDS, DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
+import { DISCORD_IDS, DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import { defineEvent } from "../framework/events.ts";
 import { postContent } from "../utils/post-content.ts";
 import { shipPostIssue } from "../utils/ship-post.ts";
@@ -99,17 +98,11 @@ interface Rooms {
   readonly checkpoint: string | undefined;
 }
 
-/** Pilot rooms can host both workflows without treating ordinary chat as a submission. */
-export function submission(rooms: Rooms, id: string, content: string) {
+/** Only submissions in the two actual channels own automatic threads. */
+export function submission(rooms: Rooms, id: string) {
   if (rooms.ship === id && DISCORD_IDS.channels.SHIP === id) return "ship";
   if (rooms.checkpoint === id && DISCORD_IDS.channels.CHECKPOINTS === id) return "checkpoint";
-  if (rooms.ship === id && /^#ship(?:\s|$)/iu.test(content)) return "ship";
-  if (rooms.checkpoint === id && /^#checkpoints(?:\s|$)/iu.test(content)) return "checkpoint";
   return "other";
-}
-
-function descriptionOf(message: Message) {
-  return postContent(message).replace(/^#(?:ship|checkpoints)(?:\s|$)/iu, "");
 }
 
 /** A post that fails validation must never reach the dashboard before deletion. */
@@ -118,7 +111,7 @@ export function submissionState(
   kind: "ship" | "checkpoint",
 ): PostIssue | "valid" {
   if (!showsWork(message)) return "missing-evidence";
-  return kind === "ship" ? (shipPostIssue(descriptionOf(message)) ?? "valid") : "valid";
+  return kind === "ship" ? (shipPostIssue(postContent(message)) ?? "valid") : "valid";
 }
 
 /** Recheck before deletion. A member can edit a post while the handler waits for Discord. */
@@ -141,15 +134,8 @@ async function correct(message: Message, issue: PostIssue, renew: () => Promise<
       if (
         post.channelId !== DISCORD_IDS.channels.SHIP &&
         post.channelId !== DISCORD_IDS.channels.CHECKPOINTS
-      ) {
-        await post.reply({
-          content: REMOVAL_DETAILS[issue].reason,
-          allowedMentions: { parse: [], repliedUser: false },
-          nonce: post.id,
-          enforceNonce: true,
-        });
+      )
         return;
-      }
       await post.delete();
       if (!(await renew())) return;
       const text = postContent(post);
@@ -178,7 +164,7 @@ export function autoThread(rooms: Rooms, select = selectPostEmojis) {
     kind: "message",
     dedupKey: (message) => message.id,
     handle: async (message, context) => {
-      const kind = submission(rooms, message.channelId, message.content);
+      const kind = submission(rooms, message.channelId);
       if (
         kind === "other" ||
         message.guildId !== DISCORD_GUILD_ID ||
@@ -188,7 +174,7 @@ export function autoThread(rooms: Rooms, select = selectPostEmojis) {
         message.hasThread
       )
         return Result.ok(undefined);
-      const text = descriptionOf(message);
+      const text = postContent(message);
       const issue = submissionState(message, kind);
       if (issue !== "valid" && !context.isBotMention) return correct(message, issue, context.renew);
 

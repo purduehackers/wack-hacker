@@ -3,13 +3,13 @@ import { expect, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
-import { MessageFlags, SlashCommandBuilder } from "discord.js";
+import { ChannelType, MessageFlags, SlashCommandBuilder } from "discord.js";
 
 import { Ledger } from "../../community/coordination.ts";
-import { DISCORD_IDS } from "../../community/core/discord/index.ts";
-import { Transient } from "../../community/core/errors.ts";
 import { dispatch } from "../../community/framework/dispatch.ts";
 import type { Settings } from "../../community/settings.ts";
+import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { Transient } from "../../shared/core/errors.ts";
 import { pilot } from "./fixture.ts";
 import { config, fixture } from "./interaction.ts";
 
@@ -114,6 +114,69 @@ test("a stale admin role cannot select another builder's project", async () => {
   await box.run(box.entry("commit-overflow", { target: peer }));
   expect(box.replies).toHaveLength(2);
   expect(box.calls).toEqual(["commit-overflow", "commit-overflow"]);
+});
+
+function publicCards() {
+  const box = fixture();
+  process.env.COMMUNITY_ORGANIZER_CHANNEL_IDS = "";
+  process.env.COMMUNITY_PERMISSIONS = "{}";
+  box.state.private = false;
+  box.roles.splice(0, box.roles.length, admin);
+  const read = async (path: string) => {
+    const value = await box.read(path);
+    return path === "/channels/" + parent && "permission_overwrites" in value
+      ? { ...value, type: ChannelType.GuildForum }
+      : value;
+  };
+  return {
+    ...box,
+    forum: () =>
+      dispatch(
+        box.entry("commit-overflow", { target: peer, parentId: parent }),
+        box.registry,
+        open,
+        box.ledger,
+        read,
+      ),
+  };
+}
+
+test("an admin can view a builder in public text and public forum threads without organizer access", async () => {
+  await using box = publicCards();
+  await box.run(box.entry("commit-overflow", { target: peer }), open);
+  await box.forum();
+  await box.run(box.entry("phack"), open);
+  box.roles.length = 0;
+  await box.forum();
+  expect(box.calls).toEqual(["commit-overflow", "commit-overflow"]);
+  expect(box.replies).toHaveLength(2);
+  expect(box.acknowledgements).toHaveLength(4);
+});
+
+test("admin card reads require current public visibility, policy and role at delivery", async () => {
+  await using box = publicCards();
+  const checks: boolean[] = [];
+  box.registry.unshift({
+    builder: new SlashCommandBuilder().setName("commit-overflow"),
+    async execute(_input, runtime) {
+      if (!runtime) return panic("Missing command runtime");
+      checks.push(await runtime.renew());
+      box.state.private = true;
+      checks.push(await runtime.renew());
+      box.state.private = false;
+      process.env.COMMUNITY_PERMISSIONS = JSON.stringify({ [parent]: ["public.create"] });
+      checks.push(await runtime.renew());
+      process.env.COMMUNITY_PERMISSIONS = "{}";
+      box.roles.length = 0;
+      checks.push(await runtime.renew());
+      box.roles.push(admin);
+      box.state.active = false;
+      checks.push(await runtime.renew());
+      return Result.ok();
+    },
+  });
+  await box.forum();
+  expect(checks).toEqual([true, false, false, false, false]);
 });
 
 test("removing a write capability while the command is running prevents dispatch", async () => {

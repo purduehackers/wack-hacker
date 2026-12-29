@@ -2,7 +2,7 @@ import { Result } from "better-result";
 import { RESTJSONErrorCodes } from "discord-api-types/v10";
 import { DiscordAPIError } from "discord.js";
 
-import { messageOf, Transient } from "../core/errors.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import type { PostEmojiInput } from "./post-emojis.ts";
 
 const RESERVES = {

@@ -4,19 +4,18 @@ import { rejects } from "node:assert/strict";
 
 import { panic } from "better-result";
 
-import { devverId, wackHackerId } from "./discord/constants.ts";
-import { explicitConsent, isOptedOut, optIn, optOut } from "./privacy.ts";
+import { explicitConsent, isOptedOut, optIn, optOut } from "../../shared/core/privacy.ts";
 import { closeRedis, getRedis } from "./redis/loopback.ts";
 
 const url = process.env.REDIS_TEST_URL;
 
 function pilot() {
-  const before = process.env.DISCORD_BOT_CLIENT_ID;
-  process.env.DISCORD_BOT_CLIENT_ID = devverId;
+  const before = process.env.DISCORD_PRIVACY_MODE;
+  process.env.DISCORD_PRIVACY_MODE = "opt-in";
   return {
     [Symbol.dispose]() {
-      if (before === undefined) delete process.env.DISCORD_BOT_CLIENT_ID;
-      else process.env.DISCORD_BOT_CLIENT_ID = before;
+      if (before === undefined) delete process.env.DISCORD_PRIVACY_MODE;
+      else process.env.DISCORD_PRIVACY_MODE = before;
     },
   };
 }
@@ -24,7 +23,7 @@ function pilot() {
 test("consent lookup failures cannot signal permission to upload", async () => {
   using _env = pilot();
   expect(explicitConsent()).toBe(true);
-  process.env.DISCORD_BOT_CLIENT_ID = "100000000000000002";
+
   expect(explicitConsent()).toBe(true);
   expect(await isOptedOut({ sismember: async () => 0 }, "user")).toBe(true);
   expect(await isOptedOut({ sismember: async () => 2 }, "user")).toBe(true);
@@ -57,7 +56,7 @@ test.skipIf(!url)(
     await optOut(redis, member);
     expect(await redis.sismember(grant, member)).toBe(0);
     expect(await isOptedOut(redis, member)).toBe(true);
-    process.env.DISCORD_BOT_CLIENT_ID = wackHackerId;
+    process.env.DISCORD_PRIVACY_MODE = "opt-out";
     expect(explicitConsent()).toBe(false);
     expect(await isOptedOut(redis, other)).toBe(false);
     expect(await isOptedOut(redis, member)).toBe(true);

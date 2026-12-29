@@ -3,9 +3,9 @@ import { Result } from "better-result";
 import type { RedisClient } from "bun";
 import { Events, type Client } from "discord.js";
 
+import { redisClient } from "../shared/core/redis/client.ts";
 import { minute, tickScope, type CommunityTick } from "./clock.ts";
 import type { Ledger } from "./coordination.ts";
-import { redisClient } from "./core/redis/client.ts";
 import type { Reporter } from "./core/result/observe.ts";
 import { createDeduplicator } from "./framework/dedup.ts";
 import { dispatch } from "./framework/dispatch.ts";

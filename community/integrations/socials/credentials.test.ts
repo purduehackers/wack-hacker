@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 
 import { z } from "zod";
 
-import { stored } from "../../core/json.ts";
-import type { RedisClient } from "../../core/redis/client.ts";
+import { stored } from "../../../shared/core/json.ts";
+import type { RedisClient } from "../../../shared/core/redis/client.ts";
 import { createInstagramCredentials } from "./credentials.ts";
 import type { SocialFetch } from "./types.ts";
 

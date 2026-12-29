@@ -74,8 +74,12 @@ const archive = z.object({
 
 function configuration() {
   return archive.safeParse({
-    url: process.env.ALEXANDRIA_API_URL,
-    token: process.env.ALEXANDRIA_API_TOKEN,
+    url:
+      process.env.ALEXANDRIA_API_URL ??
+      (process.env.ALEXANDRIA_WACK_TOKEN
+        ? "https://ph-organizer-sync.vercel.app/api/query"
+        : undefined),
+    token: process.env.ALEXANDRIA_API_TOKEN ?? process.env.ALEXANDRIA_WACK_TOKEN,
   }).data;
 }
 
@@ -142,7 +146,7 @@ function references(text: string, channels: string[], seed?: string) {
 function excerpt(body: string) {
   let text = body.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, "Bearer [redacted]");
   for (const secret of [
-    process.env.ALEXANDRIA_API_TOKEN,
+    process.env.ALEXANDRIA_API_TOKEN ?? process.env.ALEXANDRIA_WACK_TOKEN,
     process.env.DISCORD_BOT_TOKEN,
     process.env.DISCORD_MCP_TOKEN,
     process.env.CMS_MCP_TOKEN,

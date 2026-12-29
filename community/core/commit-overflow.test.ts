@@ -9,7 +9,7 @@ import {
   setReminders,
   type GrantStore,
   type ReminderStore,
-} from "./commit-overflow.ts";
+} from "../../shared/core/commit-overflow.ts";
 
 function memory() {
   const entries = new Map<string, unknown>();

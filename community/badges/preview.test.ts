@@ -3,7 +3,7 @@ import { expect, mock, test } from "bun:test";
 
 import { Result } from "better-result";
 
-import { devverId, wackHackerId } from "../core/discord/constants.ts";
+import { devverId, wackHackerId } from "../../shared/core/discord/constants.ts";
 import { configuredBadges } from "./delivery.ts";
 import { previewOrigin, previewTransport } from "./preview.ts";
 import { createBadgeClient } from "./service.ts";
@@ -31,7 +31,7 @@ function challenge(status: number, location: string, ...values: string[]) {
   return new Response("", { status, headers });
 }
 
-test("only the pinned Devver alias, channel and bot can use the preview credential", () => {
+test("only the configured workshop alias and channel can use the preview credential", () => {
   const env = {
     BADGES_API_SECRET: secret,
     BADGES_URL: previewOrigin,
@@ -45,7 +45,7 @@ test("only the pinned Devver alias, channel and bot can use the preview credenti
     { BADGES_URL: "https://badges.purduehackers.com" },
     { BADGES_URL: previewOrigin + ".example.org" },
     { BADGES_CHANNEL_ID: context.threadId },
-    { DISCORD_BOT_CLIENT_ID: wackHackerId },
+
     { BADGES_API_SECRET: share },
     { DISCORD_BOT_TOKEN: share },
   ])
@@ -71,7 +71,13 @@ test("Devver stays isolated even when Vercel needs no bypass", () => {
   const parents = [channelId, production.BADGES_CHANNEL_ID];
   expect(configuredBadges(redis, parents, pilot).enabled).toBe(true);
   expect(configuredBadges(redis, parents, production).enabled).toBe(true);
-  for (const field of ["BADGES_URL", "BADGES_CHANNEL_ID", "DISCORD_BOT_CLIENT_ID"] as const) {
+  expect(
+    configuredBadges(redis, parents, { ...pilot, DISCORD_BOT_CLIENT_ID: wackHackerId }).enabled,
+  ).toBe(true);
+  expect(
+    configuredBadges(redis, parents, { ...production, DISCORD_BOT_CLIENT_ID: devverId }).enabled,
+  ).toBe(true);
+  for (const field of ["BADGES_URL", "BADGES_CHANNEL_ID"] as const) {
     expect(configuredBadges(redis, parents, { ...pilot, [field]: production[field] }).enabled).toBe(
       false,
     );

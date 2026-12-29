@@ -9,8 +9,8 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
-import { messageOf, tagOf, Transient } from "../core/errors.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { messageOf, tagOf, Transient } from "../../shared/core/errors.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import type { Reporter } from "../core/result/observe.ts";
 import { TIME_ZONE } from "../utils/dates.ts";
 import type { CmsClient, CmsEventSummary } from "./cms.ts";

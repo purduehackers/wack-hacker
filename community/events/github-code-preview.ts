@@ -8,10 +8,10 @@ import {
   type MessageReplyOptions,
 } from "discord.js";
 
+import { httpStatusOf, messageOf, Transient, UpstreamError } from "../../shared/core/errors.ts";
 import { access } from "../../shared/discord-access.ts";
 import { guildId } from "../../shared/discord-members.ts";
 import { retryable } from "../../shared/nonce.ts";
-import { httpStatusOf, messageOf, Transient, UpstreamError } from "../core/errors.ts";
 import { defineEvent } from "../framework/events.ts";
 import { findGitHubCodeLinks } from "../integrations/github-code.ts";
 import type { GitHubCodeClient } from "../integrations/github-code.ts";

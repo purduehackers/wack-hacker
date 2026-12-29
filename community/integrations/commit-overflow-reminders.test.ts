@@ -4,17 +4,16 @@ import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import { ChannelType, Client, DiscordAPIError, type ThreadChannel } from "discord.js";
 
-import { setReminders } from "../core/commit-overflow.ts";
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../core/discord/index.ts";
-import { wireNull } from "../core/json.ts";
-import { redisClient } from "../core/redis/client.ts";
+import { setReminders } from "../../shared/core/commit-overflow.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { wireNull } from "../../shared/core/json.ts";
+import { redisClient } from "../../shared/core/redis/client.ts";
 import {
   dayEnds,
   dayOf,
-  reminderCatchup,
   reminderMessage,
   reminderPlan,
-  reminderSchedule,
+  reminderSchedules,
   remindThread,
   shouldCatchUp,
   timeLeft,
@@ -393,7 +392,7 @@ test("a restart catches up once per day and only under the current lease", async
   Object.assign(client.channels, { fetch: async () => forum });
   Object.assign(client.guilds, { fetch: async () => ({ commands: { fetch: async () => [] } }) });
   const context = { client, renew: async () => true };
-  const early = reminderCatchup(bridge, redis);
+  const [, early] = reminderSchedules(bridge, redis);
   expect((await early.run({ client, renew: async () => false })).isErr()).toBe(true);
   expect(forum.threads.fetchActive).not.toHaveBeenCalled();
   expect(sent).toHaveLength(0);
@@ -402,14 +401,17 @@ test("a restart catches up once per day and only under the current lease", async
   expect(sent).toHaveLength(1);
   expect((await early.run(context)).isOk()).toBe(true);
   expect(forum.threads.fetchActive).toHaveBeenCalledTimes(1);
-  const restarted = reminderCatchup(bridge, redis);
+  const [scheduled, restarted] = reminderSchedules(bridge, redis);
   expect((await restarted.run(context)).isOk()).toBe(true);
   expect(sent).toHaveLength(1);
   clock.mockReturnValue(created + 86_400_000);
-  const scheduled = reminderSchedule(bridge, redis);
   expect(scheduled.cron).toBe("0 18 * * *");
-  expect((await scheduled.run(context)).isOk()).toBe(true);
+  const scan = scheduled.run(context);
+  clock.mockReturnValue(created + 86_400_000 + 16 * 60_000);
   expect((await restarted.run(context)).isOk()).toBe(true);
+  expect((await scan).isOk()).toBe(true);
+  expect((await restarted.run(context)).isOk()).toBe(true);
+  expect(forum.threads.fetchActive).toHaveBeenCalledTimes(3);
   expect(sent).toHaveLength(2);
 });
 

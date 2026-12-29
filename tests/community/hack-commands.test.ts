@@ -17,8 +17,6 @@ import {
   renameHackNight,
 } from "../../community/commands/hack-night.ts";
 import { imageDropCommand } from "../../community/commands/image-drop.ts";
-import { Transient } from "../../community/core/errors.ts";
-import { redisClient } from "../../community/core/redis/client.ts";
 import type { ImageDrop, ImageDropStore } from "../../community/integrations/image-drop.ts";
 import {
   createImageDropStore,
@@ -26,6 +24,8 @@ import {
   hackNightDrop,
 } from "../../community/integrations/image-drop.ts";
 import { fridayOfWeek } from "../../community/utils/dates.ts";
+import { Transient } from "../../shared/core/errors.ts";
+import { redisClient } from "../../shared/core/redis/client.ts";
 import { guildId, organizerRole } from "../../shared/discord-members.ts";
 import { fixture as loopback } from "../machines/redis.ts";
 import { bot, pilot } from "./fixture.ts";
@@ -133,7 +133,6 @@ function fixture() {
     canArchive: async () => true,
   };
   const dashboard = {
-    pilot: true,
     async setVersion(version: string) {
       actions.push(version);
       return Result.ok(undefined);
@@ -216,7 +215,7 @@ test("a private rehearsal changes only the isolated dashboard", async () => {
   expect(box.actions).toEqual([]);
   await command.execute(box.interaction("start"), runtime);
   expect(box.actions).toEqual(["7.11"]);
-  expect(box.replies.at(-1)).toContain("pilot dashboard");
+  expect(box.replies.at(-1)).toContain("dashboard");
   expect(box.replies.at(-1)).toContain("unchanged");
 });
 
@@ -315,37 +314,6 @@ test("only a public photo destination receives an image drop, with the interacti
     { allowedMentions: { parse: [] }, nonce: interactionId, enforceNonce: true },
   ]);
   expect(box.actions).toEqual(["store"]);
-});
-
-test("a private image drop invites only its organizer and never links a gallery", async () => {
-  await using box = fixture();
-  const { drops, directory, target } = box.deps;
-  const command = imageDropCommand({
-    target: { ...target, restricted: true, archive: false },
-    drops,
-    directory,
-  });
-  const requests: unknown[] = [];
-  Object.assign(box.room.threads, {
-    create: async (options: unknown) => {
-      requests.push(options);
-      return {
-        ...thread,
-        type: ChannelType.PrivateThread,
-        members: { add: async (id: string) => box.actions.push(id) },
-      };
-    },
-  });
-  const elsewhere = box.interaction("image-drop", event.slug);
-  Object.assign(elsewhere, { channelId: pilot.thread });
-  await command.execute(elsewhere, runtime);
-  await command.execute(box.interaction("image-drop", event.slug, []), runtime);
-  expect(requests).toEqual([]);
-  await command.execute(box.interaction("image-drop", event.slug), runtime);
-  expect(requests).toMatchObject([{ type: ChannelType.PrivateThread, invitable: false }]);
-  expect(box.actions).toEqual([pilot.owner]);
-  expect(box.posts).toEqual([]);
-  expect(box.replies.at(-1)).toContain("Photos stay in Discord");
 });
 
 test("event suggestions exclude drafts and recheck authorization after lookup", async () => {

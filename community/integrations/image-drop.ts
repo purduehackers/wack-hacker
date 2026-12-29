@@ -11,8 +11,8 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
-import { messageOf, Transient } from "../core/errors.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import { calendarDate } from "../utils/dates.ts";
 import { MediaSource } from "./cms.ts";
 import type { CmsEvent, MediaBatch } from "./cms.ts";

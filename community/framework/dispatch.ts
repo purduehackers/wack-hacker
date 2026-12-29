@@ -1,4 +1,5 @@
 /** @fileoverview The community bot binds command authority to an interaction and the current writer lease. */
+
 import { Result } from "better-result";
 import {
   ChannelType,
@@ -10,11 +11,23 @@ import {
 } from "discord.js";
 import { z } from "zod";
 
-import { discordRead, guildId, type DiscordReader } from "../../shared/discord-members.ts";
+import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { includesChannel } from "../../shared/discord-ids.ts";
+import {
+  discordRead,
+  guildId,
+  recheckMember,
+  type DiscordReader,
+} from "../../shared/discord-members.ts";
 import type { Ledger } from "../coordination.ts";
-import { DISCORD_IDS } from "../core/discord/index.ts";
 import { modes } from "../features.ts";
-import { channelPolicy, discordId, recheckOrganizer, type Settings } from "../settings.ts";
+import {
+  channelPolicy,
+  discordId,
+  recheckOrganizer,
+  settings,
+  type Settings,
+} from "../settings.ts";
 import type { CommandRuntime, SlashCommand } from "./commands.ts";
 
 type Entry = ChatInputCommandInteraction | AutocompleteInteraction | ButtonInteraction;
@@ -39,7 +52,7 @@ function admitted(input: Entry, config: Settings, parent: string) {
     return false;
   return (
     (room.isThread() ? room.parentId : room.id) === parent &&
-    config.DISCORD_CHANNEL_IDS.includes(parent) &&
+    includesChannel(config.DISCORD_CHANNEL_IDS, parent) &&
     modes(config.COMMUNITY_CHANNEL_MODES, parent).commands === "live"
   );
 }
@@ -74,11 +87,47 @@ function permission(
     if (!admitted(input, config, parent)) return false;
     if (role === "member")
       return channelPolicy(parent, config).capabilities.includes("public.read");
+    const member = { owner: input.user.id, parent, thread: input.channelId };
+    if (config.DISCORD_CHANNEL_IDS.includes("*") && role !== "admin") {
+      const verified: DiscordReader = async (path) => {
+        const data = await read(path);
+        if (path !== "/guilds/" + guildId + "/members/" + input.user.id) return data;
+        const roles = freshMember.safeParse(data).data?.roles;
+        return roles?.some(
+          (id) => id === DISCORD_IDS.roles.ORGANIZER || id === DISCORD_IDS.roles.ADMIN,
+        )
+          ? data
+          : {};
+      };
+      return recheckMember({ ...member, organizer: false }, verified);
+    }
+    const reader = role === "admin" ? administrator(read, input.user.id) : read;
+    // Looking up a public project does not grant any organizer capability.
+    if (role === "admin" && !config.ORGANIZER_CHANNEL_IDS.includes(parent)) {
+      const current = () => {
+        const active = settings.safeParse(process.env).data;
+        return (
+          !!active &&
+          admitted(input, active, parent) &&
+          !active.ORGANIZER_CHANNEL_IDS.includes(parent) &&
+          channelPolicy(parent, active).capabilities.includes("public.read")
+        );
+      };
+      return (
+        channelPolicy(parent, config).capabilities.includes("public.read") &&
+        current() &&
+        (await recheckMember(
+          { ...member, organizer: false, publicOnly: !config.DISCORD_CHANNEL_IDS.includes("*") },
+          reader,
+        )) &&
+        current()
+      );
+    }
     return recheckOrganizer(
       config,
-      { owner: input.user.id, parent, thread: input.channelId },
+      member,
       role === "write" ? "organization.write" : "organization.read",
-      role === "admin" ? administrator(read, input.user.id) : read,
+      reader,
     );
   };
 }

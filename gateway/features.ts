@@ -20,7 +20,7 @@ export const features = z
   })
   .pipe(z.record(channel, z.union([mode, switches.partial()])));
 
-/** The pilot allowlist still applies before any channel switch can take effect. */
+/** Unconfigured features use the regular live Discord handlers. */
 export function modes(config: z.output<typeof features> | undefined, parent: string) {
   const value = config?.[parent] ?? "live";
   const uniform = value === "live" || value === "off" || value === "shadow";

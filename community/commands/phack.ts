@@ -6,16 +6,16 @@
 import { MessageFlags, SlashCommandBuilder } from "discord.js";
 import type { ChatInputCommandInteraction } from "discord.js";
 
-import { UserRole, roleAtLeast } from "../core/discord/index.ts";
-import { Forbidden, Transient } from "../core/errors.ts";
-import { PHACK_RESERVED_SLUGS, PHACK_SLUG_PATTERN } from "../core/phack.ts";
-import { Result } from "../core/result/index.ts";
-import type { CommandRuntime, SlashCommand } from "../framework/commands.ts";
+import { UserRole, roleAtLeast } from "../../shared/core/discord/index.ts";
+import { Forbidden, Transient } from "../../shared/core/errors.ts";
 import type {
   CreateLinkError,
   CreateLinkOutcome,
   PhackLinkWriter,
-} from "../integrations/phack-links.ts";
+} from "../../shared/core/phack-links.ts";
+import { PHACK_RESERVED_SLUGS, PHACK_SLUG_PATTERN } from "../../shared/core/phack.ts";
+import { Result } from "../../shared/core/result/index.ts";
+import type { CommandRuntime, SlashCommand } from "../framework/commands.ts";
 import { roleOf } from "../utils/roles.ts";
 
 const RANDOM_SLUG_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789";

@@ -13,9 +13,9 @@ import { createHash } from "node:crypto";
 import { panic, Result } from "better-result";
 import { DiscordAPIError, type Client, type ThreadChannel } from "discord.js";
 
-import { remindersEnabled } from "../core/commit-overflow.ts";
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
+import { remindersEnabled } from "../../shared/core/commit-overflow.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import { TIME_ZONE } from "../utils/dates.ts";
 import {
@@ -326,35 +326,33 @@ export async function runReminders(
   return Result.ok({ sent, skipped, failures });
 }
 
-/** On restart, use the first eligible gateway tick. Retry failed scans after 15 minutes. */
-export function reminderCatchup(bridge: Bridge, redis: ReminderDeps["redis"]): Schedule {
+/** The catch-up tick can fire while the 6 pm scan still has threads to visit. */
+export function reminderSchedules(
+  bridge: Bridge,
+  redis: ReminderDeps["redis"],
+): [Schedule, Schedule] {
   let next = 0;
-  return {
-    name: "commit-overflow.catchup",
-    cron: "1-59 * * * *",
-    run: async ({ client, renew }) => {
-      const now = Date.now();
-      const deadline = dayEnds(dayOf(now));
-      if (bridge.preview || now < next || !shouldCatchUp(now) || !deadline)
-        return Result.ok(undefined);
-      next = now + 15 * 60_000;
+  let running = false;
+  const run: Schedule["run"] = async ({ client, renew }) => {
+    const now = Date.now();
+    const deadline = dayEnds(dayOf(now));
+    if (running || bridge.preview || now < next || !shouldCatchUp(now) || !deadline)
+      return Result.ok(undefined);
+    running = true;
+    next = now + 15 * 60_000;
+    try {
       const result = await runReminders(client, fenced(bridge, renew), redis);
       if (Result.isError(result)) return result;
-      next = deadline;
+      // A special opening-day scan before 6 pm still leaves the evening pass for new members.
+      const evening = deadline - 12 * 60 * 60_000;
+      next = now < evening ? evening : deadline;
       return Result.ok(undefined);
-    },
+    } finally {
+      running = false;
+    }
   };
-}
-
-/** Schedule reminders twelve hours before each daily reset. */
-export function reminderSchedule(bridge: Bridge, redis: ReminderDeps["redis"]): Schedule {
-  return {
-    name: "commit-overflow.remind",
-    cron: "0 18 * * *",
-    run: async ({ client, renew }) => {
-      const result = await runReminders(client, fenced(bridge, renew), redis);
-      if (Result.isError(result)) return result;
-      return Result.ok(undefined);
-    },
-  };
+  return [
+    { name: "commit-overflow.remind", cron: "0 18 * * *", run },
+    { name: "commit-overflow.catchup", cron: "1-59 * * * *", run },
+  ];
 }

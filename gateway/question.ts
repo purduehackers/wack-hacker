@@ -1,4 +1,5 @@
 /** @fileoverview Bind a Discord reply to one delivered question and its current Eve turn. */
+
 import { Result } from "better-result";
 import {
   ChannelType,
@@ -11,6 +12,7 @@ import {
 import { sourceCheck } from "../agent/lib/memory/discord.ts";
 import { stillVisible } from "../agent/lib/memory/recall.ts";
 import { discordAuth, guildId, recheckAudience } from "../shared/access.ts";
+import { includesChannel } from "../shared/discord-ids.ts";
 import { recheckHistory } from "../shared/history.ts";
 import { retryable } from "../shared/nonce.ts";
 import { type Question, question, type QuestionAnswer } from "../shared/wire.ts";
@@ -99,7 +101,7 @@ export async function questionReply(
   const parent = message.channel.parentId;
   if (
     !parent ||
-    !config.DISCORD_CHANNEL_IDS.includes(parent) ||
+    !includesChannel(config.DISCORD_CHANNEL_IDS, parent) ||
     modes(config.WACK_CONVERSATION, parent).threading !== "live" ||
     message.client.user.id !== config.DISCORD_BOT_CLIENT_ID ||
     message.guildId !== guildId ||

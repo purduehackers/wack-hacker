@@ -8,10 +8,10 @@
 import { Result } from "better-result";
 import { ChannelType, type Attachment, type Message } from "discord.js";
 
+import { messageOf, tagOf, Transient, UpstreamError } from "../../shared/core/errors.ts";
+import { isOptedOut } from "../../shared/core/privacy.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import { guildId, organizerRole } from "../../shared/discord-members.ts";
-import { messageOf, tagOf, Transient, UpstreamError } from "../core/errors.ts";
-import { isOptedOut } from "../core/privacy.ts";
-import type { RedisClient } from "../core/redis/client.ts";
 import type { Reporter } from "../core/result/observe.ts";
 import { defineEvent } from "../framework/events.ts";
 import type { HackNightSettings } from "../hack.ts";

@@ -9,7 +9,7 @@ import { workspaceConfig } from "./sandbox/access.ts";
 import { InvalidInput } from "./sandbox/failure.ts";
 
 interface RequestScope {
-  organizer: boolean;
+  workspace: boolean;
   parent: string;
   thread: string;
   files?: Upload[] | undefined;
@@ -90,7 +90,7 @@ export async function prepareUploads(
   const files: MessagePart<string>[] = [];
   if (!scope.files?.length) return { text: "", files };
   const notes: string[] = [];
-  const allowed = scope.organizer && (configured ?? workspaceConfig().success);
+  const allowed = scope.workspace && (configured ?? workspaceConfig().success);
   const signal = AbortSignal.timeout(6000);
   let budget = 2 * 1024 * 1024;
   let attempts = 0;
@@ -99,7 +99,7 @@ export async function prepareUploads(
     const url = URL.parse(upload.url);
     const extension = formats.get(upload.mediaType);
     if (!allowed) {
-      notes.push(`File ${number} unavailable without an organizer workspace.`);
+      notes.push(`File ${number} unavailable without a workspace.`);
     } else if (!extension || !url || !trusted(url, upload, scope)) {
       notes.push(`File ${number} has an unsupported type or origin.`);
     } else if (!upload.size || upload.size > Math.min(budget, 1024 * 1024) || attempts >= 4) {

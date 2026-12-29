@@ -55,11 +55,14 @@ async function held(session: Session, source: string) {
 
 /** A fragment group has no single evidence link that can prove or revoke its entire text. */
 async function prepare(op: Extract<z.output<typeof operation>, { action: "start" }>) {
-  const auth = discordAuth(op);
+  const base = discordAuth(op);
+  const auth = {
+    ...base,
+    attributes: { ...base.attributes, discordDispatchId: op.source, discordMessageId: op.source },
+  };
   const uploads = await prepareUploads({
     ...op,
-    organizer:
-      !!op.files?.length && op.organizer && (await recheckCapability(auth, "workspace.virtual")),
+    workspace: !!op.files?.length && (await recheckCapability(auth, "workspace.virtual")),
   });
   const text = [op.text, uploads.text].filter(Boolean).join("\n\n");
   const origin = op.origin
@@ -209,6 +212,20 @@ export default defineChannel({
         return Response.json(
           await auditTurn(op, { sessionId: session.id, tasks: turns(view) }, request.signal),
         );
+      if (op.action === "finish") {
+        const last = turns(view).at(-1);
+        if (
+          !last ||
+          last.turnId !== op.turn ||
+          last.metadata?.source !== op.source ||
+          activeTurn(view) ||
+          openInteractions(view).length ||
+          (await session.getTurnState()).status !== "idle"
+        )
+          return Response.json({ kind: "rejected" });
+        await session.end({ reason: "Marked complete in Discord" });
+        return Response.json({ kind: "answer", text: "Done." });
+      }
       if (op.action === "amend") return amend(session, view, op);
       if (op.action === "respond") return respond(session, view, op);
       if (op.action === "answer-question") return answerQuestion(session, view, op, events);

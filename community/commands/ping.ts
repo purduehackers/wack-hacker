@@ -1,7 +1,7 @@
 import { Result } from "better-result";
 import { SlashCommandBuilder } from "discord.js";
 
-import { NotFound } from "../core/errors.ts";
+import { NotFound } from "../../shared/core/errors.ts";
 import type { SlashCommand } from "../framework/commands.ts";
 
 /** Discord's epoch, the offset every snowflake timestamp is relative to. */

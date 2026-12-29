@@ -4,9 +4,8 @@ import { ChannelType, MessageFlags, RESTJSONErrorCodes, Routes } from "discord-a
 import { DiscordAPIError, PermissionFlagsBits } from "discord.js";
 import type { Client } from "discord.js";
 
+import { retryAfterMs, UpstreamError } from "../../../shared/core/errors.ts";
 import { guildId, organizerAudience } from "../../../shared/discord-members.ts";
-import { devverId } from "../../core/discord/constants.ts";
-import { retryAfterMs, UpstreamError } from "../../core/errors.ts";
 import { enrichSocialPost, socialEmbed } from "./embeds.ts";
 import {
   findReceipt,
@@ -90,7 +89,7 @@ export async function verifySocialsAccess(
           })),
           botId,
           channelId,
-          devverId,
+          target.botId,
         )
       )
         return false;

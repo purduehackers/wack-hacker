@@ -4,8 +4,8 @@ import type { Experimental_DecisionModel } from "ai";
 import { Result } from "better-result";
 import { ChannelType, PermissionFlagsBits, type Message } from "discord.js";
 
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import { defineEvent } from "../framework/events.ts";
 import { wallClockDate } from "../utils/dates.ts";
 

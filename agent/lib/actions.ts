@@ -47,6 +47,8 @@ const columns = `id, session_id AS sessionId, turn_id AS turnId, call_id AS call
   created_at AS createdAt, updated_at AS updatedAt`;
 
 const registered: readonly ActionRule[] = [
+  { provider: "integration", tool: "integrations", risk: "write" },
+  { provider: "integration", tool: "integrations", risk: "high-impact" },
   { provider: "memory", tool: "review_memory", risk: "write" },
   { provider: "reminders", tool: "reminder", risk: "communication" },
   { provider: "discord", tool: "organizer_action", risk: "communication" },

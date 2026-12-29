@@ -20,8 +20,9 @@ import { mayDecide, type Recheck } from "./approvals.ts";
 import { effectProposal } from "./effect-interaction.ts";
 import { canResumeWithAccess, type PendingProposal } from "./interaction-policy.ts";
 import { memoryCheck, memoryProposal, decideMemory } from "./memory-interaction.ts";
+import { providerProposal } from "./providers/authorization.ts";
+import { operations } from "./providers/catalog.ts";
 import { reminderProposal } from "./reminder-interaction.ts";
-
 const closed = "closed";
 const unavailable = "unavailable";
 
@@ -31,7 +32,8 @@ function reviewCall(view: SessionView, turn: string) {
       item.turnId === turn &&
       item.request.kind === "approval" &&
       !!item.call &&
-      ["review_memory", "organizer_action", "reminder"].includes(item.call.name),
+      (["review_memory", "organizer_action", "reminder"].includes(item.call.name) ||
+        operations.has(item.call.name)),
   );
 }
 
@@ -64,7 +66,7 @@ async function proposal(
     case "reminder":
       return reminderProposal(scope, entry, sessionId, expiresAt);
     default:
-      return closed;
+      return providerProposal(scope, entry, sessionId, expiresAt);
   }
 }
 

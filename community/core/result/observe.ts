@@ -1,7 +1,7 @@
 /** @fileoverview Route failures through one reporter per process to avoid duplicate issues. */
 
-import { isDefect, messageOf, tagOf } from "../errors.ts";
-import type { Result } from "./index.ts";
+import { isDefect, messageOf, tagOf } from "../../../shared/core/errors.ts";
+import type { Result } from "../../../shared/core/result/index.ts";
 
 /**
  * Extra dimensions on an event.

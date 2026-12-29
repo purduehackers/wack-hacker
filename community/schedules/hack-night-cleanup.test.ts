@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { wireNull } from "../core/json.ts";
+import { wireNull } from "../../shared/core/json.ts";
 import { isPhotoAnnouncement } from "./hack-night-cleanup.ts";
 
 test("Sunday cleanup skips chatter, unrelated threads and previous weeks", () => {

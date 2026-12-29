@@ -18,6 +18,8 @@ const migrations = [
   "0010_routines.sql",
   "0011_reminders.sql",
   "0012_artifacts.sql",
+  "0013_providers.sql",
+  "0014_media.sql",
 ];
 const clients: Client[] = [];
 afterEach(() => {
@@ -42,8 +44,11 @@ test("an empty database upgrades once and a retry preserves the original journal
   expect(await migrate(db)).toEqual({ applied: migrations, adopted: false });
   expect(await tables(db)).toEqual([
     "action_records",
+    "agent_artifacts",
     "agent_workspace_operations",
     "agent_workspaces",
+    "buffer_operations",
+    "buffer_snapshots",
     "discord_artifacts",
     "memories",
     "memory_deadlines",
@@ -55,6 +60,8 @@ test("an empty database upgrades once and a retry preserves the original journal
     "reminder_versions",
     "routine_occurrences",
     "routine_provider_checks",
+    "shopping_cart_items",
+    "shopping_carts",
     "wack_migrations",
   ]);
   const query = "SELECT * FROM wack_migrations ORDER BY name";

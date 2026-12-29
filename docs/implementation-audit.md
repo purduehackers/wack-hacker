@@ -1,3 +1,5 @@
+> Historical rollout notes. For the current branch and deployment differences, see the [feature comparison](feature-parity.md).
+
 # Wack Hacker multiplayer architecture audit
 
 **Wack Devver runs the multiplayer architecture in two channels.** The branch includes two independent Discord daemons, one Eve agent, scoped memory across threads, approved Discord actions, scheduled work and community handlers. The pilot exercises organizer workflows in `#p-wack-hacker`. The main bot still owns public community operations and existing sessions.

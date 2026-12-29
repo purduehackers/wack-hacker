@@ -5,7 +5,7 @@ import { panic, Result } from "better-result";
 import { MessageFlags, RESTJSONErrorCodes, Routes } from "discord-api-types/v10";
 import { DiscordAPIError } from "discord.js";
 
-import { Transient } from "../../core/errors.ts";
+import { Transient } from "../../../shared/core/errors.ts";
 import { createSocialDelivery, deliverSocialPosts } from "./deliver.ts";
 import { socialEmbed } from "./embeds.ts";
 import type { SocialLease, SocialState } from "./store.ts";

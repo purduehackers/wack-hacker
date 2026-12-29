@@ -8,7 +8,7 @@ const thread = "1055555555555555556";
 const id = "1055555555555555557";
 const url = `https://cdn.discordapp.com/attachments/${parent}/${id}/notes.txt?ex=ffffffff&is=65c68ede&hm=abcd`;
 const note: Upload = { id, url, mediaType: "text/plain", size: 5 };
-const scope = { parent, thread, organizer: true, files: [note] };
+const scope = { parent, thread, workspace: true, files: [note] };
 
 function plain(content: string) {
   return new Response(content, { headers: { "content-type": "text/plain; charset=utf-8" } });
@@ -22,10 +22,10 @@ test("the binding receives ordered attachment references without filenames or de
   expect(file.safeParse({ ...note, size: -1 }).success).toBe(false);
 });
 
-test("public, unconfigured and text-only turns never download anything", async () => {
+test("unauthorized, unconfigured and text-only turns never download anything", async () => {
   const request = mock(async () => plain("hello"));
-  expect((await prepareUploads({ ...scope, organizer: false }, request, true)).text).toContain(
-    "organizer",
+  expect((await prepareUploads({ ...scope, workspace: false }, request, true)).text).toContain(
+    "workspace",
   );
   expect((await prepareUploads(scope, request, false)).text).toContain("workspace");
   expect(await prepareUploads({ ...scope, files: [] }, request, true)).toEqual({

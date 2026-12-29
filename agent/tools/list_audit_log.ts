@@ -18,7 +18,7 @@ import { ActionStore } from "../lib/actions.ts";
 import { action, type ActionRecord } from "../lib/approvals.ts";
 import { workspaceConfig } from "../lib/sandbox/access.ts";
 
-const toolName = z.enum(["organizer_action", "reminder", "review_memory"]);
+const toolName = z.enum(["organizer_action", "reminder", "review_memory", "integrations"]);
 const filters = z.strictObject({
   tool_name: toolName.optional(),
   decision: action.shape.status.optional(),
@@ -97,7 +97,7 @@ async function logRows(
         FROM action_records
         WHERE principal_id=? AND session_id=? AND turn_id=coalesce(?,turn_id)
           AND ((provider='memory' AND tool='review_memory' AND destination=?)
-            OR (provider='discord' AND tool='organizer_action' AND destination=?)
+            OR ((provider='discord' AND tool='organizer_action' OR provider='integration' AND tool='integrations') AND destination=?)
             OR (provider='reminders' AND tool='reminder' AND destination=?))
           AND tool=coalesce(?,tool) AND status=coalesce(?,status)
         ORDER BY updated_at DESC, id DESC LIMIT ?`,

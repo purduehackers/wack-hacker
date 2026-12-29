@@ -16,10 +16,10 @@ import {
   SnowflakeUtil,
 } from "discord.js";
 
-import { DISCORD_IDS } from "../../community/core/discord/index.ts";
 import type { SlashCommand } from "../../community/framework/commands.ts";
 import { dispatch } from "../../community/framework/dispatch.ts";
 import type { Settings } from "../../community/settings.ts";
+import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
 import { guildId, organizerRole } from "../../shared/discord-members.ts";
 import { bot, pilot } from "./fixture.ts";
 

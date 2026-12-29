@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { panic, Result } from "better-result";
 import { ChannelType, Client, MessageType, type MessageCreateOptions } from "discord.js";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
 import type { HackNightSettings } from "../hack.ts";
 import { hackNightDrop, type ImageDrop } from "../integrations/image-drop.ts";
 import { fridayOfWeek } from "../utils/dates.ts";
@@ -167,7 +167,7 @@ test("private rehearsal posts no role ping, uploads or leaderboard", async () =>
   expect((await hackNightPhotographyThread(options).run(run)).status).toBe("ok");
   expect((await hackNightCleanup(options).run(run)).status).toBe("ok");
   expect(box.writes).toEqual(["send", "pin", "delete " + threadId, "thread", "archive"]);
-  expect(box.sends[0]?.content).toContain("Internal Hack Night rehearsal");
+  expect(box.sends[0]?.content).toContain("Photos stay in Discord");
 });
 
 test("Friday stops immediately after the lease is lost and rejects other destinations", async () => {

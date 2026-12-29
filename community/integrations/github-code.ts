@@ -3,9 +3,9 @@ import { Result } from "better-result";
 import type { APIEmbed } from "discord.js";
 import { z } from "zod";
 
-import { InvalidInput, messageOf, Transient, UpstreamError } from "../core/errors.ts";
-import { jsonCodec } from "../core/json.ts";
-import { sliceText } from "../core/text.ts";
+import { InvalidInput, messageOf, Transient, UpstreamError } from "../../shared/core/errors.ts";
+import { jsonCodec } from "../../shared/core/json.ts";
+import { sliceText } from "../../shared/core/text.ts";
 
 const MAX_PREVIEWS = 3;
 const MAX_FILE_BYTES = 1024 * 1024;

@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 
 import { Result } from "better-result";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { Transient } from "../core/errors.ts";
-import { wireNull } from "../core/json.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { Transient } from "../../shared/core/errors.ts";
+import { wireNull } from "../../shared/core/json.ts";
 import { getRedis, closeRedis } from "../core/redis/loopback.ts";
 import { reserveEventWrite } from "./website-event-sync-claim.ts";
 import { syncWebsiteEvents, websiteEvent } from "./website-event-sync.ts";

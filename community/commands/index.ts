@@ -2,16 +2,16 @@
 import { Result } from "better-result";
 import { MessageFlags } from "discord.js";
 
+import { createPhackLinkWriter } from "../../shared/core/phack-links.ts";
 import { configuredBadges } from "../badges/delivery.ts";
 import { commitCredential } from "../commit.ts";
 import type { CommunityContext } from "../config.ts";
 import type { SlashCommand } from "../framework/commands.ts";
 import { hackNightSettings } from "../hack.ts";
 import { createCmsClient } from "../integrations/cms.ts";
-import { createDashboardWriter, pilotDashboard } from "../integrations/dashboard.ts";
+import { createDashboardWriter } from "../integrations/dashboard.ts";
 import { createEventDirectory } from "../integrations/event-directory.ts";
 import { createImageDropStore } from "../integrations/image-drop.ts";
-import { createPhackLinkWriter } from "../integrations/phack-links.ts";
 import { badgeCommand, builder as badge } from "./badge.ts";
 import { commitCommand } from "./commit-overflow.ts";
 import { builder as hackNight, hackNightCommand } from "./hack-night.ts";
@@ -37,13 +37,10 @@ function unavailable(builder: SlashCommand["builder"], content: string): SlashCo
   };
 }
 
-/** The pilot dashboard cannot change the live event version. */
+/** The dashboard writer requires a real Global Config connection. */
 function eventCommands(context: CommunityContext) {
   const target = hackNightSettings(context);
-  const noGallery = unavailable(
-    imageDrop,
-    "I need an approved photo channel for a private drop or a connected public gallery.",
-  );
+  const noGallery = unavailable(imageDrop, "I couldn’t connect to the Hack Night gallery.");
   if (!target)
     return [
       unavailable(
@@ -61,20 +58,20 @@ function eventCommands(context: CommunityContext) {
     ? createEventDirectory({ cms, redis, reporter })
     : { suggest: async () => [] };
   const shared = { target, drops: createImageDropStore(redis), directory };
-  const photos =
-    target.restricted || cms ? imageDropCommand({ ...shared, ...(cms && { cms }) }) : noGallery;
+  const photos = cms ? imageDropCommand({ ...shared, cms }) : noGallery;
   const vercelToken = process.env.VERCEL_API_TOKEN?.trim();
   const connectionString = process.env.DASHBOARD_GLOBAL_CONFIG?.trim();
   const dashboard =
     vercelToken && connectionString && target.archive
       ? createDashboardWriter({ vercelToken, connectionString, renew: target.canArchive })
-      : Result.ok(pilotDashboard(context, target));
-  const command = Result.isOk(dashboard)
-    ? hackNightCommand({ ...shared, ...(cms && { cms }), dashboard: dashboard.value })
-    : unavailable(
-        hackNight,
-        "I couldn’t verify the Hack Night dashboard. I left the channel unchanged.",
-      );
+      : undefined;
+  const command =
+    dashboard && Result.isOk(dashboard)
+      ? hackNightCommand({ ...shared, ...(cms && { cms }), dashboard: dashboard.value })
+      : unavailable(
+          hackNight,
+          "I couldn’t verify the Hack Night dashboard. I left the channel unchanged.",
+        );
   return [command, photos];
 }
 

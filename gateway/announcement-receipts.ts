@@ -102,7 +102,7 @@ function matchEvent(client: Client<true>, post: Message) {
     Number.isSafeInteger(post.createdTimestamp) &&
     discordId.safeParse(post.id).success &&
     organizerDestination(post.channelId) &&
-    channelPolicy(post.channelId).capabilities.includes("organization.write")
+    channelPolicy(post.channelId, undefined, true).capabilities.includes("organization.write")
   );
 }
 

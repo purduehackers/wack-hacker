@@ -11,10 +11,10 @@ import { ChannelType, MessageFlags, PermissionFlagsBits } from "discord.js";
 import type { Client, Message, ThreadChannel } from "discord.js";
 import { z } from "zod";
 
-import type { SaveGrant } from "../core/commit-overflow.ts";
-import { DISCORD_IDS, DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
-import { jsonCodec } from "../core/json.ts";
+import type { SaveGrant } from "../../shared/core/commit-overflow.ts";
+import { DISCORD_IDS, DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
+import { jsonCodec } from "../../shared/core/json.ts";
 import { defineEvent, type AnyEventHandler } from "../framework/events.ts";
 import type { Schedule } from "../framework/schedules.ts";
 

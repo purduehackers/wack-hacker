@@ -1,7 +1,12 @@
 import { Result } from "better-result";
 
-import { InvalidInput, RateLimited, Transient, UpstreamError } from "../../core/errors.ts";
-import type { KnownError } from "../../core/errors.ts";
+import {
+  InvalidInput,
+  RateLimited,
+  Transient,
+  UpstreamError,
+} from "../../../shared/core/errors.ts";
+import type { KnownError } from "../../../shared/core/errors.ts";
 import type { SocialFetch } from "./types.ts";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;

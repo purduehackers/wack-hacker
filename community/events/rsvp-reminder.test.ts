@@ -9,9 +9,9 @@ import {
   type MessageCreateOptions,
 } from "discord.js";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { Transient } from "../core/errors.ts";
-import { wireNull } from "../core/json.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { Transient } from "../../shared/core/errors.ts";
+import { wireNull } from "../../shared/core/json.ts";
 import { deliverReminder } from "./rsvp-reminder.ts";
 
 const url = "https://events.purduehackers.com/events/hack-night/5-0";

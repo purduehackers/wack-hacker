@@ -2,7 +2,7 @@ import { Result } from "better-result";
 import Parser from "rss-parser";
 import { z } from "zod";
 
-import { InvalidInput } from "../../../core/errors.ts";
+import { InvalidInput } from "../../../../shared/core/errors.ts";
 import { socialRequest } from "../http.ts";
 import { socialPostSchema } from "../schemas.ts";
 import type { SocialFetch, SocialPost, SocialSource } from "../types.ts";

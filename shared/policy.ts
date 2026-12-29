@@ -1,7 +1,9 @@
 /** @fileoverview Every layer can remove capabilities. Only reviewed configuration can offer them. */
+
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { includesChannel } from "./discord-ids.ts";
 import { discordId, channelIds } from "./discord-ids.ts";
 
 export { discordId, channelIds };
@@ -45,24 +47,28 @@ export const channelPolicies = z
 
 export const policySettings = z
   .object({
-    DISCORD_CHANNEL_IDS: channelIds.refine((ids) => ids.length > 0),
+    DISCORD_CHANNEL_IDS: channelIds.refine((ids) => ids.length > 0).default(["*"]),
     ORGANIZER_CHANNEL_IDS: channelIds.default([]),
     WACK_CHANNEL_POLICY: channelPolicies.optional(),
   })
   .refine(
-    (value) => value.ORGANIZER_CHANNEL_IDS.every((id) => value.DISCORD_CHANNEL_IDS.includes(id)),
-    { path: ["ORGANIZER_CHANNEL_IDS"], message: "Organizer channels must be in the pilot." },
+    (value) =>
+      value.ORGANIZER_CHANNEL_IDS.every((id) => includesChannel(value.DISCORD_CHANNEL_IDS, id)),
+    {
+      path: ["ORGANIZER_CHANNEL_IDS"],
+      message: "Organizer channels must be within the configured scope.",
+    },
   )
   .refine(
     (value) =>
       Object.entries(value.WACK_CHANNEL_POLICY ?? {}).every(
         ([id, policy]) =>
-          value.DISCORD_CHANNEL_IDS.includes(id) &&
+          includesChannel(value.DISCORD_CHANNEL_IDS, id) &&
           (policy.environment !== "organizer" || value.ORGANIZER_CHANNEL_IDS.includes(id)),
       ),
     {
       path: ["WACK_CHANNEL_POLICY"],
-      message: "Each channel policy must match its pilot allowlists.",
+      message: "Each channel policy must match its channel configuration.",
     },
   );
 
@@ -72,10 +78,11 @@ interface PolicySettings {
   WACK_CHANNEL_POLICY?: z.output<typeof channelPolicies> | undefined;
 }
 
-/** The two allowlists still gate the pilot, even when a channel has an explicit policy. */
+/** An explicit channel policy overrides the defaults for its audience. */
 export function channelPolicy(
   parent: string,
   settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
+  verifiedOrganizer = false,
 ): ChannelPolicy {
   const disabled: ChannelPolicy = {
     environment: "community",
@@ -85,16 +92,33 @@ export function channelPolicy(
     cooldownSeconds: 0,
     dailyBudget: 0,
   };
-  if (!settings?.DISCORD_CHANNEL_IDS.includes(parent)) return disabled;
-  const organizer = settings.ORGANIZER_CHANNEL_IDS.includes(parent);
+  if (!settings || !includesChannel(settings.DISCORD_CHANNEL_IDS, parent)) return disabled;
+  const organizer =
+    settings.ORGANIZER_CHANNEL_IDS.includes(parent) ||
+    (verifiedOrganizer && settings.DISCORD_CHANNEL_IDS.includes("*"));
   const custom = settings.WACK_CHANNEL_POLICY?.[parent];
   if (custom?.environment === "organizer" && !organizer) return disabled;
   if (custom) return custom;
   const defaults: Capability[] = ["public.read", "public.create"];
-  if (organizer) defaults.push("organization.read", "workspace.virtual");
+  if (organizer && !settings.DISCORD_CHANNEL_IDS.includes("*"))
+    defaults.push("organization.read", "workspace.virtual");
+  else if (organizer)
+    defaults.push(
+      "organization.read",
+      "organization.draft",
+      "organization.write",
+      "history.search",
+      "workspace.virtual",
+      "workspace.native",
+    );
+  else if (settings.DISCORD_CHANNEL_IDS.includes("*")) defaults.push("workspace.virtual");
   return {
     ...disabled,
-    environment: organizer ? "organizer" : "community",
+    environment: organizer
+      ? "organizer"
+      : defaults.includes("workspace.virtual")
+        ? "project"
+        : "community",
     capabilities: defaults,
   };
 }
@@ -104,7 +128,10 @@ export function organizerDestination(
   parent: string,
   settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
 ): boolean {
-  if (!settings?.ORGANIZER_CHANNEL_IDS.includes(parent)) return false;
+  if (!settings || !includesChannel(settings.DISCORD_CHANNEL_IDS, parent)) return false;
+  if (settings.DISCORD_CHANNEL_IDS.includes("*") && !settings.WACK_CHANNEL_POLICY?.[parent])
+    return true;
+  if (!settings.ORGANIZER_CHANNEL_IDS.includes(parent)) return false;
   const { environment } = channelPolicy(parent, settings);
   return environment === "organizer" || environment === "project";
 }

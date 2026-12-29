@@ -1,10 +1,16 @@
-/** @fileoverview Validate the event and the pilot's Friday batch before any Hack Night change. */
+/** @fileoverview Validate the event and the Friday batch before any Hack Night change. */
 import { Result } from "better-result";
 import { ChannelType, MessageFlags, SlashCommandBuilder } from "discord.js";
 import type { ChatInputCommandInteraction, Client, ThreadChannel } from "discord.js";
 
-import { DISCORD_GUILD_ID, UserRole, roleAtLeast } from "../core/discord/index.ts";
-import { Forbidden, InvalidInput, messageOf, Transient, UpstreamError } from "../core/errors.ts";
+import { DISCORD_GUILD_ID, UserRole, roleAtLeast } from "../../shared/core/discord/index.ts";
+import {
+  Forbidden,
+  InvalidInput,
+  messageOf,
+  Transient,
+  UpstreamError,
+} from "../../shared/core/errors.ts";
 import type { SlashCommand } from "../framework/commands.ts";
 import type { HackNightSettings } from "../hack.ts";
 import { isEventSlug, isPermissionDenied, MediaSource } from "../integrations/cms.ts";
@@ -33,7 +39,6 @@ function withEmojiPrefix(currentName: string, emoji: string): string {
 }
 
 export interface DashboardWriter {
-  readonly pilot?: boolean;
   readonly setVersion: (
     version: string,
     confirm?: () => Promise<boolean>,
@@ -63,15 +68,13 @@ builder
         opt
           .setName("version")
           .setDescription("Hack Night version, such as 7.11 or 7.11-beta")
-          .setRequired(true)
-          .setMaxLength(64),
+          .setRequired(true),
       )
       .addStringOption((opt) =>
         opt
           .setName(EVENT_OPTION)
           .setDescription("Published CMS event slug for this week's photos")
-          .setAutocomplete(true)
-          .setMaxLength(100),
+          .setAutocomplete(true),
       ),
   )
   .addSubcommand((sub) =>
@@ -271,10 +274,10 @@ async function run(
       (deps.target.archive ? "The channel prefix is set. " : "The channel name is unchanged. ") +
         "I couldn't verify the dashboard update. Run the same command to check it again.",
     );
-  const label = deps.dashboard.pilot ? "pilot dashboard" : "dashboard";
+
   const started = deps.target.archive
-    ? `Set **${renamed.value}** and the ${label} version to **${version}**.`
-    : `Set the ${label} version to **${version}**. The channel would be **${renamed.value}**. The private room stays unchanged.`;
+    ? `Set **${renamed.value}** and the dashboard version to **${version}**.`
+    : `Set the dashboard version to **${version}**. The channel would be **${renamed.value}**. The private room stays unchanged.`;
   if (!tonight) return Result.ok(started);
   const linked = await link(deps, tonight);
   return Result.ok(

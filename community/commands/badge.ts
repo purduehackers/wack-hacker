@@ -4,6 +4,8 @@ import { Result } from "better-result";
 import { MessageFlags, SlashCommandBuilder } from "discord.js";
 import type { Attachment, ChatInputCommandInteraction, Client, User } from "discord.js";
 
+import { RecoveryRequired, Transient, UpstreamError } from "../../shared/core/errors.ts";
+import type { KnownError } from "../../shared/core/errors.ts";
 import {
   inBadgeThread,
   openBadgeWorkshop,
@@ -17,8 +19,6 @@ import {
   trackBadge,
   type BadgeIntegration,
 } from "../badges/delivery.ts";
-import { RecoveryRequired, Transient, UpstreamError } from "../core/errors.ts";
-import type { KnownError } from "../core/errors.ts";
 import type { CommandRuntime, SlashCommand } from "../framework/commands.ts";
 
 export const builder = new SlashCommandBuilder();

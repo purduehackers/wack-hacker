@@ -9,7 +9,7 @@ import {
   type TextChannel,
 } from "discord.js";
 
-import { Transient } from "../core/errors.ts";
+import { Transient } from "../../shared/core/errors.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import type { HackNightSettings } from "../hack.ts";
 import { hackNightDrop, type ImageDropStore } from "../integrations/image-drop.ts";
@@ -78,7 +78,7 @@ export function hackNightPhotographyThread(
             channel.send({
               content: deps.archive
                 ? `${greeting} 🎉\n\nShare your pictures from the night in this thread!`
-                : "Internal Hack Night rehearsal. Photos in this thread stay here. I won't upload them to the public gallery.",
+                : "Share your Hack Night photos in this thread! Photos stay in Discord.",
               nonce: "p-" + batch.batchId,
               enforceNonce: true,
               allowedMentions: { parse: [] },

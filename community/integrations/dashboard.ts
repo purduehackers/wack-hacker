@@ -8,11 +8,9 @@
 import { parseConnectionString } from "@vercel/global-config";
 import { Result } from "better-result";
 
+import { messageOf, Transient, UpstreamError } from "../../shared/core/errors.ts";
 import type { DashboardWriter, HackNightError } from "../commands/hack-night.ts";
-import type { CommunityContext } from "../config.ts";
-import { messageOf, Transient, UpstreamError } from "../core/errors.ts";
 import { retryResult, upstreamRetry } from "../core/result/retry.ts";
-import type { HackNightSettings } from "../hack.ts";
 
 const VERCEL_API = "https://api.vercel.com";
 
@@ -97,35 +95,4 @@ export function createDashboardWriter(deps: DashboardDeps): Result<DashboardWrit
         return upsertVersion(url, deps.vercelToken, version);
       }, upstreamRetry),
   });
-}
-
-/** Rehearse the version change in the bot's own Redis namespace. Never touch the live dashboard. */
-export function pilotDashboard(
-  context: Pick<CommunityContext, "redis" | "config">,
-  settings: Pick<HackNightSettings, "channelId" | "renew">,
-): DashboardWriter {
-  const key = "hack-night:pilot:" + context.config.DISCORD_BOT_CLIENT_ID + ":" + settings.channelId;
-  return {
-    pilot: true,
-    async setVersion(version: string, confirm?: () => Promise<boolean>) {
-      if (!(await settings.renew()) || (confirm && !(await confirm())))
-        return Result.err(
-          new UpstreamError({
-            service: "pilot-dashboard",
-            status: 403,
-            detail: "No current writer",
-          }),
-        );
-      const stored = await Result.tryPromise({
-        try: () => context.redis.set(key, version),
-        catch: upsertError,
-      });
-      if (Result.isError(stored)) return Result.err(stored.error);
-      if (stored.value !== "OK")
-        return Result.err(
-          new Transient({ operation: "save pilot version", detail: "No acknowledgement" }),
-        );
-      return Result.ok(undefined);
-    },
-  };
 }

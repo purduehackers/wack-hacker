@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { Result } from "better-result";
 
-import { Transient, UpstreamError } from "../errors.ts";
+import { Transient, UpstreamError } from "../../../shared/core/errors.ts";
 import { quickRetry, retryResult } from "./retry.ts";
 
 test("retryResult counts the first attempt and stops after the retry budget", async () => {

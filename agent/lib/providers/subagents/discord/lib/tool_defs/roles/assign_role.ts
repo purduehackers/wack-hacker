@@ -1,0 +1,10 @@
+import { defineDomainTool as defineTool } from "../../../../../lib/policy/domain-tools.ts";
+import { changeRole, roleMembers } from "../../role-members.ts";
+
+export const assign_role = defineTool({
+  access: { risk: "destructive" },
+  description:
+    "Assign one role to one or more members. For a group, resolve the exact IDs first and pass them all in one member_id array (up to 500). Never make one call per member.",
+  input: roleMembers,
+  execute: async (input) => changeRole(input, "put"),
+});

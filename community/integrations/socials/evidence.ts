@@ -6,8 +6,8 @@ import { Routes } from "discord-api-types/v10";
 import type { Client } from "discord.js";
 import { z } from "zod";
 
+import { RecoveryRequired } from "../../../shared/core/errors.ts";
 import { discordId } from "../../../shared/discord-ids.ts";
-import { RecoveryRequired } from "../../core/errors.ts";
 import { socialEmbed } from "./embeds.ts";
 import { socialError } from "./sanitize.ts";
 import type { SocialPending } from "./store.ts";

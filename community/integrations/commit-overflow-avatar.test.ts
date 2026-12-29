@@ -13,8 +13,8 @@ import {
 import sharp from "sharp";
 import { z } from "zod";
 
-import { DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import { wireNull } from "../core/json.ts";
+import { DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import { wireNull } from "../../shared/core/json.ts";
 import { renderPfp } from "./commit-overflow-avatar-render.ts";
 import { avatar, avatarCommand } from "./commit-overflow-avatar.ts";
 

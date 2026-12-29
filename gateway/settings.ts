@@ -3,7 +3,7 @@ import { z } from "zod";
 import { discordId, policySettings } from "../shared/policy.ts";
 import { features } from "./features.ts";
 
-/** Explicit pilot channels keep the daemon silent everywhere else. */
+/** An optional channel scope limits a deployment within the guild. */
 export const settings = policySettings.safeExtend({
   WACK_CONVERSATION: features.optional(),
   WACK_MEMORY_REVIEW: z.literal(["0", "1"]).optional(),

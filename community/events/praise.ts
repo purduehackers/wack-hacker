@@ -2,10 +2,10 @@
 import { Result } from "better-result";
 import { MessageType, type Message } from "discord.js";
 
+import { DISCORD_IDS } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
 import { guildId } from "../../shared/discord-members.ts";
 import { retryable } from "../../shared/nonce.ts";
-import { DISCORD_IDS } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
 import { defineEvent } from "../framework/events.ts";
 
 const roleId = DISCORD_IDS.roles.WACKY;

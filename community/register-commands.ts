@@ -6,6 +6,8 @@ import { Result } from "better-result";
 import { ApplicationCommandType, REST, Routes } from "discord.js";
 import { z } from "zod";
 
+import { DISCORD_GUILD_ID as guildId } from "../shared/core/discord/constants.ts";
+import { InvalidInput } from "../shared/core/errors.ts";
 import { discordId } from "../shared/discord-ids.ts";
 import { builder as badge } from "./commands/badge.ts";
 import { builder as commitOverflow } from "./commands/commit-overflow.ts";
@@ -14,12 +16,10 @@ import { builder as imageDrop } from "./commands/image-drop.ts";
 import { builder as phack } from "./commands/phack.ts";
 import { ping } from "./commands/ping.ts";
 import { builder as privacy } from "./commands/privacy.ts";
-import { DISCORD_GUILD_ID as guildId, devverId, wackHackerId } from "./core/discord/constants.ts";
-import { InvalidInput } from "./core/errors.ts";
 
 const credentials = z.object({
   DISCORD_BOT_TOKEN: z.string().trim().min(1),
-  DISCORD_BOT_CLIENT_ID: z.literal([devverId, wackHackerId]),
+  DISCORD_BOT_CLIENT_ID: discordId,
   DISCORD_GUILD_ID: z.literal(guildId).optional(),
   CONFIRM_COMMAND_GUILD: z.literal(guildId).optional(),
 });
@@ -65,7 +65,7 @@ function client(token: string): Api {
 }
 
 /** Use the same command builders as the community bot. */
-function definitions() {
+export function definitions() {
   return [ping.builder, badge, commitOverflow, privacy, hackNight, imageDrop, phack].map(
     (builder) => builder.toJSON(),
   );
@@ -148,15 +148,12 @@ export async function registerCommands(
   if (new Set(names).size !== names.length)
     return Result.err(failure("Duplicate local command names."));
   if (!args.length) return Result.ok({ names, changed: [] });
-  const production = args.includes("--production");
-  if (!args.includes("--apply") || args.length !== (production ? 2 : 1))
-    return Result.err(
-      failure("Use --apply for Wack Devver or --apply --production for Wack Hacker."),
-    );
+  if (args.length !== 1 || args[0] !== "--apply")
+    return Result.err(failure("Use --apply to update the configured application."));
   const settings = credentials.safeParse(environment);
-  const application = production ? wackHackerId : devverId;
-  if (!settings.success || settings.data.DISCORD_BOT_CLIENT_ID !== application)
+  if (!settings.success)
     return Result.err(failure("Check the target bot identity, token and guild settings."));
+  const application = settings.data.DISCORD_BOT_CLIENT_ID;
   const outcome = Result.flatten(
     await Result.tryPromise({
       try: () => apply(connect(settings.data.DISCORD_BOT_TOKEN), application, body.value),
@@ -176,7 +173,6 @@ if (import.meta.main) {
   } else {
     console.info("Validated", outcome.value.names.join(", "));
     if (args.length) console.info("Updated", outcome.value.changed.length, "guild commands.");
-    else
-      console.info("Dry run. Use --apply for Wack Devver or --apply --production for Wack Hacker.");
+    else console.info("Dry run. Use --apply to update the configured application.");
   }
 }

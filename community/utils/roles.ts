@@ -5,7 +5,7 @@
 
 import type { Interaction, Message } from "discord.js";
 
-import { UserRole, roleFromMemberRoles } from "../core/discord/index.ts";
+import { UserRole, roleFromMemberRoles } from "../../shared/core/discord/index.ts";
 
 type WithMember = Pick<Interaction, "member"> | Pick<Message, "member">;
 

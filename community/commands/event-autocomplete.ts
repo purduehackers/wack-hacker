@@ -5,9 +5,9 @@
 
 import type { AutocompleteInteraction } from "discord.js";
 
-import { DISCORD_GUILD_ID, UserRole, roleAtLeast } from "../core/discord/index.ts";
-import { messageOf, Transient } from "../core/errors.ts";
-import { Result } from "../core/result/index.ts";
+import { DISCORD_GUILD_ID, UserRole, roleAtLeast } from "../../shared/core/discord/index.ts";
+import { messageOf, Transient } from "../../shared/core/errors.ts";
+import { Result } from "../../shared/core/result/index.ts";
 import type { CommandRuntime } from "../framework/commands.ts";
 import { isEventSlug } from "../integrations/cms.ts";
 import { describeEvent } from "../integrations/event-directory.ts";

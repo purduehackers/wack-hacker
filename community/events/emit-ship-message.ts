@@ -9,8 +9,8 @@ import { Result } from "better-result";
 import { calculateUserDefaultAvatarIndex } from "discord.js";
 import type { Attachment, Message } from "discord.js";
 
-import { DISCORD_IDS, DISCORD_GUILD_ID } from "../core/discord/index.ts";
-import type { RedisClient } from "../core/redis/client.ts";
+import { DISCORD_IDS, DISCORD_GUILD_ID } from "../../shared/core/discord/index.ts";
+import type { RedisClient } from "../../shared/core/redis/client.ts";
 import { defineEvent } from "../framework/events.ts";
 import type { ShipAttachmentInput, ShipsClient } from "../integrations/ships.ts";
 import { postContent } from "../utils/post-content.ts";
