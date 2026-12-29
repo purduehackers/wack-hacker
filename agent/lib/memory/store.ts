@@ -1,0 +1,281 @@
+/** @fileoverview Evidence, review and supersession share one revision fence. Storage failure never grants access. */
+import type { Client, Transaction } from "@libsql/client";
+import { Result } from "better-result";
+import { z } from "zod";
+
+import { discordAuth, guildId, hasCapability } from "../../../shared/access.ts";
+import { database } from "../../../shared/database.ts";
+import {
+  memoryHit,
+  memoryLimits,
+  type MemoryHit,
+  type MemoryRef,
+  type MemoryScope,
+} from "../../../shared/memory.ts";
+import { channelIds, channelPolicy, discordId } from "../../../shared/policy.ts";
+import type { Subject } from "../../../shared/wire.ts";
+
+export const row = z.object({
+  ...memoryHit.shape,
+  guild_id: z.literal(guildId),
+  parent_id: discordId,
+  thread_id: discordId,
+  owner_id: discordId,
+  organizer: z.literal([0, 1]),
+  scope_type: z.enum(["public", "organizers", "project", "member"]),
+  scope_id: discordId,
+  status: z.enum(["candidate", "review", "verified", "disputed"]),
+  expires_at: z.int().nullable(),
+  expires_on: z.int().nullable(),
+  replaces: z.uuid().nullable(),
+  replaces_revision: z.int().nonnegative().nullable(),
+});
+export type MemoryRow = z.output<typeof row>;
+
+/** A derived record loses visibility if even one of its original evidence sources becomes inaccessible. */
+export const backed = `(expires_at IS NULL OR expires_at > ?)
+  AND EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id = m.id
+    AND (e.revoked_at IS NOT NULL OR e.channel_id NOT IN (m.parent_id, m.thread_id)
+      OR e.source_scope <> m.scope_type OR e.scope_id <> m.scope_id))`;
+
+/** The destination determines the maximum audience even when an organizer is the speaker. */
+export function audience(subject: Subject): MemoryScope | "off" {
+  const policy = channelPolicy(subject.parent);
+  if (policy.memory === "ephemeral" || !hasCapability(discordAuth(subject), "memory.propose"))
+    return "off";
+  const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
+  if (!restricted || (restricted.includes(subject.parent) && !subject.organizer)) return "off";
+  if (policy.memory === "project") return { kind: "project", projectId: subject.thread };
+  if (restricted.includes(subject.parent)) return { kind: "organizers" };
+  return { kind: "public" };
+}
+
+/** Member preferences stay with their author in the original conversation. */
+export function inScope(subject: Subject, item: MemoryRow) {
+  const scope = audience(subject);
+  if (
+    scope === "off" ||
+    item.organizer !== Number(subject.organizer) ||
+    item.parent_id !== subject.parent ||
+    item.thread_id !== subject.thread
+  )
+    return false;
+  if (item.scope_type === "member")
+    return item.owner_id === subject.owner && item.scope_id === subject.owner;
+  return (
+    item.scope_type === scope.kind &&
+    item.scope_id === (scope.kind === "project" ? scope.projectId : guildId)
+  );
+}
+
+/** Keep storage fields out of the model's context and bind replacement proposals to the old revision. */
+export function project(item: MemoryRow): MemoryHit {
+  const hit = { id: item.id, revision: item.revision, content: item.content, kind: item.kind };
+  if (item.replaces && Number.isInteger(item.replaces_revision))
+    return { ...hit, replaces: { id: item.replaces, revision: item.replaces_revision ?? -1 } };
+  return hit;
+}
+
+/** Roll back all related changes if the reviewed revision changed or storage failed. */
+export async function atomic(db: Client, change: (tx: Transaction) => Promise<boolean>) {
+  const opened = await Result.tryPromise(() => db.transaction("write"));
+  if (Result.isError(opened)) return false;
+  const tx = opened.value;
+  const result = await Result.tryPromise(async () => {
+    const accepted = await change(tx);
+    if (accepted) await tx.commit();
+    else await tx.rollback();
+    return accepted;
+  });
+  tx.close();
+  return Result.isOk(result) && result.value;
+}
+
+function reviewer(subject: Subject) {
+  return audience(subject) !== "off" && hasCapability(discordAuth(subject), "memory.review");
+}
+
+/** Distinguish storage failure from a successful query with no pending reviews. */
+export async function readReviewQueue(subject: Subject, db = database()) {
+  let pending: MemoryHit[] | undefined;
+  if (db && reviewer(subject)) {
+    const query = await Result.tryPromise(() =>
+      db.execute({
+        sql: `SELECT * FROM memories m WHERE guild_id = ? AND parent_id = ? AND thread_id = ?
+          AND status IN ('candidate','review') AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
+          ORDER BY created_at DESC, id LIMIT ?`,
+        args: [
+          guildId,
+          subject.parent,
+          subject.thread,
+          subject.owner,
+          Date.now(),
+          memoryLimits.items,
+        ],
+      }),
+    );
+    if (Result.isOk(query))
+      pending = query.value.rows.flatMap((entry) => {
+        const item = row.safeParse(entry).data;
+        return item && inScope(subject, item) ? [project(item)] : [];
+      });
+  }
+  return pending;
+}
+
+/** A caller that only needs suggestions can skip the queue when storage is unavailable. */
+export async function reviewQueue(subject: Subject, db = database()): Promise<MemoryHit[]> {
+  return (await readReviewQueue(subject, db)) ?? [];
+}
+
+async function current(tx: Transaction, subject: Subject, ref: MemoryRef) {
+  const query = await tx.execute({
+    sql: `SELECT * FROM memories m WHERE guild_id = ? AND id = ? AND revision = ? AND ${backed}`,
+    args: [guildId, ref.id, ref.revision, Date.now()],
+  });
+  return row.refine((item) => inScope(subject, item)).safeParse(query.rows[0]).data;
+}
+
+/** Opening the same card after a crash must not change its payload or invalidate the original binding. */
+async function openProposal(
+  subject: Subject,
+  ref: MemoryRef,
+  db = database(),
+): Promise<MemoryHit[]> {
+  if (!db || !reviewer(subject)) return [];
+  let proposal: MemoryHit | undefined;
+  const ok = await atomic(db, async (tx) => {
+    const item = await current(tx, subject, ref);
+    if (!item || (item.status !== "candidate" && item.status !== "review")) return false;
+    if (item.status === "candidate")
+      await tx.execute({
+        sql: "UPDATE memories SET status = 'review', updated_at = ? WHERE id = ?",
+        args: [Date.now(), ref.id],
+      });
+    proposal = project(item);
+    return true;
+  });
+  return ok && proposal ? [proposal] : [];
+}
+
+/** The approval worker binds the same revision it displayed to the reviewer. */
+export async function reviewProposal(subject: Subject, ref: MemoryRef, db = database()) {
+  return (await openProposal(subject, ref, db)).at(0);
+}
+
+type Decision = "approve" | "reject" | "dispute" | "resolve" | "revoke";
+
+function transition(item: MemoryRow, decision: Decision) {
+  if (item.status === "review" && decision === "approve") return "verified";
+  if (item.status === "review" && decision === "reject") return "rejected";
+  if (item.status === "verified" && decision === "dispute") return "disputed";
+  if (item.status === "disputed" && decision === "resolve") return "verified";
+  if ((item.status === "verified" || item.status === "disputed") && decision === "revoke")
+    return "revoked";
+  return false;
+}
+
+async function replace(tx: Transaction, subject: Subject, replacement: MemoryRow, now: number) {
+  if (!replacement.replaces) return true;
+  const prior = await current(tx, subject, {
+    id: replacement.replaces,
+    revision: replacement.replaces_revision ?? -1,
+  });
+  if (
+    !prior ||
+    (prior.status !== "verified" && prior.status !== "disputed") ||
+    prior.kind !== replacement.kind ||
+    prior.scope_type !== replacement.scope_type ||
+    prior.scope_id !== replacement.scope_id ||
+    prior.id === replacement.id
+  )
+    return false;
+  await tx.execute({
+    sql: "UPDATE memories SET status='superseded', superseded_by=?, revision=revision+1, updated_at=? WHERE id=?",
+    args: [replacement.id, now, prior.id],
+  });
+  await record(tx, prior, subject.owner, "supersede", { now });
+  return true;
+}
+
+async function record(
+  tx: Transaction,
+  item: MemoryRow,
+  reviewerId: string,
+  decision: Decision | "supersede",
+  { now, actionId }: { now: number; actionId?: string | undefined },
+) {
+  await tx.execute({
+    sql: `INSERT INTO memory_reviews(memory_id,revision,reviewer_id,decision,reviewed_at,action_id)
+         VALUES (?,?,?,?,?,NULLIF(?,''))`,
+    args: [item.id, item.revision, reviewerId, decision, now, actionId ?? ""],
+  });
+}
+
+/** Only the authenticated approval handler can settle a proposal. A model cannot supply the reviewer. */
+export async function review(
+  subject: Subject,
+  ref: MemoryRef,
+  decision: Decision,
+  db = database(),
+  actionId?: string,
+) {
+  if (!db || !reviewer(subject)) return false;
+  return atomic(db, async (tx) => {
+    const item = await current(tx, subject, ref);
+    if (!item) return false;
+    const status = transition(item, decision);
+    if (!status) return false;
+    const now = Date.now();
+    if (decision === "approve" && !(await replace(tx, subject, item, now))) return false;
+    await record(tx, item, subject.owner, decision, { now, actionId });
+    const result = await tx.execute({
+      sql: `UPDATE memories SET status=?, revision=revision+1, updated_at=?,
+        content=CASE WHEN ? IN ('rejected','revoked') THEN '[removed]' ELSE content END,
+        expires_at=CASE WHEN ?='verified' AND kind NOT IN ('commitment','observation') THEN expires_on ELSE expires_at END
+        WHERE id=? AND revision=? AND (expires_at IS NULL OR expires_at>?)`,
+      args: [status, now, status, status, item.id, item.revision, now],
+    });
+    return result.rowsAffected === 1;
+  });
+}
+
+/** Explicit Discord deletion revokes every derived record, including evidence copied into a merge. */
+export async function revokeSource(source: string, db = database()) {
+  if (!db) return 0;
+  const now = Date.now();
+  const result = await Result.tryPromise(() =>
+    db.batch(
+      [
+        {
+          sql: `UPDATE memory_evidence SET revoked_at=? WHERE source_type='discord'
+      AND source_id=? AND revoked_at IS NULL`,
+          args: [now, source],
+        },
+        {
+          sql: `UPDATE memories SET content='[removed]', status=CASE status WHEN 'candidate' THEN 'discarded' WHEN 'review' THEN 'rejected' WHEN 'superseded' THEN 'superseded' ELSE 'revoked' END,
+      revision=revision+1, updated_at=? WHERE guild_id=? AND status IN ('candidate','review','verified','disputed','superseded') AND content<>'[removed]'
+      AND id IN (SELECT memory_id FROM memory_evidence WHERE source_type='discord' AND source_id=?)`,
+          args: [now, guildId, source],
+        },
+      ],
+      "write",
+    ),
+  );
+  return Result.isOk(result) ? (result.value[1]?.rowsAffected ?? 0) : 0;
+}
+
+/** Retrieval checks expiry independently so a delayed sweep can never extend access. */
+export async function expire(db = database(), now = Date.now()) {
+  if (!db) return 0;
+  const query = await Result.tryPromise(() =>
+    db.execute({
+      sql: `UPDATE memories SET content='[removed]', status=CASE status WHEN 'candidate' THEN 'discarded' WHEN 'superseded' THEN 'superseded' ELSE 'expired' END,
+      revision=revision+1, updated_at=? WHERE guild_id=? AND expires_at<=?
+      AND status IN ('candidate','review','verified','disputed','superseded') AND content<>'[removed]'`,
+      args: [now, guildId, now],
+    }),
+  );
+  return Result.isOk(query) ? query.value.rowsAffected : 0;
+}

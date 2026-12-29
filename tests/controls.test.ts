@@ -25,6 +25,8 @@ const cases: [string, ReturnType<typeof control>][] = [
   ["did the email send?", "status"],
   ["Did the email go out?", "status"],
   ["Were the roles assigned?", "status"],
+  ["Was the action approved?", "status"],
+  ["Did you save the decision?", "status"],
   ["Are you still working?", "status"],
   ["Are you finished?", "status"],
   ["Where are we?", "status"],
@@ -86,6 +88,79 @@ test("queue, waiting for input, and terminal replies use their own verified stat
   const blocked = { ...active, progress: { ...progress, blocked: true } };
   expect(status(blocked, "public", "status")).toContain("waiting for input");
   expect(status({ ...active, done: true }, "public", "status")).toContain("finished responding");
+});
+
+test("a stop request is distinct from a settled cancellation and from lost work", () => {
+  const message = (phase: Progress["phase"], done = false) =>
+    status({ ...active, done, progress: { ...progress, phase } }, "public", "status");
+  expect(message("queued")).toContain("queued");
+  expect(message("waiting-for-input")).toContain("waiting for input");
+  expect(message("waiting-for-approval")).toContain("waiting for approval");
+  expect(message("cancellation-requested")).toContain("waiting for confirmation");
+  expect(message("cancellation-requested")).not.toContain("stopped");
+  expect(message("cancelled", true)).toContain("stopped");
+  expect(message("failed", true)).toContain("couldn't finish");
+  expect(message("completed", true)).toContain("finished");
+  expect(message("lost", true)).toContain("couldn't verify");
+  expect(message("running", true)).not.toContain("finished");
+});
+
+test("a stop supersedes a planned lookup while preserving earlier receipts", () => {
+  const snapshot: Progress = {
+    ...progress,
+    phase: "cancelled",
+    milestones: [
+      { activity: "cms", state: "confirmed", at },
+      { activity: "discord", state: "planned", at: at + 1 },
+    ],
+  };
+  const answer = status({ ...active, progress: snapshot, done: true }, "public", "status");
+  expect(answer).toContain("stopped");
+  expect(answer).toContain("checked the website");
+  expect(answer).not.toContain("plan to check");
+});
+
+test("a memory proposal never implies a verified fact or a specific external effect", () => {
+  const details: Progress = {
+    ...progress,
+    milestones: [
+      { activity: "history", state: "confirmed", at },
+      { activity: "memory", state: "confirmed", at },
+      { activity: "native", state: "confirmed", at },
+      { activity: "action", state: "planned", at },
+    ],
+  };
+  const report = { ...active, progress: details };
+  const organizer = status(report, "organizer", "status");
+  expect(organizer).toContain("checked the channel history");
+  expect(organizer).toContain("proposed a memory");
+  expect(organizer).toContain("workspace");
+  expect(organizer).not.toMatch(/approved|receipt|verified/iu);
+  details.milestones.push({ activity: "action", state: "confirmed", at });
+  expect(status(report, "organizer", "status")).toContain("receipt for an approved action");
+  for (const viewer of ["public", "requester"] as const)
+    expect(status(report, viewer, "status")).not.toMatch(
+      /memory|history|workspace|receipt|approved/iu,
+    );
+  expect(status({ ...report, organizer: false }, "organizer", "status")).not.toMatch(
+    /memory|history|workspace|receipt|approved/iu,
+  );
+  expect(status(report, "organizer", "Did you save the decision?")).toBe(
+    "I can't confirm that happened.",
+  );
+  expect(status(report, "organizer", "Was the email sent?")).toBe("I can't confirm it was sent.");
+});
+
+test("queue inspection cannot be mistaken for a proposal or approval", () => {
+  const details: Progress = {
+    ...progress,
+    milestones: [{ activity: "memory", lookup: true, state: "confirmed", at }],
+  };
+  const report = { ...active, progress: details };
+  const answer = status(report, "organizer", "status");
+  expect(answer).toContain("checked the memory review queue");
+  expect(answer).not.toMatch(/proposed|approved|saved|verified|receipt/iu);
+  expect(status(report, "public", "status")).not.toContain("memory");
 });
 
 test("confirmed reads stay visible alongside failure and uncertainty after a correction", () => {

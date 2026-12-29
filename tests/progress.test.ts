@@ -11,6 +11,9 @@ import {
 
 import { milestone, project } from "../agent/lib/progress.ts";
 import { changes, updateKind } from "../agent/lib/updates.ts";
+import { guildId } from "../shared/access.ts";
+import { memoryLimits } from "../shared/memory.ts";
+import { progress as schema } from "../shared/progress.ts";
 import { wireNull } from "../shared/wire.ts";
 
 const call = {
@@ -59,6 +62,124 @@ test("a workspace receipt uses the persisted schema and command exit status", ()
   expect(milestone(completed("write_file", { path: "hidden" })).state).toBe("unknown");
 });
 
+test("MCP failures returned as plain text cannot confirm a lookup", () => {
+  for (const name of ["cms__findEvents", "discord__list_events"]) {
+    expect(milestone(completed(name, "Access denied.")).state).toBe("unknown");
+    expect(milestone(completed(name, { success: true })).state).toBe("unknown");
+  }
+  const item = { id: "100000000000000001", guild_id: guildId };
+  expect(milestone(completed(call.name, { events: [item] })).state).toBe("confirmed");
+  const event = {
+    name: "Hack Night",
+    slug: "hack-night",
+    start: call.startedAt,
+    eventType: "hack-night",
+    published: true,
+  };
+  expect(milestone(completed("cms__findEvents", event)).state).toBe("confirmed");
+  expect(milestone(completed("cms__findEvents", { ...event, published: false })).state).toBe(
+    "unknown",
+  );
+});
+
+test("only revalidated history evidence establishes a successful search", () => {
+  const channel = "100000000000000001";
+  const message = "100000000000000002";
+  const evidence = {
+    source: { channel, message, digest: "a".repeat(64) },
+    author: "100000000000000003",
+    text: "secret",
+    sentAt: call.startedAt,
+    url: "https://discord.com/channels/" + guildId + "/" + channel + "/" + message,
+  };
+  const receipt = { source: "Alexandria", evidence: [evidence] };
+  expect(milestone(completed("search_history", receipt))).toEqual({
+    activity: "history",
+    state: "confirmed",
+    at: Date.parse(call.startedAt),
+  });
+  expect(milestone(completed("search_history", { ...receipt, evidence: [] })).state).toBe(
+    "unknown",
+  );
+  expect(milestone(completed("search_history", { error: "secret" })).state).toBe("failed");
+});
+
+test("a proposal and an approved action each require their own committed receipt", () => {
+  const proposal = { status: "proposed", id: crypto.randomUUID(), revision: 0 };
+  const action = { status: "confirmed", providerReceipt: "secret" };
+  expect(milestone(completed("remember", proposal))).toEqual({
+    activity: "memory",
+    state: "confirmed",
+    at: Date.parse(call.startedAt),
+  });
+  expect(milestone(completed("review_memory", action))).toEqual({
+    activity: "action",
+    state: "confirmed",
+    at: Date.parse(call.startedAt),
+  });
+  expect(milestone(completed("remember", action)).state).toBe("unknown");
+  expect(milestone(completed("remember", { status: "unavailable" })).state).toBe("failed");
+  expect(milestone(completed("mail__send", action)).state).toBe("unknown");
+  for (const output of [
+    proposal,
+    { status: "authorized" },
+    { status: "unknown" },
+    { status: "confirmed", providerReceipt: "" },
+  ])
+    expect(milestone(completed("review_memory", output)).state).toBe("unknown");
+  expect(milestone(completed("review_memory", { status: "failed" })).state).toBe("failed");
+  const error = { code: "timeout", message: "secret" };
+  expect(milestone({ ...call, name: "review_memory", state: "failed", error }).state).toBe(
+    "unknown",
+  );
+});
+
+test("listing pending memory references can only confirm a read", () => {
+  const ref = { id: crypto.randomUUID(), revision: 3 };
+  const item = { ...ref, kind: "decision" };
+  const pending = { status: "pending", candidates: [item] };
+  const list = (output: JsonValue) =>
+    milestone({ ...completed("review_memory", output), input: {} });
+  const read = list(pending);
+  expect(read).toEqual({
+    activity: "memory",
+    lookup: true,
+    state: "confirmed",
+    at: Date.parse(call.startedAt),
+  });
+  expect(list({ status: "pending", candidates: [] }).state).toBe("confirmed");
+  expect(list({ status: "failed" }).state).toBe("failed");
+  expect(milestone({ ...completed("review_memory", pending), input: ref }).state).toBe("unknown");
+  expect(milestone(completed("remember", pending)).state).toBe("unknown");
+  for (const output of [
+    { status: "proposed", ...ref },
+    { status: "confirmed", providerReceipt: "secret" },
+    { status: "pending" },
+    { status: "pending", candidates: [ref] },
+    { status: "pending", candidates: [{ ...item, content: "secret" }] },
+    { status: "pending", candidates: [{ ...item, kind: "admin" }] },
+    { status: "pending", candidates: [{ ...item, revision: -1 }] },
+    { status: "pending", candidates: Array.from({ length: memoryLimits.items + 1 }, () => item) },
+  ])
+    expect(list(output).state).toBe("unknown");
+});
+
+test("native replay can confirm an exit code without recovering command output", () => {
+  const command = { status: "completed", exitCode: 0, stdout: "secret", stderr: "" };
+  const prior = { status: "recorded", exitCode: 0 };
+  for (const output of [command, prior]) {
+    expect(milestone(completed("native", output))).toEqual({
+      activity: "native",
+      state: "confirmed",
+      at: Date.parse(call.startedAt),
+    });
+    expect(milestone(completed("native", { ...output, exitCode: 1 })).state).toBe("failed");
+  }
+  expect(milestone(completed("bash", prior)).state).toBe("unknown");
+  expect(milestone(completed("native", { status: "recorded" })).state).toBe("unknown");
+  expect(milestone(completed("native", { status: "unknown" })).state).toBe("unknown");
+});
+
 function replay(facts: Fact[]) {
   return foldEvents(
     emptySessionView(),
@@ -68,6 +189,42 @@ function replay(facts: Fact[]) {
     })),
   );
 }
+
+test("only open interactions on the current turn pause progress", () => {
+  const task = { turnId: "target", status: "running" } as const;
+  const facts: Fact[] = [
+    {
+      type: "turn.started",
+      data: { turnId: task.turnId, cause: { deliveryId: "source" }, follows: wireNull },
+    },
+    {
+      type: "interaction.opened",
+      data: {
+        interactionId: "private",
+        subject: { turnId: task.turnId },
+        request: { kind: "question", prompt: "secret" },
+      },
+    },
+  ];
+  const view = replay(facts);
+  const updates = changes(view, "session", task.turnId);
+  const waiting = project(view, task, updates);
+  expect(waiting.phase).toBe("waiting-for-input");
+  expect(waiting.blocked).toBe(true);
+  expect(schema.safeParse(waiting).success).toBe(true);
+  expect(JSON.stringify(waiting)).not.toMatch(/secret|private|target/u);
+  expect(project(view, { ...task, turnId: "another" }, updates).phase).toBe("running");
+  const settled = replay([
+    ...facts,
+    { type: "interaction.settled", data: { interactionId: "private", outcome: "accepted" } },
+  ]);
+  expect(project(settled, task, updates).phase).toBe("running");
+  for (const outcome of ["completed", "cancelled", "failed"] as const) {
+    const ended = project(view, { ...task, status: "settled", outcome }, updates);
+    expect(ended.phase).toBe(outcome);
+    expect(ended.blocked).toBe(false);
+  }
+});
 
 test("an owner change after a confirmed write preserves both that receipt and an ambiguous result", () => {
   const task = { turnId: "target", status: "running" } as const;
@@ -128,6 +285,7 @@ test("an owner change after a confirmed write preserves both that receipt and an
     updatedAt: 6000,
     changes: 1,
     blocked: true,
+    phase: "waiting-for-approval",
     milestones: [
       { activity: "workspace", state: "confirmed", at: 2000 },
       { activity: "workspace", state: "unknown", at: 4000 },

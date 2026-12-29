@@ -1,0 +1,169 @@
+/** @fileoverview Every layer can remove capabilities. Only reviewed configuration can offer them. */
+import { Result } from "better-result";
+import { z } from "zod";
+
+export const discordId = z
+  .string()
+  .regex(/^[1-9]\d{16,19}$/u)
+  .refine((id) => id.length < 20 || id <= "18446744073709551615");
+
+export const channelIds = z
+  .string()
+  .transform((value) =>
+    value
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  )
+  .pipe(z.array(discordId));
+
+export const capability = z.enum([
+  "public.read",
+  "public.create",
+  "history.search",
+  "organization.read",
+  "organization.draft",
+  "organization.write",
+  "workspace.virtual",
+  "workspace.native",
+  "memory.propose",
+  "memory.review",
+]);
+export type Capability = z.output<typeof capability>;
+
+const policy = z.strictObject({
+  environment: z.enum(["social", "community", "help", "organizer", "project"]),
+  initiative: z.enum(["off", "observe", "suggest", "assist"]),
+  memory: z.enum(["ephemeral", "review", "project"]),
+  capabilities: z.array(capability).refine((values) => values.length === new Set(values).size),
+  cooldownSeconds: z.int().nonnegative(),
+  dailyBudget: z.int().nonnegative(),
+});
+export type ChannelPolicy = z.output<typeof policy>;
+export type Principal =
+  | { kind: "member"; userId: string }
+  | { kind: "routine"; routineId: string; occurrenceId: string };
+export type Audience = "public" | "organizers";
+
+export const channelPolicies = z
+  .string()
+  .transform((raw) => {
+    const parsed = Result.try((): unknown => JSON.parse(raw));
+    return Result.isOk(parsed) ? parsed.value : raw;
+  })
+  .pipe(z.record(discordId, policy));
+
+export const policySettings = z
+  .object({
+    DISCORD_CHANNEL_IDS: channelIds.refine((ids) => ids.length > 0),
+    ORGANIZER_CHANNEL_IDS: channelIds.default([]),
+    WACK_CHANNEL_POLICY: channelPolicies.optional(),
+  })
+  .refine(
+    (value) => value.ORGANIZER_CHANNEL_IDS.every((id) => value.DISCORD_CHANNEL_IDS.includes(id)),
+    { path: ["ORGANIZER_CHANNEL_IDS"], message: "Organizer channels must be in the pilot." },
+  )
+  .refine(
+    (value) =>
+      Object.entries(value.WACK_CHANNEL_POLICY ?? {}).every(
+        ([id, policy]) =>
+          value.DISCORD_CHANNEL_IDS.includes(id) &&
+          (policy.environment !== "organizer" || value.ORGANIZER_CHANNEL_IDS.includes(id)),
+      ),
+    {
+      path: ["WACK_CHANNEL_POLICY"],
+      message: "Each channel policy must match its pilot allowlists.",
+    },
+  );
+
+interface PolicySettings {
+  DISCORD_CHANNEL_IDS: readonly string[];
+  ORGANIZER_CHANNEL_IDS: readonly string[];
+  WACK_CHANNEL_POLICY?: z.output<typeof channelPolicies> | undefined;
+}
+
+/** The two allowlists still gate the pilot, even when a channel has an explicit policy. */
+export function channelPolicy(
+  parent: string,
+  settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
+): ChannelPolicy {
+  const disabled: ChannelPolicy = {
+    environment: "community",
+    initiative: "off",
+    memory: "ephemeral",
+    capabilities: [],
+    cooldownSeconds: 0,
+    dailyBudget: 0,
+  };
+  if (!settings?.DISCORD_CHANNEL_IDS.includes(parent)) return disabled;
+  const organizer = settings.ORGANIZER_CHANNEL_IDS.includes(parent);
+  const custom = settings.WACK_CHANNEL_POLICY?.[parent];
+  if (custom?.environment === "organizer" && !organizer) return disabled;
+  if (custom) return custom;
+  const defaults: Capability[] = ["public.read", "public.create"];
+  if (organizer) defaults.push("organization.read", "workspace.virtual");
+  return {
+    ...disabled,
+    environment: organizer ? "organizer" : "community",
+    capabilities: defaults,
+  };
+}
+
+/** A channel moved to a social environment cannot retain its organizer sessions. */
+export function organizerDestination(
+  parent: string,
+  settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
+): boolean {
+  if (!settings?.ORGANIZER_CHANNEL_IDS.includes(parent)) return false;
+  const { environment } = channelPolicy(parent, settings);
+  return environment === "organizer" || environment === "project";
+}
+
+interface Scope {
+  principal: Principal;
+  organizer?: boolean;
+  audience: Audience;
+  channel: ChannelPolicy;
+  workflow: readonly Capability[];
+  provider: readonly Capability[];
+}
+
+function allowedByPrincipal(scope: Scope, name: Capability) {
+  const { principal, channel } = scope;
+  const open = name === "public.read" || name === "public.create";
+  if (principal.kind === "routine")
+    return (
+      open &&
+      !!principal.routineId &&
+      !!principal.occurrenceId &&
+      ["suggest", "assist"].includes(channel.initiative) &&
+      channel.dailyBudget > 0
+    );
+  if (!discordId.safeParse(principal.userId).success) return false;
+  if (open || name === "workspace.native") return true;
+  if (name === "memory.propose" || name === "memory.review") {
+    if (channel.memory === "ephemeral") return false;
+    if (
+      name === "memory.propose" &&
+      channel.environment === "project" &&
+      channel.memory === "project"
+    )
+      return true;
+  }
+  return (
+    !!scope.organizer &&
+    scope.audience === "organizers" &&
+    (channel.environment === "organizer" || channel.environment === "project")
+  );
+}
+
+/** Scheduled work cannot inherit a member role, even if a speaker triggered it. */
+export function effectiveCapabilities(scope: Scope): Capability[] {
+  return capability.options.filter(
+    (name) =>
+      scope.channel.capabilities.includes(name) &&
+      scope.workflow.includes(name) &&
+      scope.provider.includes(name) &&
+      allowedByPrincipal(scope, name),
+  );
+}

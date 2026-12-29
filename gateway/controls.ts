@@ -12,7 +12,7 @@ const mutation =
 const progressQuery =
   /^(?:(?:any |what['’]s the )?(?:status|progress|news|updates?|results)(?:$| (?:yet|on|so far|please)\b)|how(?:'s|’s| is| are) (?:it|that|things|you|the .+) (?:going|coming|doing)|what (?:have you|did you) (?:find|found|learn|discover)|are (?:we|you) (?:done|finished|still working)|where are (?:we|you)|did you finish|have you (?:finished|found))\b/iu;
 const receiptQuery =
-  /^(?:did|has|have|was|were|is|are) .{0,72}\b(?:send|sent|post|posted|publish|published|receive|received|go through|go out|gone out|assign|assigned|change|changed|updated|created|deleted|get (?:the )?roles?)\b/iu;
+  /^(?:did|has|have|was|were|is|are) .{0,72}\b(?:send|sent|post|posted|publish|published|receive|received|go through|go out|gone out|assign|assigned|change|changed|updated|created|deleted|approve|approved|save|saved|reviewed|get (?:the )?roles?)\b/iu;
 
 /** Classification alone gives no authority. The gateway must bind the actor to the exact live turn. */
 export function control(input: string): "stop" | "status" | "amend" | "protected" | "other" {
@@ -43,30 +43,55 @@ interface Task {
 type Viewer = "public" | "requester" | "organizer" | "internal";
 
 function phase(task: Task) {
+  const current = task.progress?.phase;
+  if (current === "cancelled") return "I stopped working on it.";
+  if (current === "failed") return "I couldn't finish the task.";
+  if (current === "completed") return "I finished working on it.";
+  if (current === "lost" || (task.done && current)) return "I couldn't verify the final result.";
   if (task.done) return "I've finished responding.";
-  if (task.progress?.blocked) return "I'm waiting for input.";
-  return task.turn ? "I was still working on it at my last check." : "It's queued.";
+  if (current === "cancellation-requested")
+    return "I requested a stop. I'm waiting for confirmation.";
+  if (current === "waiting-for-approval") return "I'm waiting for approval.";
+  if (current === "waiting-for-input" || task.progress?.blocked) return "I'm waiting for input.";
+  if (current === "queued" || (!task.turn && !current)) return "It's queued.";
+  return "I was still working on it at my last check.";
 }
 
-/** Only these two public sources can confirm a lookup. A successful shell command proves no effect. */
+/** A superseded plan cannot describe the current state after a pause or stop. */
+function pendingLookup(progress: Progress) {
+  if (progress.phase && progress.phase !== "running") return [];
+  const latest = progress.milestones.at(-1);
+  if (latest?.activity !== "cms" && latest?.activity !== "discord") return [];
+  const source = latest.activity === "cms" ? "the website" : "Discord events";
+  if (latest.state === "planned") return ["I plan to check " + source + "."];
+  if (latest.state === "started") return ["I started checking " + source + "."];
+  if (latest.state === "attempted")
+    return ["I tried to check " + source + ". I don't have a result yet."];
+  return [];
+}
+
+/** Shared status can name public lookups. Other receipts never disclose inputs or results. */
 function findings(progress: Progress, privileged: boolean) {
   const lines = [];
   const records = progress.milestones;
-  const checked = (activity: "cms" | "discord" | "workspace") =>
-    records.some((item) => item.activity === activity && item.state === "confirmed");
+  const checked = (activity: Progress["milestones"][number]["activity"], lookup = false) =>
+    records.some(
+      (item) =>
+        item.activity === activity && item.state === "confirmed" && !!item.lookup === lookup,
+    );
   const sources = [];
   if (checked("cms")) sources.push("the website");
   if (checked("discord")) sources.push("Discord events");
   if (sources.length) lines.push("I checked " + sources.join(" and ") + ".");
-  if (privileged && checked("workspace")) lines.push("I finished a step in the workspace.");
-  const latest = records.at(-1);
-  const next = latest?.activity === "cms" ? "the website" : "Discord events";
-  if (latest?.activity === "cms" || latest?.activity === "discord") {
-    if (latest.state === "planned") lines.push("I plan to check " + next + ".");
-    if (latest.state === "started") lines.push("I started checking " + next + ".");
-    if (latest.state === "attempted")
-      lines.push("I tried to check " + next + ". I don't have a result yet.");
+  if (privileged) {
+    if (checked("workspace") || checked("native"))
+      lines.push("I finished a step in the workspace.");
+    if (checked("history")) lines.push("I checked the channel history.");
+    if (checked("memory", true)) lines.push("I checked the memory review queue.");
+    if (checked("memory")) lines.push("I proposed a memory for review.");
+    if (checked("action")) lines.push("I have a receipt for an approved action.");
   }
+  lines.push(...pendingLookup(progress));
   if (records.some((item) => item.state === "failed")) lines.push("At least one step failed.");
   if (records.some((item) => item.state === "unknown"))
     lines.push("I can't verify one result. Check it before trying again.");

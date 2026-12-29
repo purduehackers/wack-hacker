@@ -1,0 +1,129 @@
+/** @fileoverview Revalidate the source at recall and delivery, including edits made while Wack was offline. */
+import { Result } from "better-result";
+import type { Client } from "discord.js";
+import { z } from "zod";
+
+import {
+  discordAuth,
+  discordRead,
+  type DiscordReader,
+  guildId,
+  recheckCapability,
+} from "../../../shared/access.ts";
+import type { SourceCheck } from "../../../shared/memory.ts";
+import { discordId } from "../../../shared/policy.ts";
+import type { Subject } from "../../../shared/wire.ts";
+
+// Only original messages and replies can supply evidence. A forward has a different author.
+const message = z.object({
+  id: discordId,
+  channel_id: discordId,
+  guild_id: z.literal(guildId).optional(),
+  author: z.object({ id: discordId, bot: z.literal(false).optional() }),
+  type: z.literal([0, 19]),
+  webhook_id: z.never().optional(),
+  message_reference: z.object({ type: z.literal(0).optional() }).optional(),
+  edited_timestamp: z.null(),
+  content: z.string().trim().min(1),
+});
+
+/** Share only the current access check. A new delivery must refresh roles and both audiences. */
+function checked(subject: Subject, read: DiscordReader, fetchMessage: SourceCheck): SourceCheck {
+  let permission: Promise<boolean> | undefined;
+  return async (ref) => {
+    if (
+      (ref.channel !== subject.parent && ref.channel !== subject.thread) ||
+      !discordId.safeParse(ref.source).success ||
+      !discordId.safeParse(ref.owner).success
+    )
+      return false;
+    permission ??= recheckCapability(discordAuth(subject), "memory.propose", read);
+    if (!(await permission)) return false;
+    return fetchMessage(ref);
+  };
+}
+
+function matches(ref: Parameters<SourceCheck>[0], input: unknown) {
+  const item = message.safeParse(input).data;
+  return item?.id === ref.source && item.channel_id === ref.channel && item.author.id === ref.owner;
+}
+
+/** Scheduled consolidation can verify an exact message with the bot's own access and no assumed member role. */
+export async function originalMessage(ref: Parameters<SourceCheck>[0], read = discordRead) {
+  const fetched = await Result.tryPromise(() =>
+    read("/channels/" + ref.channel + "/messages/" + ref.source),
+  );
+  return Result.isOk(fetched) && matches(ref, fetched.value);
+}
+
+/** Eve has no gateway client and must apply the same message checks to a fresh REST response. */
+export function restSourceCheck(subject: Subject, read = discordRead): SourceCheck {
+  return checked(subject, read, (ref) => originalMessage(ref, read));
+}
+
+function visibleRooms(client: Client<true>, subject: Subject) {
+  return Result.tryPromise(async () => {
+    const bot = client.user.id;
+    if (bot !== process.env.DISCORD_BOT_CLIENT_ID) return [];
+    const home = await client.channels.fetch(subject.parent, { force: true });
+    if (home?.id !== subject.parent || home.type !== 0 || home.guildId !== guildId) return [];
+    const room =
+      subject.thread === home.id
+        ? home
+        : await client.channels.fetch(subject.thread, { force: true });
+    if (
+      room?.id !== subject.thread ||
+      (room !== home && (room.type !== 11 || room.parentId !== home.id || room.guildId !== guildId))
+    )
+      return [];
+    const [member, self] = await Promise.all([
+      home.guild.members.fetch({ user: subject.owner, force: true }),
+      home.guild.members.fetch({ user: bot, force: true }),
+    ]);
+    // Public threads inherit ViewChannel and ReadMessageHistory from the parent.
+    const flags = [1n << 10n, 1n << 16n];
+    if (
+      member.id !== subject.owner ||
+      self.id !== bot ||
+      !home.permissionsFor(member).has(flags) ||
+      !home.permissionsFor(self).has(flags)
+    )
+      return [];
+    return room === home ? [home] : [home, room];
+  });
+}
+
+/** The gateway must ignore cached messages and refresh the parent of the public thread. */
+export function sourceCheck(
+  client: Client<true>,
+  subject: Subject,
+  read = discordRead,
+): SourceCheck {
+  let rooms: ReturnType<typeof visibleRooms> | undefined;
+  return checked(subject, read, async (ref) => {
+    rooms ??= visibleRooms(client, subject);
+    const visible = await rooms;
+    if (Result.isError(visible)) return false;
+    const room = visible.value.find((item) => item.id === ref.channel);
+    if (!room) return false;
+    const fetched = await Result.tryPromise(() =>
+      room.messages.fetch({ message: ref.source, force: true, cache: false }),
+    );
+    if (Result.isError(fetched)) return false;
+    const post = fetched.value;
+    return (
+      !post.system &&
+      post.guildId === guildId &&
+      matches(ref, {
+        id: post.id,
+        channel_id: post.channelId,
+        author: post.author,
+        type: post.type,
+        webhook_id: post.webhookId ?? undefined,
+        message_reference: post.reference ?? undefined,
+        edited_timestamp: post.editedTimestamp,
+        content: post.content,
+      })
+    );
+  });
+}

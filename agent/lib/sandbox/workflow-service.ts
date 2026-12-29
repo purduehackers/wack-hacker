@@ -5,6 +5,7 @@
 import { Result } from "better-result";
 import type { WorkflowStepToolContext } from "eve/tools";
 
+import { recheckCapability } from "../../../shared/access.ts";
 import { toSandbox } from "./boundary.ts";
 import { authorized, denied, runOperation, type PinnedWorkspace } from "./effects.ts";
 import { workspaceStore } from "./environment.ts";
@@ -16,9 +17,19 @@ function invalid(issue: string) {
   return new InvalidInput({ subject: "workspace operation", issues: [issue] });
 }
 
+async function allowed(ctx: WorkflowStepToolContext) {
+  return (
+    !ctx.session.schedule &&
+    !ctx.session.parent &&
+    authorized(ctx) &&
+    (await recheckCapability(ctx.session.auth.current, "workspace.virtual")) &&
+    !ctx.abortSignal.aborted
+  );
+}
+
 /** Eve opens the session sandbox on the first call, including any authored seeds. */
 export async function resolveWorkspace(ctx: WorkflowStepToolContext): Promise<PinnedWorkspace> {
-  if (!authorized(ctx) || !["bash", "write_file"].includes(ctx.toolName))
+  if (!["bash", "write_file"].includes(ctx.toolName) || !(await allowed(ctx)))
     return toSandbox(Result.err(denied()));
   await ctx.getSandbox();
   return toSandbox(await workspaceStore().reference(workspaceScope(ctx.session.id)));
@@ -31,6 +42,7 @@ export async function runWorkspaceCommand(
   ctx: WorkflowStepToolContext,
   workflowRunId: string,
 ) {
+  if (!(await allowed(ctx))) return toSandbox(Result.err(denied()));
   const result = await toSandbox(
     await runOperation(workspaceStore(), reference, { tool: "bash", input }, ctx, workflowRunId),
   );
@@ -46,6 +58,7 @@ export async function replaceWorkspaceFile(
   ctx: WorkflowStepToolContext,
   workflowRunId: string,
 ) {
+  if (!(await allowed(ctx))) return toSandbox(Result.err(denied()));
   const result = await toSandbox(
     await runOperation(
       workspaceStore(),

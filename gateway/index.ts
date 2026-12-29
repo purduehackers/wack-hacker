@@ -1,8 +1,10 @@
 /** @fileoverview One Bun daemon holds the Discord connection and recovers unfinished replies. */
 import { Result } from "better-result";
 import { RedisClient } from "bun";
-import { Client, Events, GatewayIntentBits } from "discord.js";
+import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
 
+import { revokeSource } from "../agent/lib/memory/store.ts";
+import { guildId } from "../shared/access.ts";
 import { Discord } from "./discord.ts";
 import { Ledger } from "./ledger.ts";
 import { settings, type Settings } from "./settings.ts";
@@ -19,10 +21,34 @@ const server = Bun.serve({
   },
 });
 
+/** Edits invalidate the old quote. Recall independently verifies the source after an outage. */
+function watchEvidence(client: Client<true>, config: Settings, ledger: Ledger) {
+  const tracked = new Set(
+    Object.entries(config.WACK_CHANNEL_POLICY ?? {})
+      .filter(([, policy]) => policy.memory !== "ephemeral")
+      .map(([id]) => id),
+  );
+  if (!tracked.size) return;
+  async function invalidate(channel: string, source: string) {
+    const room = client.channels.cache.get(channel);
+    if (!room || room.isDMBased() || room.guildId !== guildId) return;
+    const parent = room.isThread() ? room.parentId : room.id;
+    if (parent && tracked.has(parent) && (await ledger.renew())) await revokeSource(source);
+  }
+  client.on(Events.MessageDelete, (message) => invalidate(message.channelId, message.id));
+  client.on(Events.MessageUpdate, (_, message) => {
+    if (message.editedTimestamp) void invalidate(message.channelId, message.id);
+  });
+  client.on(Events.MessageBulkDelete, async (batch) => {
+    for (const message of batch.values()) await invalidate(message.channelId, message.id);
+  });
+}
+
 async function run(config: Settings) {
   const redis = new RedisClient(config.REDIS_URL);
   const ledger = new Ledger(redis, "wack:" + config.DISCORD_BOT_CLIENT_ID);
   const client = new Client({
+    partials: [Partials.Message],
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
@@ -49,12 +75,19 @@ async function run(config: Settings) {
       return;
     }
     const gateway = new Discord(client, config, ledger);
+    watchEvidence(client, config, ledger);
     console.info("Discord ready", {
       bot: client.user.id,
       channels: config.DISCORD_CHANNEL_IDS.length,
     });
     let pending = true;
     let heartbeat = Date.now();
+    client.on(Events.InteractionCreate, async (interaction) => {
+      if (shutdown.signal.aborted || !interaction.isButton()) return;
+      const result = await Result.tryPromise(() => gateway.interact(interaction));
+      if (Result.isError(result)) console.warn("Discord interaction deferred");
+      pending = true;
+    });
     client.on(Events.MessageCreate, async (message) => {
       if (shutdown.signal.aborted) return;
       const result = await Result.tryPromise(() => gateway.receive(message));

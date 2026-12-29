@@ -41,7 +41,10 @@ function fixture() {
     isSendable: () => true,
     permissionsFor: () => ({ has: () => true }),
     sendTyping: async () => {},
-    send: async (payload: MessageCreateOptions) => paints.push(payload),
+    async send(payload: MessageCreateOptions) {
+      paints.push(payload);
+      return { id: "100000000000000009" };
+    },
   };
   Object.assign(client, { user: { id: bot } });
   Object.assign(client.channels, {
@@ -74,7 +77,8 @@ function fixture() {
     async [Symbol.asyncDispose]() {
       await client.destroy();
       await ledger.release();
-      await redis.del(`{${namespace}}:pending`, `{${namespace}}:pending:done:${source}`);
+      const keys = await redis.keys("{" + namespace + "}:*");
+      if (keys.length) await redis.del(...keys);
       redis.close();
     },
   };

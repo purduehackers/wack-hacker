@@ -1,0 +1,71 @@
+# Wack in a multiplayer Discord server
+
+The [Bun gateway](../gateway/index.ts) connects to Discord and holds the only writer lease. Eve runs substantial work in the same Vercel project. The [deployment binding](../vercel.ts) sends gateway requests to its own release. The web service and gateway share configuration. Keep the pilot bot, Redis namespace and Turso database separate from the main bot.
+
+## A turn in the room
+
+1. Intake checks the guild, parent channel, trigger and rollout. It groups a single speaker's fragments for 620 ms of quiet, up to two seconds or 12 messages. Controls bypass the wait. Until admission, an interrupted burst may be lost.
+2. Redis admits source IDs once under a 30-second writer lease. The gateway refetches messages and checks membership. It can include a participant's suggestion without giving them the requester's authority.
+3. The [context builder](../gateway/context.ts) follows the reply chain, active branch and speaker. It uses up to 12 relevant messages, or 20 for group discussion, from at most 50 preceding messages. The evidence budget is 6,000 UTF-8 bytes. The [multiplayer examples](multiplayer.md) show delayed recall without a database.
+4. A local rule or one tool-free model call decides whether to answer, ask, react, stay quiet or hand off work. Intent and tone describe this turn only. The router sees the speaker, local time, current room, available grants, current work and attributed evidence. A normal answer has a typing indicator and one final reply. Timing and routing stay in logs.
+5. Work uses a public thread under the same parent. Eve keys a session by parent, thread, requester and access level. It adds the current origin and quotes, rechecks scoped memory and archive references and applies owner corrections on the next model step. Only the gateway writes to Discord.
+
+## Authority and evidence
+
+Keep the two channel lists, bot identity, policy and provider settings identical on the gateway and Eve. The [policy](../shared/policy.ts) intersects the principal, channel, workflow, audience and provider. Each adapter also checks its own credentials, inputs and current grants. The bot's Discord role never grants a member the right to use an adapter.
+
+Public channels default to public reads and creative help. The optional CMS connection fixes the query to a published Hack Night. The Discord event lookup requires an organizer room. For privileged access, put the parent in both channel lists, deny View Channel to everyone and grant it only to the Organizer role and the bot or its managed role. The requester must still hold the Organizer role. An administrative override, another person's message, a copied approval or an emoji cannot establish the requester's role.
+
+The following example uses a **fictional** parent ID. Supply the JSON as `WACK_CHANNEL_POLICY` only after checking the audience.
+
+```json
+{
+  "100000000000000001": {
+    "environment": "organizer",
+    "initiative": "off",
+    "memory": "review",
+    "capabilities": [
+      "public.read",
+      "public.create",
+      "organization.read",
+      "history.search",
+      "memory.propose",
+      "memory.review",
+      "workspace.virtual"
+    ],
+    "cooldownSeconds": 0,
+    "dailyBudget": 0
+  }
+}
+```
+
+- **History.** Configure the complete Alexandria endpoint and token in [.env.example](../.env.example). The [adapter](../agent/lib/alexandria.ts) uses archive matches to find original messages in the authorized parent or current thread. It rereads Discord, discards stale evidence and includes source links. A prior reply can quote earlier evidence, so the service and writer recheck session references. Missing or changed evidence can require a new thread.
+- **Memory.** Ephemeral rooms skip durable capture and lookup. In opted-in rooms, a single source can propose a decision, commitment or explicitly requested observation. Grouped fragments cannot support one durable claim. Project knowledge stays in the project thread. Explicit preferences stay with the speaker. Quotes, retrieved memories and tool output cannot change permissions.
+- **Consolidation.** The [Eve schedule](../agent/schedules/dream.ts) checks hourly at minute ten. It expires stale records and considers a bounded batch at 4:10 am Indianapolis time or when the queue reaches 50. One model call can propose merges, corrections, synthesis, review or discard within one audience. A transaction checks evidence and revisions. Repeated claims supply no independent authority. Ordinary recall accepts only current verified records with live sources. The writer rechecks before disclosure.
+- **Approvals.** Enable `WACK_MEMORY_REVIEW=1` only in a reviewed deployment. An eligible organizer may list pending items and request a review in the original thread. The card displays the exact proposal. A button points to a server record bound to a requester, session, turn, interaction, call, destination, content hash, revision and ten-minute expiry. The gateway checks the click and Eve resumes the same turn. Denying this operation leaves the proposal unverified. Memory review is the only registered approval-backed write. Higher-impact effects require a distinct authorized approver in the policy tests. No outbound email, administrative change or destructive MCP operation is registered.
+
+## Optional execution
+
+Chat, MCP reads and memory require no Linux VM. The virtual workspace persists per-session files and operation receipts in Turso. Native execution requires `WACK_NATIVE_SANDBOX=1`, Turso and the explicit `workspace.native` capability. Eve loads the Sandbox SDK only when executing. An arbitrary program gets a fresh network-denied VM and a 20-second command limit.
+
+For a shared organizer computer, reserve a new unique sandbox name and set one verified organizer parent in `WACK_ORGANIZER_SANDBOX_CHANNEL_ID`. The [adapter](../agent/lib/sandbox/native-provider.ts) checks the sandbox identity, audience, persistence, network and mounts on resume. Shared reads require organization.read. Shared writes require organization.draft. Only preinstalled scripts pinned by SHA-256 in `WACK_NATIVE_SCRIPTS` and new, bounded text imports are eligible. Keep credentials outside the VM. An uncertain write blocks replay until reconciliation.
+
+## Scheduled participation
+
+A default deployment has no routines. Use only public text channels with live inline and social modes. A channel policy must opt in with a positive daily budget, cooldown and public read and create capabilities. Set `WACK_ROUTINES` to a map such as `{"100000000000000002":{"revision":1,"routines":["unanswered-help"],"optOuts":[]}}`. Change the revision when changing a plan. Scheduled work uses its own principal, occurrence ID and approved policy. Revoking the channel or plan stops a pending submission.
+
+| Routine             | Eligible room                      | Final check                                                                                                             |
+| ------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| unanswered-help     | Help or project, suggest or assist | A technical question still stands after 90 seconds and nobody else has replied. Suggest offers help. Assist may answer. |
+| project-checkin     | Project, assist                    | Monday at 6 pm local time, with at least 30 minutes of quiet.                                                           |
+| hack-night-reminder | Community, assist                  | Friday at 6 pm local time, one upcoming external Hack Night within six hours and no recent reminder.                    |
+
+The [five-minute schedule](../agent/schedules/routines.ts) queues eligible occurrences and recovers stale approvals. The gateway checks the audience, relevance, budget, policy revision and lease again before sending. A human can still reply between the final Discord read and send. An unacknowledged submission stays unknown.
+
+## Release and recovery
+
+- Use `bun run migrate` to exercise all migrations against an empty in-memory database. For a dedicated pilot database, set the Turso URL and token, then use `bun run migrate --remote <expected-hostname>`. The runner checks the hostname, previous schema and migration checksums. Keep the journal and receipts when rolling back.
+- Run the [repository gates](../README.md#run-locally) with disposable loopback Redis. [TLA-ts](../verification/README.md) checks finite models, their liveness assumptions and weakened guards. XState paths drive the real persistence tests. The [Eve rehearsal](../scripts/check-discord.ts) uses a scripted model, a local database and simulated Discord.
+- Before rollout, record the active deployment and bot ID. Verify the allowlist, one writer, no pending work, and no unresolved approvals, effects or occurrences. Keep external writes, review, proactive features and native execution disabled until each has its own credentials and rehearsal. An ordinary preview skips Daemons.
+- A replacement writer acquires the lease after release or expiry. It resumes admitted work by source and turn. A Discord retry uses the original nonce for at most 90 seconds. Redis keeps delivered, retired and uncertain receipts for 24 hours. If a provider times out after dispatch, reconcile its exact receipt before considering a new attempt.
+- Drain before reverting to an older reader. Older versions may reject new progress fields or ignore source guards. Never let an old writer replay unresolved work. Restore the recorded pilot deployment, verify the gateway identity, single writer and empty queue, then promote the tested deployment. The [main bot's workflows](community-migration.md) and its incompatible session history require a separate cutover.

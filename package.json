@@ -11,6 +11,10 @@
     "dev": "eve dev",
     "gateway": "bun gateway/index.ts",
     "check:discord": "bun scripts/check-discord.ts",
+    "check:models": "bun scripts/check-models.ts",
+    "check:oxray": "bun scripts/check-oxray.ts",
+    "migrate": "bun scripts/migrate.ts",
+    "check:invariants": "bun scripts/check-invariants.ts",
     "check:conversation": "bun scripts/check-conversation.ts",
     "build": "eve build",
     "start": "eve start",
@@ -22,6 +26,7 @@
   "dependencies": {
     "@libsql/client": "0.18.0",
     "@vercel/connect": "^3.0.8",
+    "@vercel/sandbox": "^5.4.1",
     "ai": "^7.1.21",
     "better-result": "^3.0.1",
     "discord.js": "^14.29.0",
@@ -33,11 +38,14 @@
     "@rayhanadev/ox": "0.4.0",
     "@types/bun": "^1.5.0",
     "@types/node": "26.6.12",
+    "oxc-parser": "0.123.0",
     "oxclippy": "^0.2.0",
     "oxfmt": "^0.85.0",
     "oxlint": "^1.100.0",
     "oxlint-tsgolint": "^7.1.2000",
-    "typescript": "^7.1.2"
+    "tla": "0.0.34",
+    "typescript": "^7.1.2",
+    "xstate": "5"
   },
   "devEngines": {
     "packageManager": {

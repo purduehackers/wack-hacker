@@ -522,6 +522,20 @@ rehearsal("revoking the requester role blocks organizer output after a restart",
   await box.restart();
   await box.finish("Restricted quote");
   expect(box.paints).toHaveLength(0);
+  expect(box.calls.at(-1)).toMatchObject({
+    action: "stop",
+    turn: "first",
+    session: "synth",
+    owner: ray,
+  });
+});
+
+rehearsal("an explicit save in an ephemeral channel never promises a durable memory", async () => {
+  await using box = await fixture();
+  await box.say(ray, ping + "remember that my workshop is in room 4");
+  expect(box.paints[0]?.content).toContain("doesn't save long-term memories");
+  expect(box.calls).toHaveLength(0);
+  expect(box.model.doGenerateCalls).toHaveLength(0);
 });
 
 rehearsal("an urgent stop retires the pending request before a model or thread runs", async () => {

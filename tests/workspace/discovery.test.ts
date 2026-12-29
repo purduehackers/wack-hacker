@@ -11,15 +11,11 @@ import bash from "../../agent/tools/bash.ts";
 import writeFile from "../../agent/tools/write_file.ts";
 import { getSandboxEnvironmentRuntime } from "../../node_modules/eve/dist/src/context/sandbox-environment.js";
 import { dynamicEvaluate } from "../../node_modules/eve/dist/src/dynamic/definition.js";
-import { guildId } from "../../shared/access.ts";
+import { discordAuth } from "../../shared/access.ts";
 import { wireNull } from "../../shared/wire.ts";
+import { organizer, pilot, usePolicyFixture } from "../policy-fixture.ts";
 
-const organizer = {
-  principalId: "100000000000000001",
-  principalType: "user",
-  authenticator: "discord",
-  attributes: { guildId, organizer: "true" },
-};
+usePolicyFixture();
 
 function context(
   current: SessionAuthContext | null,
@@ -46,7 +42,7 @@ test("Eve skips the default VM and workspace prewarming", () => {
 });
 
 test("both tools require the current organizer, qualified steering and durable storage", async () => {
-  const member = { ...organizer, attributes: { guildId, organizer: "false" } };
+  const member = discordAuth({ ...pilot, organizer: false });
   const prior = {
     TURSO_DATABASE_URL: process.env.TURSO_DATABASE_URL,
     TURSO_AUTH_TOKEN: process.env.TURSO_AUTH_TOKEN,

@@ -12,19 +12,16 @@ import { durableBashImplementation } from "../../agent/lib/sandbox/provider.ts";
 import { WorkspaceStore } from "../../agent/lib/sandbox/store.ts";
 import { executeGrepSearch } from "../../node_modules/eve/dist/src/sandbox/runtime/grep-search.js";
 import { createConnectionSession } from "../../node_modules/eve/dist/src/sandbox/runtime/session.js";
+import { discordAuth } from "../../shared/access.ts";
 import { wireNull } from "../../shared/wire.ts";
+import { organizer, pilot, usePolicyFixture } from "../policy-fixture.ts";
+
+usePolicyFixture();
 
 const clients: Client[] = [];
 afterEach(() => {
   for (const client of clients.splice(0)) client.close();
 });
-
-const organizer = {
-  principalId: "100000000000000001",
-  principalType: "user",
-  authenticator: "discord",
-  attributes: { guildId: "772576325897945119", organizer: "true" },
-};
 
 function session(id = "session-1"): SandboxSessionContext {
   return {
@@ -228,10 +225,7 @@ test("unauthorized, steered, cancelled, or mismatched calls fail before executio
   const reference = await pin();
   const owner = tool("delete");
   const { session: current } = owner;
-  const member = {
-    ...organizer,
-    attributes: { guildId: "772576325897945119", organizer: "false" },
-  };
+  const member = discordAuth({ ...pilot, organizer: false });
   const outsider = { ...organizer, attributes: { ...organizer.attributes, guildId: "other" } };
   for (const caller of [
     { ...owner, session: session("other").session },

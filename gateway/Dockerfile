@@ -4,6 +4,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production --ignore-scripts
 COPY gateway ./gateway
 COPY shared ./shared
+COPY agent/lib ./agent/lib
 COPY agent/instructions/soul.md ./agent/instructions/soul.md
 RUN bun build --target=bun --outdir=/dist gateway/index.ts
 

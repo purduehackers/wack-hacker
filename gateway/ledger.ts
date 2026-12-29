@@ -6,6 +6,8 @@ import { z } from "zod";
 const owned = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end\n";
 const unchanged = "if redis.call('HGET', KEYS[2], ARGV[2]) ~= ARGV[3] then return 0 end\n";
 const entries = z.array(z.tuple([z.string(), z.string()]));
+const terminal = z.enum(["delivered", "retired", "uncertain"]);
+export type Outcome = z.output<typeof terminal>;
 
 /** Each daemon instance owns a different token, even when two deployments overlap. */
 export class Ledger {
@@ -108,14 +110,21 @@ export class Ledger {
     );
   }
 
-  /** Preserve the source receipt for a day after the terminal Discord acknowledgement. */
-  async finish(id: string, expected: string): Promise<boolean> {
+  /** Fragment markers and receipts written by older gateways do not prove delivery. */
+  async outcome(id: string): Promise<Outcome | undefined> {
+    const result = await this.#run("return redis.call('GET', KEYS[3])", id);
+    return terminal.safeParse(Result.isOk(result) ? result.value : undefined).data;
+  }
+
+  /** Commit the receipt in the same fenced operation that removes the pending row. */
+  async finish(id: string, expected: string, outcome: Outcome = "retired"): Promise<boolean> {
     return this.#apply(
       unchanged +
-        `redis.call('SET', KEYS[3], 1, 'EX', 86400)
+        `redis.call('SET', KEYS[3], ARGV[4], 'EX', 86400)
         return redis.call('HDEL', KEYS[2], ARGV[2])`,
       id,
       expected,
+      outcome,
     );
   }
 }

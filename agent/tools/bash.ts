@@ -13,7 +13,10 @@ const durableBash = defineWorkflowTool({
 });
 
 export default defineDynamic((ctx) =>
-  canDiscoverDurableWorkspace(ctx.session.auth) && workspaceConfig().success
+  !ctx.session.schedule &&
+  !ctx.session.parent &&
+  canDiscoverDurableWorkspace(ctx.session.auth) &&
+  workspaceConfig().success
     ? durableBash
     : wireNull,
 );

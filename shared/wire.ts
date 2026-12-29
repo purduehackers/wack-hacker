@@ -2,6 +2,8 @@
 import { z } from "zod";
 
 import { file } from "./attachments.ts";
+import { historySource } from "./history.ts";
+import { memoryRef } from "./memory.ts";
 import { progress } from "./progress.ts";
 import values from "./wire-values.json" with { type: "json" };
 
@@ -43,28 +45,51 @@ export const amendment = active.extend({
 });
 export type Amendment = z.output<typeof amendment>;
 
+/** All action details stay in the server record. The button carries only its opaque identifier. */
+export const approval = z.strictObject({
+  id: z.string().regex(/^[a-f0-9]{64}$/u),
+  text: z.string().min(1).max(900),
+  review: z.enum(["requester", "second-party"]),
+  expiresAt: z.int().positive(),
+});
+export type Approval = z.output<typeof approval>;
+
+export const decision = active.extend({
+  action: z.literal("respond"),
+  actor: snowflake,
+  id: approval.shape.id,
+  decision: z.enum(["approve", "deny"]),
+});
+export type Decision = z.output<typeof decision>;
+
 export const operation = z.discriminatedUnion("action", [
   subject.extend({
     action: z.literal("start"),
     origin: origin.optional(),
     text: z.string().min(1).max(6000),
+    singleSource: z.boolean().optional(),
     evidence: z.string().max(6000).optional(),
+    memory: z.array(memoryRef).max(8).optional(),
     files: z.array(file).max(120).optional(),
   }),
   subject.extend({ action: z.literal("read"), session: z.string().min(1).max(256) }),
   active.extend({ action: z.literal("stop") }),
   amendment,
+  decision,
 ]);
 export const response = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("pending"),
     session: z.string(),
     turn: z.string().optional(),
+    approval: approval.optional(),
     progress: progress.optional(),
   }),
   z.strictObject({
     kind: z.literal("answer"),
     text: z.string().min(1),
+    history: z.array(historySource).max(48).optional(),
+    memory: z.array(memoryRef).max(8).optional(),
     progress: progress.optional(),
   }),
   z.strictObject({ kind: z.literal("amended"), revision: z.int().positive() }),

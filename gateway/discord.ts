@@ -1,13 +1,28 @@
 /** @fileoverview One daemon owns Discord. Only the requester controls a live Eve turn. */
 import type { LanguageModel } from "ai";
 import { Result } from "better-result";
-import { DiscordAPIError, ChannelType, type Client, type Message } from "discord.js";
+import {
+  DiscordAPIError,
+  ChannelType,
+  type ButtonInteraction,
+  type Client,
+  type Message,
+} from "discord.js";
 
+import { sourceCheck } from "../agent/lib/memory/discord.ts";
+import { recall, stillVisible } from "../agent/lib/memory/recall.ts";
+import { capabilities, discordAuth, organizerRole, recheckAudience } from "../shared/access.ts";
+import { recheckHistory } from "../shared/history.ts";
+import type { MemoryHit } from "../shared/memory.ts";
+import { channelPolicy, organizerDestination } from "../shared/policy.ts";
+import type { Subject } from "../shared/wire.ts";
 import { conversation, groupRequest, originOf, recentChat } from "./context.ts";
 import { control, status } from "./controls.ts";
 import { modes } from "./features.ts";
+import { Initiative } from "./initiative.ts";
 import { access, Intake, loadRequest, type RequestData } from "./intake.ts";
-import type { Ledger } from "./ledger.ts";
+import { Interactions } from "./interactions.ts";
+import type { Ledger, Outcome } from "./ledger.ts";
 import { paint, retryable } from "./paint.ts";
 import { Relationships, type Branch } from "./relationships.ts";
 import { inlineRequested, route, social, needsWork, type Decision } from "./route.ts";
@@ -28,8 +43,13 @@ import {
   type Final,
 } from "./work.ts";
 
-const organizerRole = "1012751663322382438";
 const separate = /^(?:new (?:task|request)|independently|also |another |separate(?:ly)?\b)/iu;
+const retention =
+  /^(?:please )?(?:remember (?:that |this |my |our )|save (?:this|that) (?:decision|preference)|(?:review|list|show) (?:the )?(?:pending )?(?:memories|memory proposals)\b)/iu;
+
+function references(hits: MemoryHit[]) {
+  return hits.map(({ id, revision }) => ({ id, revision }));
+}
 
 function unavailable(cause: unknown) {
   return cause instanceof DiscordAPIError && (cause.status === 403 || cause.status === 404);
@@ -79,6 +99,8 @@ export class Discord {
   readonly #model: LanguageModel | undefined;
   readonly #paths: Relationships;
   readonly #intake: Intake;
+  readonly #initiative: Initiative;
+  readonly #interactions: Interactions;
   readonly #changing = new Set<string>();
   readonly #busy = new Set<string>();
   readonly #typing = new Map<string, { channel: string; at: number }>();
@@ -90,10 +112,16 @@ export class Discord {
     this.#model = model;
     this.#paths = new Relationships(ledger);
     this.#intake = new Intake(config, this.#paths);
+    this.#initiative = new Initiative(client, config, ledger);
+    this.#interactions = new Interactions(client, config, ledger);
+  }
+
+  async interact(button: ButtonInteraction) {
+    await this.#interactions.receive(button);
   }
 
   async receive(message: Message) {
-    const job = await this.#intake.receive(message);
+    const job = await this.#intake.receive(message, (item) => this.#initiative.observe(item));
     if (job === "ignore") return false;
     if (job.channel !== job.parent && job.control)
       pin(
@@ -117,6 +145,7 @@ export class Discord {
 
   /** The same loop repairs lost admissions and picks up live work after a deployment. */
   async sweep() {
+    void this.#initiative.sweep();
     const pending = await this.#pending();
     for (const { job, raw } of pending) void this.#handle(job, raw);
     return pending.length > 0;
@@ -227,6 +256,15 @@ export class Discord {
     if (stop) {
       const accepted =
         receipt.kind === "pending" && receipt.turn === op.turn && receipt.session === live.session;
+      if (accepted && receipt.progress?.phase === "cancellation-requested") {
+        const row = (await this.#pending()).find((entry) => entry.job.source === live.source);
+        if (row?.job.phase === "running" && row.job.turn === op.turn)
+          await this.#ledger.replace(
+            live.source,
+            row.raw,
+            JSON.stringify(advance(row.job, receipt)),
+          );
+      }
       return answer(job, accepted ? "I requested a stop." : "I couldn't confirm a stop.");
     }
     if (receipt.kind !== "amended" || receipt.revision !== revision + 1)
@@ -263,14 +301,43 @@ export class Discord {
       : ("ignore" as const);
   }
 
+  #subject(job: Received, data: RequestData, thread = job.channel): Subject {
+    const { parent, source, owner } = job;
+    const organizer =
+      organizerDestination(parent, this.#config) && data.member.roles.cache.has(organizerRole);
+    return { parent, source, owner, organizer, thread };
+  }
+
+  async #knowledge(subject: Subject, text: string): Promise<MemoryHit[]> {
+    if (
+      this.#flags(subject.parent).context !== "live" ||
+      channelPolicy(subject.parent, this.#config).memory === "ephemeral" ||
+      social(text).kind !== "decide"
+    )
+      return [];
+    const result = await Result.tryPromise(() =>
+      recall(subject, text, sourceCheck(this.#client, subject)),
+    );
+    return Result.isOk(result) ? result.value : [];
+  }
+
   async #decide(
     job: Received,
     data: RequestData,
     branch: Branch | undefined,
-    active: boolean,
+    knowledge: MemoryHit[],
+    active?: Running,
   ): Promise<Decision> {
     const flags = this.#flags(job.parent);
     const inThread = job.channel !== job.parent;
+    if (retention.test(data.text)) {
+      if (channelPolicy(job.parent, this.#config).memory === "ephemeral")
+        return {
+          kind: "reply",
+          text: "I can follow along here, but this channel doesn't save long-term memories.",
+        };
+      return { kind: "work", title: "Review a memory" };
+    }
     if (flags.inline !== "live" && !data.files.length) {
       const local = social(data.text);
       if (local.kind !== "decide") return local;
@@ -281,10 +348,16 @@ export class Discord {
         kind: "work",
         title: data.files.length ? "Review attachments" : "Project discussion",
       };
-    return this.#inline(job, data, branch, active);
+    return this.#inline(job, data, branch, knowledge, active);
   }
 
-  async #inline(job: Received, data: RequestData, branch: Branch | undefined, active: boolean) {
+  async #inline(
+    job: Received,
+    data: RequestData,
+    branch: Branch | undefined,
+    knowledge: MemoryHit[],
+    active?: Running,
+  ) {
     const inThread = job.channel !== job.parent;
     const started = Date.now();
     const context =
@@ -303,8 +376,19 @@ export class Discord {
         ? await recentChat(data, this.#client.user.id)
         : undefined;
     const origin = originOf(data);
+    const grants = capabilities(discordAuth(this.#subject(job, data)));
+    const work =
+      active?.owner === job.owner && active.objective
+        ? {
+            objective: active.objective,
+            phase:
+              active.progress?.phase ??
+              (active.progress?.blocked ? "waiting-for-input" : "running"),
+          }
+        : undefined;
     const decision = await route(data.text, this.#model, {
       origin,
+      environment: { capabilities: grants, knowledge, ...(work && { work }) },
       context,
       recent,
       speaker: job.owner,
@@ -323,7 +407,13 @@ export class Discord {
     return decision;
   }
 
-  async #work(job: Received, data: RequestData, title: string, branch?: Branch) {
+  async #work(
+    job: Received,
+    data: RequestData,
+    title: string,
+    branch?: Branch,
+    knowledge?: MemoryHit[],
+  ) {
     const { parent, source, channel, owner, at, reference, fragments, implicit } = job;
     const request = {
       parent,
@@ -338,10 +428,13 @@ export class Discord {
       phase: "ready" as const,
       objective: title,
     };
-    const organizer =
-      this.#config.ORGANIZER_CHANNEL_IDS.includes(parent) &&
-      data.member.roles.cache.has(organizerRole);
-    if (job.channel !== parent) return { ...request, organizer, thread: channel };
+    const subject = this.#subject(job, data);
+    if (job.channel !== parent)
+      return {
+        ...request,
+        ...subject,
+        memory: references(knowledge ?? (await this.#knowledge(subject, data.text))),
+      };
     if (inlineRequested(data.text))
       return answer(
         job,
@@ -365,7 +458,12 @@ export class Discord {
     }
     if (branch && !(await this.#paths.promote(parent, branch.id, source, thread.id)))
       return "retry" as const;
-    return { ...request, organizer, thread: thread.id };
+    const destination = { ...subject, thread: thread.id };
+    return {
+      ...request,
+      ...destination,
+      memory: references(await this.#knowledge(destination, data.text)),
+    };
   }
 
   async #prepare(job: Received) {
@@ -423,21 +521,33 @@ export class Discord {
     if (branch?.thread && job.channel === job.parent) {
       return this.#redirect(job, branch.thread);
     }
-    const decision = await this.#decide(job, data, branch, !!live);
+    const subject = this.#subject(job, data);
+    const knowledge = await this.#knowledge(subject, text);
+    const decision = await this.#decide(job, data, branch, knowledge, live);
     if (!(await this.#ledger.renew())) return "retry" as const;
     if (decision.kind === "silent") return "ignore" as const;
     if (decision.kind === "react") {
       if (flags.social === "live") await message.react(decision.emoji);
       return "ignore" as const;
     }
-    if (decision.kind !== "work")
-      return flags.inline === "live"
-        ? answer(job, decision.text, decision.kind === "clarify" || decision.text.endsWith("?"))
-        : ("ignore" as const);
+    if (decision.kind !== "work") {
+      if (flags.inline !== "live") return "ignore" as const;
+      const reply = answer(
+        job,
+        decision.text,
+        decision.kind === "clarify" || decision.text.endsWith("?"),
+      );
+      return knowledge.length ? { ...reply, ...subject, memory: references(knowledge) } : reply;
+    }
     if (flags.threading !== "live") return "ignore" as const;
+    if (live?.progress?.blocked)
+      return answer(
+        job,
+        "There's an open review in this thread. Use its buttons or start a separate thread.",
+      );
     if (live && !separate.test(text))
       return answer(job, "Is that a separate task or a change to the current one?", true);
-    return this.#work(job, data, decision.title, branch);
+    return this.#work(job, data, decision.title, branch, knowledge);
   }
   async #allowed(job: { thread: string; parent: string; owner: string; organizer: boolean }) {
     const result = await access(this.#client, job.thread, job.parent, job.owner);
@@ -445,12 +555,36 @@ export class Discord {
       (value) =>
         value !== "ignore" &&
         (!job.organizer ||
-          (this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent) &&
+          (organizerDestination(job.parent, this.#config) &&
             value.member.roles.cache.has(organizerRole))),
     );
   }
 
   async #post(job: Final, raw: string) {
+    const auth = discordAuth(job);
+    if (job.organizer && !(await recheckAudience(auth))) {
+      await this.#finish(job.source, raw, job.attempt ? "uncertain" : "retired");
+      return;
+    }
+    if (
+      (job.history && !(await recheckHistory(auth, job.history))) ||
+      (job.memory?.length && !(await stillVisible(job, job.memory, sourceCheck(this.#client, job))))
+    ) {
+      if (job.attempt) await this.#finish(job.source, raw, "uncertain");
+      else
+        await this.#ledger.replace(
+          job.source,
+          raw,
+          JSON.stringify({
+            ...job,
+            memory: undefined,
+            history: undefined,
+            question: false,
+            text: "I couldn't verify the earlier sources. Start a new thread with the details you want me to use.",
+          }),
+        );
+      return;
+    }
     const lookup = await Result.tryPromise(() => this.#client.channels.fetch(job.thread));
     if (Result.isError(lookup)) return;
     const target = lookup.value;
@@ -460,8 +594,9 @@ export class Discord {
     const saved = JSON.stringify({ ...job, attempt: stamp });
     if (!(await this.#ledger.replace(job.source, raw, saved))) return;
     const post = await target.send(paint(job.text, job.source, job.channel === job.thread));
+    if (!post.id) return;
     console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
-    if (post.id && job.branch && this.#flags(job.parent).context === "live") {
+    if (job.branch && this.#flags(job.parent).context === "live") {
       await this.#paths.record(
         {
           parent: job.parent,
@@ -478,12 +613,12 @@ export class Discord {
       );
     }
     await remember(this.#ledger, job);
-    await this.#finish(job.source, saved);
+    await this.#finish(job.source, saved, "delivered");
   }
 
-  async #finish(source: string, raw: string) {
+  async #finish(source: string, raw: string, outcome: Outcome = "retired") {
     this.#typing.delete(source);
-    await this.#ledger.finish(source, raw);
+    await this.#ledger.finish(source, raw, outcome);
   }
 
   /** A new thread needs its own indicator even if the parent just showed one. */
@@ -552,6 +687,8 @@ export class Discord {
       organizer,
       text: data.text || "Review the attached files.",
       evidence: context,
+      memory: job.memory,
+      singleSource: !job.fragments?.length,
       files: data.files,
     });
   }
@@ -571,7 +708,8 @@ export class Discord {
       console.warn("Expired Discord delivery needs review", job.source);
       return "retire";
     }
-    if (job.phase === "received" || job.phase === "running") return "resume";
+    if (job.phase === "received" || (job.phase === "running" && !job.organizer)) return "resume";
+    if (job.phase === "running" && this.#interactions.waiting(job)) return "retry";
     const allowed = await this.#allowed(job);
     if (Result.isError(allowed)) return unavailable(allowed.error.cause) ? "retire" : "retry";
     return allowed.value ? "resume" : "retire";
@@ -582,7 +720,16 @@ export class Discord {
     const delivery = await this.#delivery(job);
     if (delivery === "retry") return;
     if (delivery === "retire") {
-      await this.#finish(job.source, raw);
+      if (job.phase === "running") {
+        if (job.organizer && job.turn && (await this.#ledger.renew()))
+          await contact(this.#config, command(job, true));
+        await this.#interactions.sync(job);
+      }
+      await this.#finish(
+        job.source,
+        raw,
+        job.phase === "paint" && job.attempt !== undefined ? "uncertain" : "retired",
+      );
       return;
     }
     if (job.phase === "received") {
@@ -594,13 +741,32 @@ export class Discord {
       return;
     }
     if (job.phase === "running" && this.#changing.has(job.source)) return;
-    if (job.phase === "running") void this.#indicate(job);
+    if (job.phase === "running" && !job.progress?.blocked) void this.#indicate(job);
     const result =
       job.phase === "ready"
         ? await this.#start(job, raw)
         : await contact(this.#config, command(job));
     if (result === "retry" || Result.isError(result) || !result.value.success) return;
-    const next = advance(job, result.value.data);
+    await this.#project(job, raw, result.value.data);
+  }
+
+  async #project(job: Ready | Running, raw: string, receipt: Parameters<typeof advance>[1]) {
+    const next = advance(job, receipt);
+    if (
+      job.phase === "running" &&
+      job.turn &&
+      next !== job &&
+      (job.progress?.blocked ||
+        (receipt.kind === "pending" && receipt.approval) ||
+        next.phase === "paint" ||
+        (this.#config.WACK_MEMORY_REVIEW === "1" && job.organizer)) &&
+      !(await this.#interactions.sync(
+        job,
+        receipt.kind === "pending" ? receipt.approval : undefined,
+        "progress" in receipt ? receipt.progress?.revision : undefined,
+      ))
+    )
+      return;
     const saved = JSON.stringify(next);
     if (
       saved !== raw &&

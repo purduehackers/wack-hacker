@@ -97,6 +97,7 @@ async function evaluate(includeHistory: boolean) {
       recent: includeHistory ? history.recent : undefined,
       context: includeHistory ? (history.context ?? "") : "",
       speaker,
+      environment: { capabilities: ["public.read", "public.create"], knowledge: [] },
       origin: {
         trigger: "mention",
         room: "channel",
@@ -125,6 +126,7 @@ async function evaluate(includeHistory: boolean) {
     passed,
     total: cases.length,
     medianMs,
+    p95Ms: elapsed[Math.ceil(elapsed.length * 0.95) - 1],
     maxMs: elapsed.at(-1),
     inputTokens,
     outputTokens,

@@ -2,6 +2,8 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { historySource } from "../shared/history.ts";
+import { memoryRef } from "../shared/memory.ts";
 import { progress } from "../shared/progress.ts";
 import { operation, response, subject } from "../shared/wire.ts";
 import type { Ledger } from "./ledger.ts";
@@ -18,7 +20,11 @@ const request = base.extend({
   implicit: z.boolean().optional(),
   ambiguous: z.boolean().optional(),
 });
-const destination = { thread: z.string(), organizer: z.boolean() };
+const destination = {
+  thread: z.string(),
+  organizer: z.boolean(),
+  memory: z.array(memoryRef).max(8).optional(),
+};
 const snapshot = base.extend({
   ...destination,
   objective: z.string().max(80).optional(),
@@ -50,6 +56,7 @@ export const work = z.discriminatedUnion("phase", [
   }),
   snapshot.extend({
     phase: z.literal("paint"),
+    history: z.array(historySource).max(48).optional(),
     text: z.string(),
     attempt: z.int().optional(),
     question: z.boolean().optional(),
@@ -131,7 +138,10 @@ export async function contact(config: Settings, body: z.output<typeof operation>
 export function advance(job: Ready | Running, result: z.output<typeof response>): Work {
   if (result.kind === "amended" || result.kind === "rejected") return job;
   const prior = job.phase === "running" ? job.progress : undefined;
-  const state = result.kind === "lost" ? prior : (result.progress ?? prior);
+  const state =
+    result.kind === "lost"
+      ? prior && { ...prior, blocked: false, phase: "lost" as const }
+      : (result.progress ?? prior);
   if (prior && state && state.revision < prior.revision) return job;
   const { source, parent, owner, channel, thread, organizer, at, branch, objective } = job;
   const target = {
@@ -144,6 +154,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     at,
     branch,
     objective,
+    memory: result.kind === "answer" && result.memory?.length ? result.memory : job.memory,
     progress: state,
   };
   if (result.kind === "pending") {
@@ -164,7 +175,12 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     result.kind === "answer"
       ? result.text
       : "I couldn't recover the result. I won't repeat the request.";
-  return { ...target, phase: "paint", text };
+  return {
+    ...target,
+    phase: "paint",
+    text,
+    history: result.kind === "answer" ? result.history : undefined,
+  };
 }
 
 /** Keep a bounded receipt for status after delivery. Exclude answers, user text and session IDs. */

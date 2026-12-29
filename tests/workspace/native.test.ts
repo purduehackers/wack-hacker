@@ -1,0 +1,359 @@
+/** @fileoverview Reject unsafe VM settings and exercise restart behavior against real libSQL. */
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { join } from "node:path";
+
+import { type Client, createClient } from "@libsql/client";
+import { panic, Result } from "better-result";
+import { emptySessionView } from "eve/events";
+
+import { nativeRequest, organizerRequest } from "../../agent/lib/sandbox/native-program.ts";
+import { type openNative } from "../../agent/lib/sandbox/native-provider.ts";
+import { runNative } from "../../agent/lib/sandbox/native.ts";
+import { hash, workspaceScope } from "../../agent/lib/sandbox/operation.ts";
+import { WorkspaceStore } from "../../agent/lib/sandbox/store.ts";
+import native from "../../agent/tools/native.ts";
+import { dynamicEvaluate } from "../../node_modules/eve/dist/src/dynamic/definition.js";
+import { discordAuth } from "../../shared/access.ts";
+import { wireNull } from "../../shared/wire.ts";
+import { organizer, pilot, usePolicyFixture } from "../policy-fixture.ts";
+
+type Provider = NonNullable<Parameters<typeof openNative>[2]>;
+type Box = Awaited<ReturnType<Provider["get"]>>;
+type Session = ReturnType<Box["currentSession"]>;
+type Command = Parameters<Session["runCommand"]>[0];
+
+const name = "wack-shared";
+const settings = {
+  WACK_ORGANIZER_SANDBOX_NAME: name,
+  WACK_ORGANIZER_SANDBOX_CHANNEL_ID: pilot.parent,
+  WACK_NATIVE_SCRIPTS: "{}",
+  TURSO_DATABASE_URL: "libsql://native.invalid",
+  TURSO_AUTH_TOKEN: "fixture",
+};
+const previous = Object.keys(settings).map((key) => [key, process.env[key]] as const);
+const policy = {
+  environment: "organizer",
+  initiative: "off",
+  memory: "ephemeral",
+  cooldownSeconds: 0,
+  dailyBudget: 0,
+  capabilities: [
+    "workspace.native",
+    "organization.read",
+    "organization.draft",
+    "workspace.virtual",
+  ],
+};
+const scratch = { task: { kind: "run", command: "printf scratch" } } as const;
+const list = { task: { kind: "list", project: "hack-night" } } as const;
+const actor = discordAuth({ ...pilot, organizer: false });
+const clients: Client[] = [];
+
+usePolicyFixture();
+beforeEach(() => {
+  Object.assign(process.env, settings);
+  process.env.WACK_NATIVE_SANDBOX = "1";
+  process.env.WACK_CHANNEL_POLICY = JSON.stringify({ [pilot.parent]: policy });
+});
+afterEach(() => {
+  for (const client of clients.splice(0)) client.close();
+  for (const [key, value] of previous) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+function caller(callId = "invoke", current = organizer) {
+  return {
+    callId,
+    toolName: "native",
+    abortSignal: new AbortController().signal,
+    session: {
+      id: "workspace",
+      turn: { id: "turn", sequence: 1 },
+      auth: { current, initiator: current },
+    },
+  };
+}
+
+async function fixture() {
+  const db = createClient({ url: "file::memory:" });
+  clients.push(db);
+  for (const migration of ["0002_workspace_receipts", "0006_native"]) {
+    const url = join(import.meta.dir, "../../migrations/", migration + ".sql");
+    await db.executeMultiple(await Bun.file(url).text());
+  }
+  const calls: Command[] = [];
+  const stops: AbortSignal[] = [];
+  const creates: Parameters<Provider["create"]>[0][] = [];
+  const gets: Parameters<Provider["get"]>[0][] = [];
+  const session: Session = {
+    routes: [],
+    networkPolicy: "deny-all",
+    timeout: 60_000,
+    async runCommand(spec) {
+      calls.push(spec);
+      return { exitCode: 0, stdout: async () => "success", stderr: async () => "" };
+    },
+    async stop({ signal }) {
+      stops.push(signal);
+      return { session: { status: "stopped" }, snapshot: { status: "created" } };
+    },
+  };
+  const box: Box = {
+    name,
+    persistent: true,
+    tags: { audience: pilot.parent },
+    timeout: 60_000,
+    credentials: undefined,
+    mounts: undefined,
+    networkId: undefined,
+    networkPolicy: "deny-all",
+    currentSession: () => session,
+  };
+  const sdk: Provider = {
+    async create(options) {
+      creates.push(options);
+      return options?.persistent ? box : { ...box, persistent: false };
+    },
+    async get(options) {
+      gets.push(options);
+      return box;
+    },
+  };
+  return { db, sdk, calls, gets, creates, stops, session, box, recheck: async () => true };
+}
+
+test("discovery is off by default and requires storage with an allowed, unsteered principal", async () => {
+  const discover = dynamicEvaluate(native);
+  const state = {
+    session: caller().session,
+    view: emptySessionView(),
+    model: { id: "test" },
+    channel: { kind: "channel:discord" as const, metadata: {} },
+    turn: wireNull,
+    now: new Date(0),
+    messages: async () => [],
+    memo: async () => panic("No memo"),
+    getSandbox: async () => panic("No sandbox"),
+  };
+  expect(await discover(state)).not.toBe(wireNull);
+  delete process.env.WACK_NATIVE_SANDBOX;
+  expect(await discover(state)).toBe(wireNull);
+  process.env.WACK_NATIVE_SANDBOX = "1";
+  const auth = { ...state.session.auth, steeredBy: [actor] };
+  expect(await discover({ ...state, session: { ...state.session, auth } })).toBe(wireNull);
+  delete process.env.TURSO_AUTH_TOKEN;
+  expect(await discover(state)).toBe(wireNull);
+});
+
+test("arbitrary commands always start clean, offline VMs and cannot replay", async () => {
+  const services = await fixture();
+  const ctx = caller("call", actor);
+  expect(await runNative(scratch, ctx, services)).toEqual({
+    status: "completed",
+    exitCode: 0,
+    stdout: "success",
+    stderr: "",
+  });
+  expect(await runNative(scratch, ctx, services)).toEqual({ status: "recorded", exitCode: 0 });
+  expect(await runNative({ task: { kind: "run", command: "changed" } }, ctx, services)).toEqual({
+    status: "denied",
+  });
+  await runNative(scratch, caller("second"), services);
+  expect(services.gets).toBeEmpty();
+  expect(services.creates).toHaveLength(2);
+  for (const options of services.creates) {
+    expect(options).toMatchObject({
+      persistent: false,
+      networkPolicy: "deny-all",
+      ports: [],
+      resources: { vcpus: 1 },
+    });
+    for (const key of ["env", "credentials", "mounts", "source", "name"])
+      expect(options).not.toHaveProperty(key);
+  }
+  expect(services.calls[0]).toMatchObject({
+    cwd: "/vercel/sandbox",
+    sudo: false,
+    timeoutMs: 20_000,
+  });
+  expect(services.stops).toHaveLength(2);
+  const rows = await services.db.execute("SELECT * FROM native_operations");
+  expect(JSON.stringify(rows.rows)).not.toContain("printf scratch");
+});
+
+test("project, public, steering and stale callers cannot select a shared machine", async () => {
+  const services = await fixture();
+  const ctx = caller();
+  const steered = {
+    ...ctx,
+    session: { ...ctx.session, auth: { ...ctx.session.auth, steeredBy: [actor] } },
+  };
+  for (const denied of [
+    caller("member", actor),
+    steered,
+    { ...ctx, abortSignal: AbortSignal.abort() },
+    { ...ctx, toolName: "bash" },
+  ]) {
+    expect(await runNative(list, denied, services)).toEqual({ status: "denied" });
+  }
+  process.env.WACK_CHANNEL_POLICY = JSON.stringify({
+    [pilot.parent]: { ...policy, environment: "project" },
+  });
+  expect(await runNative(list, ctx, services)).toEqual({ status: "denied" });
+  expect(services.gets).toBeEmpty();
+  expect(services.creates).toBeEmpty();
+});
+
+test("a named machine boots once and resumes only under the original policy", async () => {
+  const services = await fixture();
+  const first = mock(services.sdk.get.bind(services.sdk)).mockRejectedValueOnce({
+    response: { status: 404 },
+  });
+  services.sdk.get = first;
+  expect((await runNative(list, caller(), services)).status).toBe("completed");
+  expect(services.creates[0]).toMatchObject({
+    name,
+    persistent: true,
+    tags: { audience: pilot.parent },
+    networkPolicy: "deny-all",
+    keepLastSnapshots: { count: 1 },
+  });
+  expect((await runNative(list, caller("second"), services)).status).toBe("completed");
+  expect(services.gets.map((get) => get.resume)).toEqual([false, true]);
+  expect(services.calls.map((call) => call.sudo)).toEqual([true, false, true, false]);
+  expect(services.calls[1]?.cwd).toBe("/wack/projects/hack-night");
+  first.mockRejectedValueOnce({ response: { status: 410 } });
+  expect((await runNative(list, caller("lost"), services)).status).toBe("unavailable");
+  services.sdk.get = async () => ({ ...services.box, networkPolicy: "allow-all" });
+  expect((await runNative(list, caller("drift"), services)).status).toBe("unavailable");
+  expect(services.creates).toHaveLength(1);
+  expect(services.stops).toHaveLength(2);
+});
+
+test("access changes at startup or before output block the command or its result", async () => {
+  const services = await fixture();
+  for (const limit of [0, 1, 2, 3]) {
+    let remaining = limit;
+    const recheck = async () => remaining-- > 0;
+    expect(await runNative(list, caller(String(limit)), { ...services, recheck })).toEqual({
+      status: "denied",
+    });
+  }
+  expect(services.stops).toHaveLength(3);
+  expect(services.calls).toHaveLength(3);
+});
+
+test("an interrupted writer keeps the lease until recovery without replaying the old call", async () => {
+  const services = await fixture();
+  const original = services.session.stop.bind(services.session);
+  services.session.stop = async () => panic("lost response");
+  expect(await runNative(list, caller(), services)).toEqual({ status: "unknown" });
+  expect(await runNative(list, caller("race"), services)).toEqual({ status: "busy" });
+  await services.db.execute("UPDATE native_operations SET expires_at = 0");
+  services.session.stop = original;
+  expect((await runNative(list, caller("later"), services)).status).toBe("completed");
+  expect(await runNative(list, caller(), services)).toEqual({ status: "unknown" });
+  expect(services.calls).toHaveLength(4);
+});
+
+test("provider failures, cancellation and too much output always close the VM", async () => {
+  const services = await fixture();
+  services.session.runCommand = async () => panic("private detail");
+  expect(await runNative(scratch, caller(), services)).toEqual({ status: "unknown" });
+  const cancel = new AbortController();
+  services.session.runCommand = async () => {
+    cancel.abort();
+    return panic("cancelled");
+  };
+  expect(
+    await runNative(scratch, { ...caller("abort"), abortSignal: cancel.signal }, services),
+  ).toEqual({ status: "unknown" });
+  services.session.runCommand = async ({ stdout }) => {
+    stdout.write(Buffer.alloc(32_769));
+    return { exitCode: 0, stdout: async () => panic("oversized"), stderr: async () => "" };
+  };
+  expect(await runNative(scratch, caller("logs"), services)).toEqual({ status: "unknown" });
+  expect(services.stops.map((signal) => signal.aborted)).toEqual([false, false, false]);
+});
+
+test("shared programs require deployment pins and never accept arbitrary arguments", async () => {
+  const services = await fixture();
+  const task = { kind: "script", project: "community", script: "report.sh" } as const;
+  expect(organizerRequest(false, []).safeParse({ task }).success).toBe(false);
+  expect(organizerRequest(false, ["report.sh"]).safeParse({ task }).success).toBe(true);
+  expect(organizerRequest(false, ["other.sh"]).safeParse({ task }).success).toBe(false);
+  expect(nativeRequest.safeParse({ task: { ...task, command: "echo injected" } }).success).toBe(
+    false,
+  );
+  expect(await runNative({ task }, caller(), services)).toEqual({ status: "denied" });
+  const digest = hash("reviewed");
+  process.env.WACK_NATIVE_SCRIPTS = JSON.stringify({ "report.sh": digest });
+  expect((await runNative({ task }, caller("allowed"), services)).status).toBe("completed");
+  expect(services.calls[1]?.args.slice(-2)).toEqual(["report.sh", digest]);
+  expect(services.calls[1]?.args[3]).toContain("sha256sum -c");
+});
+
+test("a fresh call ID cannot repeat an uncertain shared mutation", async () => {
+  const services = await fixture();
+  const task = { kind: "script", project: "hack-night", script: "update.sh" } as const;
+  process.env.WACK_NATIVE_SCRIPTS = JSON.stringify({ "update.sh": hash("reviewed") });
+  services.session.stop = async () => panic("lost acknowledgement");
+  expect(await runNative({ task }, caller(), services)).toEqual({ status: "unknown" });
+  await services.db.execute("UPDATE native_operations SET expires_at = 0");
+  expect(await runNative({ task }, caller("new"), services)).toEqual({ status: "unknown" });
+  expect(services.calls).toHaveLength(2);
+});
+
+test("imports pin bounded non-executable text in the same session and cannot overwrite", async () => {
+  const services = await fixture();
+  const text = "Report $(example) with $HOME as ordinary data.";
+  const task = {
+    kind: "import",
+    project: "community",
+    source: "/workspace/notes.md",
+    filename: "notes.txt",
+    sha256: hash(text),
+  } as const;
+  for (const filename of ["../bad.txt", "notes.sh", ".env", "bad$.txt", "/wack/notes.txt"]) {
+    expect(nativeRequest.safeParse({ task: { ...task, filename } }).success).toBe(false);
+  }
+  const store = new WorkspaceStore(services.db);
+  const entries = [
+    { name: "notes", content: text, mode: 0o644 },
+    { name: "script", content: text, mode: 0o755 },
+    { name: "binary", content: "\0", mode: 0o644 },
+    { name: "large", content: "x".repeat(16_385), mode: 0o644 },
+  ];
+  const created = await store.open(workspaceScope("workspace"), {
+    version: 1,
+    entries: entries.map(({ name, content, mode }) => ({
+      kind: "file",
+      path: "/workspace/" + name + ".md",
+      data: Buffer.from(content).toString("base64"),
+      mode,
+      mtime: 1,
+    })),
+  });
+  expect(Result.isOk(created)).toBe(true);
+  const ctx = caller("foreign");
+  expect(
+    (await runNative({ task }, { ...ctx, session: { ...ctx.session, id: "foreign" } }, services))
+      .status,
+  ).toBe("denied");
+  expect(
+    (await runNative({ task: { ...task, sha256: hash("changed") } }, caller("changed"), services))
+      .status,
+  ).toBe("denied");
+  for (const { name, content } of entries.slice(1)) {
+    const input = { ...task, source: "/workspace/" + name + ".md", sha256: hash(content) };
+    expect((await runNative({ task: input }, caller(name), services)).status).toBe("denied");
+  }
+  expect(services.gets).toBeEmpty();
+  expect((await runNative({ task }, caller(), services)).status).toBe("completed");
+  const args = services.calls[1]?.args;
+  expect(args?.slice(-3)).toEqual(["notes.txt", Buffer.from(text).toString("base64"), task.sha256]);
+  expect(args?.[3]).toContain("ln -T");
+  expect(args?.[3]).not.toContain(text);
+});

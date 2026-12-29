@@ -1,0 +1,187 @@
+/** @fileoverview Connect on demand and pin a single session so SDK auto-resume cannot retry writes. */
+import { Writable } from "node:stream";
+
+import type { Sandbox } from "@vercel/sandbox";
+import { Result } from "better-result";
+import { z } from "zod";
+
+import { InvalidInput } from "./failure.ts";
+import type { NativeProgram } from "./native-program.ts";
+
+export interface NativeTarget {
+  name: string;
+  audience: string;
+}
+
+interface Session {
+  networkPolicy?: Sandbox["networkPolicy"];
+  routes: Sandbox["routes"];
+  timeout: number;
+  runCommand(
+    spec: NativeProgram & {
+      cmd: string;
+      signal: AbortSignal;
+      sudo: boolean;
+      timeoutMs: number;
+      stdout: Writable;
+      stderr: Writable;
+    },
+  ): Promise<{ exitCode: number; stdout(): Promise<string>; stderr(): Promise<string> }>;
+  stop(options: {
+    signal: AbortSignal;
+  }): Promise<{ session: { status: string }; snapshot?: { status: string } | undefined }>;
+}
+
+type Computer = Pick<
+  Sandbox,
+  | "name"
+  | "persistent"
+  | "networkPolicy"
+  | "credentials"
+  | "mounts"
+  | "networkId"
+  | "tags"
+  | "timeout"
+> & { currentSession(): Session };
+
+interface Provider {
+  get(options: Parameters<typeof Sandbox.get>[0]): Promise<Computer>;
+  create(options: Parameters<typeof Sandbox.create>[0]): Promise<Computer>;
+}
+
+const sessionMs = 60_000;
+const baseUrl = "https://api.vercel.com";
+
+function unavailable() {
+  return Result.err(
+    new InvalidInput({
+      subject: "native workspace",
+      issues: ["Unavailable or unsafe configuration."],
+    }),
+  );
+}
+
+function matches(box: Computer, target?: NativeTarget) {
+  return (
+    box.networkPolicy === "deny-all" &&
+    !box.networkId &&
+    !Object.keys(box.mounts ?? {}).length &&
+    !Object.keys(box.credentials ?? {}).length &&
+    box.timeout === sessionMs &&
+    box.persistent === Boolean(target) &&
+    (!target || (box.name === target.name && box.tags?.audience === target.audience))
+  );
+}
+
+/** Never replace the organizer computer after a lost snapshot or a policy mismatch. */
+async function connect(provider: Provider, target: NativeTarget | undefined, signal: AbortSignal) {
+  const options = {
+    baseUrl,
+    signal,
+    networkPolicy: "deny-all" as const,
+    ports: [],
+    timeout: sessionMs,
+    resources: { vcpus: 1 },
+  };
+  if (!target) return Result.ok(await provider.create({ ...options, persistent: false }));
+  const { name, audience } = target;
+  const prior = await Result.tryPromise(() =>
+    provider.get({ baseUrl, name, signal, resume: false }),
+  );
+  if (Result.isOk(prior)) {
+    if (!matches(prior.value, target)) return unavailable();
+    return Result.ok(await provider.get({ baseUrl, name, signal, resume: true }));
+  }
+  const missing = z.object({ response: z.object({ status: z.literal(404) }) });
+  if (!missing.safeParse(prior.error.cause).success) return unavailable();
+  return Result.ok(
+    await provider.create({
+      ...options,
+      name,
+      persistent: true,
+      tags: { audience },
+      snapshotExpiration: 0,
+      keepLastSnapshots: { count: 1 },
+    }),
+  );
+}
+
+const bootstrap = `set -eu
+for d in /wack /wack/{projects,scripts,artifacts,scratch} /wack/projects/{hack-night,commit-overflow,community}
+do
+  test ! -L "$d"
+done
+install -d -m 0755 /wack /wack/projects /wack/scripts
+install -d -m 0700 -o ubuntu /wack/{artifacts,scratch} /wack/projects/{hack-night,commit-overflow,community}`;
+
+async function execute(
+  session: Session,
+  program: NativeProgram,
+  signal: AbortSignal,
+  sudo: boolean,
+) {
+  const limit = new AbortController();
+  let bytes = 0;
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      bytes += chunk.byteLength;
+      if (bytes > 32_768) limit.abort();
+      done();
+    },
+  });
+  const result = await session.runCommand({
+    ...program,
+    cmd: "/bin/bash",
+    sudo,
+    timeoutMs: 20_000,
+    signal: AbortSignal.any([signal, limit.signal]),
+    stdout: sink,
+    stderr: sink,
+  });
+  if (limit.signal.aborted) return { status: "unknown" } as const;
+  const stdout = await result.stdout();
+  const stderr = await result.stderr();
+  if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 32_768)
+    return { status: "unknown" } as const;
+  return { status: "completed", exitCode: result.exitCode, stdout, stderr } as const;
+}
+
+/** The SDK runs only on the Eve service. No SDK initialization occurs during discovery. */
+export async function openNative(
+  target: NativeTarget | undefined,
+  signal: AbortSignal,
+  sdk?: Provider,
+) {
+  const connection = await Result.tryPromise(async () => {
+    const provider = sdk ?? (await import("@vercel/sandbox")).Sandbox;
+    return connect(provider, target, signal);
+  });
+  if (Result.isError(connection) || Result.isError(connection.value)) return unavailable();
+  const box = connection.value.value;
+  const session = box.currentSession();
+  return Result.ok({
+    async run(program: NativeProgram, authorize: () => Promise<boolean>) {
+      if (
+        !matches(box, target) ||
+        session.networkPolicy !== "deny-all" ||
+        session.routes.length ||
+        session.timeout > sessionMs
+      )
+        return { status: "unavailable" } as const;
+      if (target) {
+        const setup = await execute(session, { cwd: "/", args: ["-c", bootstrap] }, signal, true);
+        if (setup.status !== "completed" || setup.exitCode !== 0)
+          return { status: "unavailable" } as const;
+        if (!(await authorize())) return { status: "denied" } as const;
+      }
+      if (signal.aborted) return { status: "denied" } as const;
+      return execute(session, program, signal, false);
+    },
+    async stop() {
+      const stopped = await session.stop({ signal: AbortSignal.timeout(15_000) });
+      return (
+        stopped.session.status === "stopped" && (!target || stopped.snapshot?.status === "created")
+      );
+    },
+  });
+}

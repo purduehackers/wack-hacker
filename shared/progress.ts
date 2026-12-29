@@ -6,10 +6,34 @@ export const progress = z.strictObject({
   updatedAt: z.int().nonnegative(),
   changes: z.int().nonnegative(),
   blocked: z.boolean(),
+  // Older Redis snapshots have only the blocked flag.
+  phase: z
+    .enum([
+      "queued",
+      "running",
+      "waiting-for-approval",
+      "waiting-for-input",
+      "cancellation-requested",
+      "completed",
+      "cancelled",
+      "failed",
+      "lost",
+    ])
+    .optional(),
   milestones: z
     .array(
       z.strictObject({
-        activity: z.enum(["cms", "discord", "workspace", "tool"]),
+        activity: z.enum([
+          "cms",
+          "discord",
+          "workspace",
+          "history",
+          "memory",
+          "native",
+          "action",
+          "tool",
+        ]),
+        lookup: z.literal(true).optional(),
         state: z.enum(["planned", "started", "attempted", "confirmed", "failed", "unknown"]),
         at: z.int().nonnegative(),
       }),

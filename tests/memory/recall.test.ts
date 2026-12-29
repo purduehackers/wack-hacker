@@ -1,0 +1,171 @@
+/** @fileoverview Exercise ordinary recall and final delivery against reviewed, revisioned libSQL rows. */
+import { expect, spyOn, test } from "bun:test";
+
+import type { Client } from "@libsql/client";
+import { panic } from "better-result";
+
+import { capture } from "../../agent/lib/memory/capture.ts";
+import { readMemories, recall, stillVisible } from "../../agent/lib/memory/recall.ts";
+import { expire, review, reviewProposal, revokeSource } from "../../agent/lib/memory/store.ts";
+import type { Subject } from "../../shared/wire.ts";
+import { configure, fixture } from "./fixture.ts";
+
+const decision = "We decided to hold the soldering workshop in the atrium.";
+const peer = "810000000000000010";
+const sibling = "810000000000000011";
+
+async function approved(db: Client, subject: Subject, request = decision, expiresAt?: number) {
+  const candidate = await capture(
+    subject,
+    { request, outcome: "Recorded for review.", channel: subject.thread, expiresAt },
+    db,
+  );
+  if (!candidate) return panic("No candidate for review");
+  const card = await reviewProposal(subject, candidate, db);
+  if (!card) return panic("No review card");
+  expect(await review(subject, card, "approve", db)).toBe(true);
+  return { id: card.id, revision: card.revision + 1 };
+}
+
+async function visible() {
+  return true;
+}
+
+test("greetings avoid storage and unrelated queries skip Discord reads", async () => {
+  const { db, subject } = await fixture();
+  await approved(db, subject);
+  const reads = spyOn(db, "execute");
+  let sourceReads = 0;
+  const check = async () => {
+    sourceReads += 1;
+    return true;
+  };
+  for (const prompt of ["meowdy!", "Hi", "Good morning.", "thanks"])
+    expect(await recall(subject, prompt, check, db)).toEqual([]);
+  expect(reads).not.toHaveBeenCalled();
+  expect(await recall(subject, "camera mount", check, db)).toEqual([]);
+  expect(reads).toHaveBeenCalled();
+  expect(sourceReads).toBe(0);
+  expect(await recall(subject, "what did we decide about soldering?", check, db)).toHaveLength(1);
+  expect(sourceReads).toBe(1);
+  reads.mockRestore();
+});
+
+test("organizational decisions can flow into a thread but never out of it or to a sibling", async () => {
+  const { db, subject } = await fixture();
+  const parent = { ...subject, thread: subject.parent, source: "810000000000000012" };
+  const common = await approved(db, parent);
+  const local = await approved(db, subject, "We decided the soldering room needs six outlets.");
+  const inThread = await recall({ ...subject, owner: peer }, "soldering", visible, db);
+  expect(inThread).toHaveLength(2);
+  expect(await stillVisible(subject, [common, local], visible, db)).toBe(true);
+  for (const other of [parent, { ...subject, thread: sibling }]) {
+    expect((await recall(other, "soldering", visible, db)).map((hit) => hit.id)).toEqual([
+      common.id,
+    ]);
+    expect(await readMemories(other, [common, local], visible, db)).toEqual([]);
+    expect(await stillVisible(other, [local], visible, db)).toBe(false);
+  }
+  const downgraded = { ...subject, organizer: false };
+  expect(await recall(downgraded, "soldering", visible, db)).toEqual([]);
+  configure(subject.parent, true);
+  expect(await recall(downgraded, "soldering", visible, db)).toEqual([]);
+  expect(await stillVisible(subject, [common, local], visible, db)).toBe(false);
+});
+
+test("a member preference belongs to one speaker and conversation", async () => {
+  const { db, subject } = await fixture();
+  const ref = await approved(db, subject, "Remember I prefer concise workshop notes.");
+  expect(await recall(subject, "workshop notes", visible, db)).toEqual([
+    { ...ref, kind: "preference", content: "I prefer concise workshop notes." },
+  ]);
+  for (const other of [
+    { ...subject, owner: peer },
+    { ...subject, thread: sibling },
+  ]) {
+    expect(await recall(other, "workshop notes", visible, db)).toEqual([]);
+    expect(await stillVisible(other, [ref], visible, db)).toBe(false);
+  }
+});
+
+test("review preserves a project deadline and a decision stays in its original project", async () => {
+  const { db, subject } = await fixture();
+  configure(subject.parent, true);
+  process.env.ORGANIZER_CHANNEL_IDS = subject.parent;
+  const deadline = Date.now() + 60_000;
+  const ref = await approved(db, subject, decision, deadline);
+  expect(await stillVisible(subject, [ref], visible, db)).toBe(true);
+  expect(await recall({ ...subject, thread: sibling }, "soldering", visible, db)).toEqual([]);
+  expect(await expire(db, deadline - 1)).toBe(0);
+  expect(await expire(db, deadline)).toBe(1);
+  expect(await recall(subject, "soldering", visible, db)).toEqual([]);
+  expect(await stillVisible(subject, [ref], visible, db)).toBe(false);
+});
+
+test("delivery requires the same verified revision and access to every source", async () => {
+  const { db, subject } = await fixture();
+  const ref = await approved(db, subject);
+  expect(await stillVisible(subject, [ref], visible, db)).toBe(true);
+  expect(await stillVisible(subject, [ref], async () => false, db)).toBe(false);
+  expect(await review(subject, ref, "dispute", db)).toBe(true);
+  expect(await recall(subject, "soldering", visible, db)).toEqual([]);
+  expect(await review(subject, { ...ref, revision: ref.revision + 1 }, "resolve", db)).toBe(true);
+  expect(await stillVisible(subject, [ref], visible, db)).toBe(false);
+  expect(await recall(subject, "soldering", visible, db)).toHaveLength(1);
+  expect(await revokeSource(subject.source, db)).toBe(1);
+  expect(await recall(subject, "soldering", visible, db)).toEqual([]);
+});
+
+test("a deletion during Discord I/O invalidates an already selected row", async () => {
+  const { db, subject } = await fixture();
+  const ref = await approved(db, subject);
+  let revoked = 0;
+  const hits = await recall(
+    subject,
+    "soldering",
+    async ({ source }) => {
+      revoked = await revokeSource(source, db);
+      return true;
+    },
+    db,
+  );
+  expect(revoked).toBe(1);
+  expect(hits).toEqual([]);
+  expect(await stillVisible(subject, [ref], visible, db)).toBe(false);
+});
+
+test("malformed and cross-audience evidence cannot grant access", async () => {
+  const { db, subject } = await fixture();
+  const ref = await approved(db, subject);
+  await db.execute("UPDATE memory_evidence SET source_scope='public'");
+  expect(await recall(subject, "soldering", visible, db)).toEqual([]);
+  await db.execute("UPDATE memory_evidence SET source_scope='organizers', source_id='invalid'");
+  expect(await stillVisible(subject, [ref], visible, db)).toBe(false);
+});
+
+test("the item cap and UTF-8 budget independently bound the evidence envelope", async () => {
+  const { db, subject } = await fixture();
+  for (let i = 0; i < 12; i++) {
+    const source = "8100000000000010" + String(i).padStart(2, "0");
+    await approved(db, { ...subject, source }, "We decided to use workshop station " + i);
+    const next = "8100000000000020" + String(i).padStart(2, "0");
+    await approved(
+      db,
+      { ...subject, source: next },
+      "We agreed on signage " + i + " " + "焊".repeat(340),
+    );
+  }
+  expect(await recall(subject, "workshop", visible, db)).toHaveLength(8);
+  const labels = await recall(subject, "signage", visible, db);
+  expect(labels).toHaveLength(1);
+  expect(Buffer.byteLength(JSON.stringify(labels))).toBeLessThanOrEqual(2000);
+});
+
+test("storage failure skips recall and withholds answers that depended on memory", async () => {
+  const { db, subject } = await fixture();
+  const ref = await approved(db, subject);
+  db.close();
+  expect(await recall(subject, "soldering", visible, db)).toEqual([]);
+  expect(await stillVisible(subject, [ref], visible, db)).toBe(false);
+  expect(await stillVisible(subject, [], visible, db)).toBe(true);
+});

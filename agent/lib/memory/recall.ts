@@ -1,0 +1,180 @@
+/** @fileoverview Select relevant verified records and recheck the original Discord sources at every use. */
+import { setTimeout } from "node:timers/promises";
+
+import type { Client } from "@libsql/client";
+import { Result } from "better-result";
+
+import { guildId } from "../../../shared/access.ts";
+import { database } from "../../../shared/database.ts";
+import {
+  memoryLimits,
+  type MemoryHit,
+  type MemoryRef,
+  type SourceCheck,
+} from "../../../shared/memory.ts";
+import type { Subject } from "../../../shared/wire.ts";
+import { checkEvidence } from "./evidence.ts";
+import { audience, backed, inScope, type MemoryRow, project, row } from "./store.ts";
+
+const stop = new Set(
+  "would could please everyone what where when which how why the was were that this these those there are for from and our with your about you your remember remind does have".split(
+    " ",
+  ),
+);
+
+function terms(text: string) {
+  if (/^(?:hey|hi|hello|meowdy|thanks|yo|good (?:morning|night))\b[\s!?.]*$/iu.test(text.trim()))
+    return [];
+  return [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu))]
+    .filter((word) => !stop.has(word))
+    .slice(0, 12);
+}
+
+function allowed(subject: Subject, item: MemoryRow) {
+  if (inScope(subject, item)) return true;
+  if (item.thread_id !== subject.parent || item.scope_type !== "organizers") return false;
+  return inScope({ ...subject, thread: subject.parent }, item);
+}
+
+function bounded(records: MemoryRow[]) {
+  const hits: MemoryHit[] = [];
+  for (const item of records) {
+    const entry = project(item);
+    if (hits.length === memoryLimits.items) break;
+    if (hits.some((prior) => prior.content === entry.content)) continue;
+    if (Buffer.byteLength(JSON.stringify([...hits, entry])) <= memoryLimits.bytes) hits.push(entry);
+  }
+  return hits;
+}
+
+async function select(
+  db: Client,
+  subject: Subject,
+  check: SourceCheck,
+  words: string[],
+  refs: readonly MemoryRef[],
+) {
+  const score = words.map(() => "(instr(lower(m.content), ?) > 0)").join(" + ") || "1";
+  const ids = refs.map(() => "?").join(",");
+  const query = await db.execute({
+    sql: `SELECT m.*, ${score} AS relevance FROM memories m
+      WHERE guild_id=? AND parent_id=? AND thread_id IN (?,?) AND organizer=?
+        AND status='verified' AND ${backed} AND relevance>0
+        ${ids ? "AND m.id IN (" + ids + ")" : ""}
+      ORDER BY relevance DESC, updated_at DESC, m.id LIMIT ?`,
+    args: [
+      ...words,
+      guildId,
+      subject.parent,
+      subject.parent,
+      subject.thread,
+      Number(subject.organizer),
+      Date.now(),
+      ...refs.map((entry) => entry.id),
+      memoryLimits.existing,
+    ],
+  });
+  const rows = query.rows.flatMap((entry) => {
+    const item = row.safeParse(entry).data;
+    if (!item || !allowed(subject, item)) return [];
+    if (
+      refs.length &&
+      !refs.some((entry) => entry.id === item.id && entry.revision === item.revision)
+    )
+      return [];
+    return [item];
+  });
+  const candidates = rows.slice(0, memoryLimits.items);
+  const valid = await checkEvidence(db, candidates, check);
+  if (!valid.length) return [];
+  // Re-read revisions after Discord I/O so a concurrent revocation invalidates the result.
+  const fresh = await db.execute({
+    sql: `SELECT id,revision FROM memories m WHERE status='verified' AND ${backed}
+      AND id IN (${valid.map(() => "?").join(",")})`,
+    args: [Date.now(), ...valid.map((item) => item.id)],
+  });
+  return bounded(
+    valid.filter(
+      (item) =>
+        allowed(subject, item) &&
+        fresh.rows.some((record) => record.id === item.id && record.revision === item.revision),
+    ),
+  );
+}
+
+async function lookup(
+  subject: Subject,
+  words: string[],
+  refs: readonly MemoryRef[],
+  check: SourceCheck,
+  db?: Client,
+): Promise<MemoryHit[]> {
+  if (
+    audience(subject) === "off" ||
+    refs.length > memoryLimits.items ||
+    !(words.length || refs.length)
+  )
+    return [];
+  const client = db ?? database();
+  if (!client) return [];
+  const result = await Result.tryPromise(() =>
+    Promise.race([
+      select(client, subject, check, words, refs),
+      setTimeout(refs.length ? 5000 : 1200, [], { ref: false }),
+    ]),
+  );
+  return Result.isOk(result) ? result.value : [];
+}
+
+/** Casual exchanges need no durable reads. Expired and unverified records never enter the result. */
+export async function recall(
+  subject: Subject,
+  text: string,
+  check: SourceCheck,
+  db?: Client,
+): Promise<MemoryHit[]> {
+  return lookup(subject, terms(text), [], check, db);
+}
+
+/** Never let an edited or missing source silently change the meaning of an already prepared answer. */
+export async function readMemories(
+  subject: Subject,
+  refs: readonly MemoryRef[],
+  check: SourceCheck,
+  db?: Client,
+) {
+  const hits = await lookup(subject, [], refs, check, db);
+  return hits.length === refs.length ? hits : [];
+}
+
+/** Reauthorize the exact revision set at the boundary where the answer leaves the application. */
+export async function stillVisible(
+  subject: Subject,
+  refs: readonly MemoryRef[],
+  check: SourceCheck,
+  db?: Client,
+) {
+  return !refs.length || (await readMemories(subject, refs, check, db)).length === refs.length;
+}
+
+/** Review cards obey the same evidence checks, but review records never enter ordinary recall. */
+export async function validProposalSources(
+  subject: Subject,
+  ref: MemoryRef,
+  check: SourceCheck,
+  db = database(),
+) {
+  if (!db || audience(subject) === "off") return false;
+  const result = await Result.tryPromise(async () => {
+    const read = async () => {
+      const query = await db.execute({
+        sql: `SELECT * FROM memories m WHERE status='review' AND id=? AND revision=? AND ${backed}`,
+        args: [ref.id, ref.revision, Date.now()],
+      });
+      return row.refine((item) => inScope(subject, item)).safeParse(query.rows[0]).data;
+    };
+    const item = await read();
+    return !!item && (await checkEvidence(db, [item], check)).length === 1 && !!(await read());
+  });
+  return Result.isOk(result) && result.value;
+}

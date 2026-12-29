@@ -78,7 +78,10 @@ export class Intake {
     this.#config = config;
   }
 
-  async receive(message: Message): Promise<Received | "ignore"> {
+  async receive(
+    message: Message,
+    observe?: (message: Message) => Promise<void>,
+  ): Promise<Received | "ignore"> {
     if (!message.inGuild() || !ordinary(message)) return "ignore" as const;
     const room = message.channel;
     if (room.type !== ChannelType.GuildText && room.type !== ChannelType.PublicThread)
@@ -94,7 +97,7 @@ export class Intake {
         /^(?:[>!/`]|<@|@everyone|@here)/iu.test(request.text))
     )
       return "ignore" as const;
-    return this.#select(request, flags);
+    return this.#select(request, flags, () => observe?.(message));
   }
 
   async #merge(
@@ -113,7 +116,11 @@ export class Intake {
     return true;
   }
 
-  async #select(request: Input, flags: ReturnType<typeof modes>): Promise<Received | "ignore"> {
+  async #select(
+    request: Input,
+    flags: ReturnType<typeof modes>,
+    observe: () => Promise<void> | undefined,
+  ): Promise<Received | "ignore"> {
     const { parent } = request;
     const resolved = flags.context === "live" ? await this.#paths.resolve(request) : undefined;
     const match = resolved?.kind === "match" ? resolved : undefined;
@@ -135,6 +142,7 @@ export class Intake {
     });
     if (decision === "observe" && branch)
       await this.#paths.record(request, branch.id, { suggestion: !reference });
+    if (decision === "ignore" && !branch && action === "other") await observe();
     if (decision !== "answer" || (!direct && action === "other" && flags.social !== "live"))
       return "ignore" as const;
     if (action !== "other" && flags.followups !== "live") return "ignore" as const;
