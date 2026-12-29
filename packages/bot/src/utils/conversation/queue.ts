@@ -94,8 +94,10 @@ function transient(operation: string) {
  */
 function coalesce(payload: MessagePayload, superseded: string | undefined): MessagePayload {
   if (superseded === undefined || superseded === "") return payload;
-  const folded = `${superseded}\n\n${payload.content}`;
-  return { ...payload, content: sliceText(folded, contentLimit(payload)) };
+  const available = contentLimit(payload) - payload.content.length - 2;
+  if (available <= 0) return payload;
+  const prefix = sliceText(superseded, available);
+  return prefix === "" ? payload : { ...payload, content: `${prefix}\n\n${payload.content}` };
 }
 
 /**
@@ -131,9 +133,10 @@ export async function submitMessage(
     try: async () => {
       // A lookup after enqueue could select this new turn and cancel it.
       const holder = await deps.store.deliveries.holder(payload.continuationKey);
-      await deps.store.delivery.enqueue(coalesce(payload, holder?.content));
+      const inserted = await deps.store.delivery.enqueue(coalesce(payload, holder?.content));
       if (runtime.isStopped()) return Result.ok(undefined);
-      if (holder !== undefined) await steerHolder(deps, holder, payload.continuationKey);
+      if (inserted && holder !== undefined)
+        await steerHolder(deps, holder, payload.continuationKey);
       return kick(deps, payload.continuationKey);
     },
     catch: transient("agent.router.submit"),

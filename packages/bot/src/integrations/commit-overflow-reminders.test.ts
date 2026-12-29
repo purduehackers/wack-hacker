@@ -102,7 +102,39 @@ test("a Commit Overflow day runs from 6 am to 6 am Indianapolis time", () => {
   expect(dayOf(Date.parse("2026-12-22T05:59:00-05:00"))).toBe("2026-12-21");
   expect(dayOf(Date.parse("2026-12-22T06:00:00-05:00"))).toBe("2026-12-22");
   expect(dayEnds("2026-12-21")).toBe(Date.parse("2026-12-22T06:00:00-05:00"));
-  expect(dayEnds("2026-12-21") - Date.parse("2026-12-21T18:00:00-05:00")).toBe(12 * 60 * 60 * 1000);
+  expect(dayEnds("2026-12-21")).toBe(Date.parse("2026-12-21T18:00:00-05:00") + 12 * 60 * 60 * 1000);
+});
+
+test("catch-up stays open overnight until the next Indianapolis reset", () => {
+  expect(shouldCatchUp(Date.parse("2026-12-23T00:00:00-05:00"))).toBe(true);
+  expect(shouldCatchUp(Date.parse("2026-12-23T05:59:59-05:00"))).toBe(true);
+  expect(shouldCatchUp(Date.parse("2026-12-23T06:00:00-05:00"))).toBe(false);
+  expect(shouldCatchUp(Date.parse("2027-01-12T06:00:00-05:00"))).toBe(false);
+});
+
+test("opening-day attribution cannot trigger a production ping before opening", async () => {
+  const now = () => Date.parse("2026-12-20T18:00:00-05:00");
+  expect(shouldCatchUp(now())).toBe(false);
+  expect(shouldCatchUp(Date.parse("2026-12-21T05:59:59-05:00"))).toBe(false);
+  expect(shouldCatchUp(Date.parse("2026-12-21T06:00:00-05:00"))).toBe(true);
+  const { thread, sent } = project({ created: now() });
+  expect(await remindThread(thread, { redis: memory(), bridge, now })).toEqual(Result.ok(false));
+  expect(sent).toEqual([]);
+});
+
+test("a malformed or nonexistent day has no reset", () => {
+  expect(dayEnds("a")).toBeUndefined();
+  expect(dayEnds("2026-02-30")).toBeUndefined();
+});
+
+test("a malformed day has no countdown", () => {
+  expect(timeLeft(-3, "a")).toBe("no deadline");
+});
+
+test("a malformed day cannot generate a reminder", () => {
+  expect(reminderMessage("a", "a", false)).toBe(
+    "There is no Commit Overflow deadline for this day.",
+  );
 });
 
 test("reminders skip a day that already has a commit and hint after two missed days", () => {
@@ -161,7 +193,7 @@ test("the reminder names however much time is left", () => {
 
 test("the disable hint names the notifications command", () => {
   const now = Date.parse("2026-12-23T18:00:00-05:00");
-  const reset = Math.floor(dayEnds("2026-12-23") / 1000);
+  const reset = Math.floor(Date.parse("2026-12-24T06:00:00-05:00") / 1000);
   expect(reminderMessage(OWNER, "2026-12-23", false, undefined, now)).toBe(
     `<@${OWNER}> 12 hours left to commit today! Post an update in this thread and react with 🟩 to count it. The day resets at <t:${reset}>.`,
   );

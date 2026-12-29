@@ -2,6 +2,7 @@
  * @fileoverview Render each dispatch under a Redis lease and record the revision Discord received.
  */
 
+import { LeaseDuration } from "@repo/shared/conversations";
 import { InvariantViolated, messageOf, tagOf, Transient, UpstreamError } from "@repo/shared/errors";
 import type { KnownError } from "@repo/shared/errors";
 import type { ParkedPayload } from "@repo/shared/wire";
@@ -52,37 +53,46 @@ export function reportFailure(
 async function discardDefect(
   deps: ConversationFlowDeps,
   dispatchId: string,
+  claimToken: string,
   operation: string,
   error: KnownError,
 ): Promise<Result<never, KnownError>> {
   deps.reporter.captureDefect(error, { op: operation, attributes: { dispatchId } });
   emit(deps, dispatchId, operation, error, "defect");
-  await deps.store.render.discard(dispatchId);
+  await deps.store.render.discard(dispatchId, claimToken);
   return Result.err(error);
 }
 
 async function loadWork(
   deps: ConversationFlowDeps,
   dispatchId: string,
+  claimToken: string,
 ): Promise<Result<RenderWork | undefined, KnownError>> {
   const desired = await deps.store.renders.intent(dispatchId);
   if (Result.isError(desired)) {
-    return discardDefect(deps, dispatchId, "agent.render.decode-intent", desired.error);
+    return discardDefect(deps, dispatchId, claimToken, "agent.render.decode-intent", desired.error);
   }
   if (desired.value === undefined) {
-    await deps.store.render.discard(dispatchId);
+    await deps.store.render.discard(dispatchId, claimToken);
     return Result.ok(undefined);
   }
 
   const targetResult = await deps.store.renders.target(dispatchId);
   if (Result.isError(targetResult)) {
-    return discardDefect(deps, dispatchId, "agent.render.decode-target", targetResult.error);
+    return discardDefect(
+      deps,
+      dispatchId,
+      claimToken,
+      "agent.render.decode-target",
+      targetResult.error,
+    );
   }
   const target = targetResult.value;
   if (target === undefined) {
     return discardDefect(
       deps,
       dispatchId,
+      claimToken,
       "agent.render.target",
       new InvariantViolated({
         invariant: "every render intent has an immutable bot target",
@@ -100,6 +110,7 @@ async function loadWork(
     return discardDefect(
       deps,
       dispatchId,
+      claimToken,
       "agent.render.target-mismatch",
       new InvariantViolated({
         invariant: "each intent belongs to its bot target",
@@ -110,7 +121,13 @@ async function loadWork(
 
   const loaded = await deps.store.renders.projection(dispatchId, target.anchorMessageId);
   if (Result.isError(loaded)) {
-    return discardDefect(deps, dispatchId, "agent.render.decode-projection", loaded.error);
+    return discardDefect(
+      deps,
+      dispatchId,
+      claimToken,
+      "agent.render.decode-projection",
+      loaded.error,
+    );
   }
   return Result.ok({
     intent,
@@ -201,6 +218,19 @@ async function prepareReply(deps: ConversationFlowDeps, work: RenderWork, progre
   return { text: card.text, card };
 }
 
+async function reserveWrite(
+  deps: ConversationFlowDeps,
+  dispatchId: string,
+  claimToken: string,
+  messageId?: string,
+): Promise<boolean> {
+  // A successful Redis reply can spend an entire lease waiting for this worker to resume.
+  const deadline = performance.now() + LeaseDuration.Paint;
+  const wallDeadline = Date.now() + LeaseDuration.Paint;
+  const renewed = await deps.store.render.renew(dispatchId, claimToken, messageId);
+  return renewed && performance.now() < deadline && Date.now() < wallDeadline;
+}
+
 async function paint(
   deps: ConversationFlowDeps,
   dispatchId: string,
@@ -212,12 +242,20 @@ async function paint(
   // A delegated turn can change its narration without publishing another revision.
   const current = work.appliedRevision >= work.intent.revision;
   const narrated = (progress ?? "") === (work.projection.subagentActivity ?? "");
-  if (current && narrated) return true;
+  if (deps.store.render.needsRepaint(claimToken)) {
+    // Keep every message ID. A stale edit can invalidate previously saved hashes.
+    delete work.projection.anchorContentHash;
+    delete work.projection.hitlContentHash;
+    delete work.projection.artifactMessageId;
+    delete work.projection.embedMessageId;
+    for (const entry of work.projection.overflow) delete entry.contentHash;
+  } else if (current && narrated) return true;
 
   const renderer = createRenderer(
     {
       rest: deps.rest,
       latestClaim: () => deps.store.hitl.latest(dispatchId),
+      seal: deps.store.render.needsSeal(claimToken),
       loadArtifact: (artifact) =>
         deps.eve.fetchArtifact(artifact, dispatchId, work.target.continuationKey),
       channelId: work.target.channelId,
@@ -225,7 +263,7 @@ async function paint(
       replyToMessageId: work.target.replyToMessageId,
       checkpoint: (state) =>
         deps.store.render.checkpoint(dispatchId, claimToken, state, work.appliedRevision),
-      verifyLease: () => deps.store.render.renew(dispatchId, claimToken),
+      verifyLease: (messageId) => reserveWrite(deps, dispatchId, claimToken, messageId),
     },
     work.projection,
   );
@@ -250,9 +288,9 @@ async function paint(
       painted.error instanceof UpstreamError &&
       painted.error.status >= 400 &&
       painted.error.status < 500 &&
-      painted.error.status !== 404
+      (painted.error.status !== 404 || deps.store.render.needsSeal(claimToken))
     ) {
-      await deps.store.render.discard(dispatchId);
+      await deps.store.render.discard(dispatchId, claimToken);
     }
     return false;
   }
@@ -270,7 +308,7 @@ export async function applyLatest(
   const startedAt = Date.now();
   let releaseClaim = true;
   try {
-    const loaded = await loadWork(deps, dispatchId);
+    const loaded = await loadWork(deps, dispatchId, claimToken);
     if (Result.isError(loaded) || loaded.value === undefined) return "done";
     const work = loaded.value;
     const result = await continueTrace(work.intent.traceparent, () =>

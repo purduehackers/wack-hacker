@@ -55,6 +55,7 @@ export const renderMachine = setup({
     },
     [RenderPhase.Claimed]: {
       on: {
+        PUBLISH: RenderPhase.Claimed,
         SETTLE: [
           { target: RenderPhase.Applied, guard: "settled" },
           // Release the lease so the sweep can pick up later revisions.
@@ -65,7 +66,7 @@ export const renderMachine = setup({
       },
     },
     // A resumed turn can publish again under the same dispatch.
-    // The new revision clears either previous outcome.
+    // The new revision clears the previous outcome.
     [RenderPhase.Applied]: {
       on: { PUBLISH: RenderPhase.Unclaimed, DISCARD: RenderPhase.Discarded },
     },

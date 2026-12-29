@@ -138,6 +138,7 @@ async function reconcileParked(runtime: FlowRuntime): Promise<void> {
 
 async function renderDispatches(runtime: FlowRuntime): Promise<void> {
   const { deps } = runtime;
+  await deps.store.render.migrateWatches();
   const ready = new Set(await deps.store.renders.pending());
   for (const dispatchId of runtime.pendingDispatches) ready.add(dispatchId);
   runtime.pendingDispatches.clear();
@@ -149,8 +150,10 @@ async function renderDispatches(runtime: FlowRuntime): Promise<void> {
       const dispatchId = dispatches[cursor++];
       if (dispatchId === undefined) return;
       const drained = await Result.tryPromise(async () => {
-        while ((await applyLatest(deps, dispatchId)) === "newer" && !runtime.isStopped()) {
+        let result = await applyLatest(deps, dispatchId);
+        while (result === "newer" && !runtime.isStopped()) {
           // Drain revisions that arrive during a Discord write.
+          result = await applyLatest(deps, dispatchId);
         }
       });
       if (Result.isError(drained)) {

@@ -14,7 +14,7 @@ import { z } from "zod";
 import { ConfirmMode, ScheduleActionType } from "./db/enums.ts";
 import { UserRole } from "./discord/roles.ts";
 import { InvalidInput } from "./errors.ts";
-import { discordSnowflake as snowflake, shortId, traceparent } from "./formats.ts";
+import { discordSnowflake as snowflake, inputRequestId, shortId, traceparent } from "./formats.ts";
 import { Result } from "./result/index.ts";
 
 /** Discord's own ceiling is 4000 characters for a user message. */
@@ -220,7 +220,7 @@ const renderInputOptionSchema = z.strictObject({
 const renderInputRequestSchema = z
   .strictObject({
     /** Opaque: the bot matches it byte-for-byte against the pending request. */
-    requestId: z.string().min(1).max(512),
+    requestId: inputRequestId,
     recipientUserId: snowflake,
     prompt: z.string().trim().min(1).max(2_000),
     kind: z.enum(["question", "session-limit", "tool-approval"]),
@@ -290,7 +290,7 @@ const interactionPayloadSchema = z
     interactionId: snowflake,
     dispatchId: z.uuid(),
     renderRevision: z.int().positive(),
-    requestId: z.string().min(1).max(512),
+    requestId: inputRequestId,
     /** Immutable policy target recovered by the bot from the Redis render target. */
     authChannelId: snowflake,
     authThreadId: snowflake.optional(),

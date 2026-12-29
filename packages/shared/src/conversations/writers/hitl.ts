@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { discordSnowflake } from "../../formats.ts";
+import { discordSnowflake, inputRequestId } from "../../formats.ts";
 import { encodeStored } from "../../json.ts";
 import type { RedisClient } from "../../redis/client.ts";
 import { decodeStored, evalFlag } from "../io.ts";
@@ -24,7 +24,7 @@ const approvalReceipt = z.object({
 
 const hitlClaimSchema = z.object({
   revision: z.int().positive(),
-  requestId: z.string().min(1).max(512),
+  requestId: inputRequestId,
   receipt: approvalReceipt.optional(),
   interactionId: z.string().min(1).max(32),
   status: z.enum(["forwarding", "accepted"]),

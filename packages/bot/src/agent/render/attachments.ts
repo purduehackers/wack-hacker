@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 
+import { DISCORD_WRITE_TIMEOUT_MS } from "@repo/shared/conversations";
 import { Transient } from "@repo/shared/errors";
 import { MAX_ATTACHMENTS, type RenderArtifact } from "@repo/shared/wire";
 import { Result } from "better-result";
@@ -67,7 +68,8 @@ async function remoteFiles(request: () => Promise<unknown>) {
   return Result.ok(uploads);
 }
 
-function remoteName(artifact: RenderArtifact) {
+/** File components must use the same attachment URL as the upload. */
+export function remoteName(artifact: RenderArtifact) {
   return `wack-${artifact.id}-${artifact.filename}`;
 }
 
@@ -122,7 +124,7 @@ export async function synchronizeAttachments({
     rest.patch(route, {
       body: { attachments: desired },
       files,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(DISCORD_WRITE_TIMEOUT_MS),
     }),
   );
   if (Result.isError(updated)) return updated;
