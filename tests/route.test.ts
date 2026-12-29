@@ -29,6 +29,14 @@ test("simple acknowledgements, greetings and bare requests stay local", async ()
   expect(model.doGenerateCalls).toHaveLength(0);
 });
 
+test("a playful greeting leaves room for an answer in the shared reasoning budget", async () => {
+  const model = fixture('{"kind":"reply","text":"Meowdy!"}');
+  expect(await route("meowdy", model)).toEqual({ kind: "reply", text: "Meowdy!" });
+  expect(model.doGenerateCalls).toHaveLength(1);
+  expect(model.doGenerateCalls[0]).toMatchObject({ reasoning: "minimal", maxOutputTokens: 640 });
+  expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("just says hello");
+});
+
 test("a win gets one no-tool response in Wack's voice, even if it starts with thanks", async () => {
   const answer = { kind: "reply", text: "What's driving the printer now?" } satisfies Decision;
   const model = fixture(JSON.stringify(answer));

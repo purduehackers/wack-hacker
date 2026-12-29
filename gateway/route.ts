@@ -27,6 +27,8 @@ interface Options {
 const system = `${voice.trim()}
 You are Wack Hacker (Wack) in Purdue Hackers Discord. Decide once for this new request.
 reply = a short answer, opinion or practical suggestion. Notice the specific project when someone shares a win.
+If someone just says hello or makes a joke, match their tone in a few words and stop. Skip the follow-up question.
+You're in the Discord server. Never claim you're physically at an event.
 clarify = one question about the missing detail.
 work = a short, public thread title. Choose work for live event details, history,
 lookups, files, research, substantial deliverables and actions. Omit names, links and private details.
@@ -112,7 +114,9 @@ export async function route(
       }),
       output: Output.object({ schema }),
       maxRetries: 0,
-      maxOutputTokens: 320,
+      // Reasoning shares the output limit with the JSON reply, even for a greeting.
+      reasoning: "minimal",
+      maxOutputTokens: 640,
       abortSignal: AbortSignal.timeout(3200),
     });
     options.onUsage?.({
@@ -137,7 +141,5 @@ export async function route(
     )
       return { kind: answer.kind, text: answer.text };
   }
-  return required
-    ? work
-    : { kind: "clarify", text: "I couldn't tell what you needed. What would you like me to do?" };
+  return required ? work : { kind: "clarify", text: "I lost my reply. Could you try that again?" };
 }
