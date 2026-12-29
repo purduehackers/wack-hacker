@@ -30,8 +30,8 @@ export const ping = {
     const websocket = Math.round(interaction.client.ws.ping);
 
     const body = Result.match(latency, {
-      ok: (roundTripMs) => `pong — ${roundTripMs}ms round trip, ${websocket}ms gateway`,
-      err: () => `pong — ${websocket}ms gateway`,
+      ok: (roundTripMs) => `pong · ${roundTripMs}ms round trip, ${websocket}ms gateway`,
+      err: () => `pong · ${websocket}ms gateway`,
     });
 
     await interaction.reply(body);

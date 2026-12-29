@@ -32,7 +32,7 @@ const MAX_THREAD_NAME_CHARS = 54;
 const THREAD_ARCHIVE_MINUTES = 60;
 
 /** What the bot says when mentioned with nothing else. */
-const EMPTY_MENTION_REPLY = "Hey! What can I help you with?";
+const EMPTY_MENTION_REPLY = "Hey, what's up?";
 
 /**
  * Send the speaker's raw role IDs on every turn. The agent determines access
@@ -81,7 +81,7 @@ async function principalOfReactor(
 /** Keep the request in its original channel if Discord refuses thread creation. */
 async function openThread(message: Message, content: string) {
   const name =
-    `${message.member?.displayName ?? message.author.username} — ${content.slice(0, MAX_THREAD_NAME_CHARS)}`.trim();
+    `${message.member?.displayName ?? message.author.username} · ${content.slice(0, MAX_THREAD_NAME_CHARS)}`.trim();
 
   const created = await Result.tryPromise(() =>
     message.startThread({ name, autoArchiveDuration: THREAD_ARCHIVE_MINUTES }),

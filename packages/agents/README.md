@@ -11,7 +11,7 @@ Eve discovers by filesystem convention, so directory position is semantic:
 ```
 agent/
   agent.ts            model, compaction and session timeout
-  instructions/       identity, turn clock and provider discovery
+  instructions/       identity, voice, turn clock and provider discovery
   env.ts              validated environment
   instrumentation/    OpenTelemetry, Agent Runs and Sentry
   channels/           discord.ts — the single ingress/egress with the bot
@@ -25,6 +25,8 @@ scripts/              check-capabilities, check-serialization-boundaries, sandbo
 ```
 
 The policy runtime lives in `lib/policy/`. Discord state and rendering live in `lib/discord/`. The other libraries handle schedules, bot supervision, charts, attachments and shared validation.
+
+Wack's [voice](agent/instructions/soul.md) lives alongside its [operating instructions](agent/instructions/identity.md). Use the [sample conversations](voice.md) to review a voice or model change.
 
 ## Subagents
 
