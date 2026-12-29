@@ -59,6 +59,7 @@ export function redactProviderText(value: string): string {
     env.FIGMA_ACCESS_TOKEN,
     env.FIGMA_MCP_TOKEN,
     env.SERPAPI_API_KEY,
+    env.ALEXANDRIA_MCP_TOKEN,
     env.ALEXANDRIA_API_TOKEN,
     env.AGENT_INGRESS_SECRET,
     env.TURSO_AUTH_TOKEN,

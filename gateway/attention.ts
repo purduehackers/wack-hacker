@@ -80,16 +80,16 @@ export class Bursts {
     return true;
   }
 
-  #schedule(burst: Burst) {
+  #schedule(burst: Burst, complete = false) {
     clearTimeout(burst.timer);
     const now = Date.now();
-    burst.closes = Math.min(now + 620, burst.deadline);
+    burst.closes = Math.min(now + (complete ? 150 : 620), burst.deadline);
     const delay = burst.closes - now;
     if (burst.ids.length === 12 || delay <= 0) this.#flush(burst, burst.ids);
     else burst.timer = setTimeout(() => this.#flush(burst, burst.ids), delay);
   }
 
-  async collect(input: Fragment): Promise<string[]> {
+  async collect(input: Fragment, complete = false): Promise<string[]> {
     if ([...this.#open].some((open) => open.ids.includes(input.source))) return [];
     const [current, second] = this.#matches(
       input.channel,
@@ -111,7 +111,7 @@ export class Bursts {
       done: resolve,
     };
     this.#open.add(burst);
-    this.#schedule(burst);
+    this.#schedule(burst, complete);
     return promise;
   }
 }

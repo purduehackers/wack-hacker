@@ -17,7 +17,7 @@ test("an interrupted denial cannot close the action while leaving the proposal o
   const text = "We decided to open early on Fridays.";
   const ref = await capture(
     subject,
-    { channel: subject.thread, request: text, outcome: "Noted." },
+    { channel: subject.thread, request: text, proposedKind: "decision", outcome: "Noted." },
     db,
   );
   if (!ref || !(await reviewProposal(subject, ref, db))) return panic("Missing proposal");
@@ -69,7 +69,7 @@ test.each([true, false])(
     const source = "We decided to hold meetings on Fridays.";
     const ref = await capture(
       subject,
-      { channel: subject.thread, request: source, outcome: "Noted." },
+      { channel: subject.thread, request: source, proposedKind: "decision", outcome: "Noted." },
       db,
     );
     if (!ref || !(await reviewProposal(subject, ref, db))) return panic("Missing memory candidate");

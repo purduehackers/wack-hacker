@@ -104,7 +104,8 @@ export class Intake {
     const reply = branch?.refs.some((ref) => ref.bot && ref.source === reference);
     const direct = request.direct || !!reply;
     const action = control(text);
-    const closed = social(text).kind === "silent";
+    const local = social(text).kind;
+    const closed = local === "silent";
     const fragment = { ...request, direct, branch: branch?.id };
     if (await this.#merge(fragment, action, closed)) return "ignore";
     const decision = attention({
@@ -119,7 +120,11 @@ export class Intake {
       await this.#paths.record(request, branch.id, { suggestion: !reference });
     if (decision === "ignore" && !branch && action === "other") await observe();
     if (decision !== "answer") return "ignore" as const;
-    const ids = action === "other" && !closed ? await this.#bursts.collect(fragment) : [source];
+    // A direct greeting or complete question rarely has fragments. Preserve
+    // the full window for pings, unfinished requests and ongoing bursts.
+    const complete = request.direct && !!text && (local === "reply" || /[?？]$/u.test(text));
+    const ids =
+      action === "other" && !closed ? await this.#bursts.collect(fragment, complete) : [source];
     if (!ids.length) return "ignore" as const;
     const job: Received = {
       source,

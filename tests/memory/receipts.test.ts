@@ -298,12 +298,15 @@ test("a missing action table cannot prevent explicit memory capture or confer ve
     op,
     {
       ...task,
-      metadata: { ...task.metadata, request: "we decided to print the badges on Tuesday" },
+      metadata: {
+        ...task.metadata,
+        request: "Remember that we decided to print the badges on Tuesday",
+      },
     },
     content,
     view,
     services,
   );
   const rows = await db.execute("SELECT kind,status FROM memories");
-  expect(rows.rows).toMatchObject([{ kind: "decision", status: "candidate" }]);
+  expect(rows.rows).toMatchObject([{ kind: "observation", status: "candidate" }]);
 });

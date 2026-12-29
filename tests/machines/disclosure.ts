@@ -1,7 +1,49 @@
 /** @fileoverview Follow a specific memory from a sibling lookup through the final permission check. */
 import assert from "node:assert/strict";
 
+import { emptySessionView, foldEvents, type Fact, type JsonValue } from "eve/events";
 import { assign, initialTransition, setup, transition } from "xstate";
+
+import { archiveEvent, archiveTool } from "../../agent/lib/alexandria.ts";
+import { wireNull } from "../../shared/wire.ts";
+/** Reconstruct the actual Eve event sequence for both session formats. */
+export function sessionView(outputs: JsonValue[], sources?: JsonValue) {
+  const facts: Fact[] = [];
+  for (const [i, output] of outputs.entries()) {
+    const turnId = "turn-" + i;
+    const callId = "call-" + i;
+    facts.push(
+      {
+        type: "turn.started",
+        data: { turnId, cause: { deliveryId: "msg-" + i }, follows: wireNull },
+      },
+      {
+        type: "call.requested",
+        data: {
+          callId,
+          owner: { turnId },
+          capability: {
+            kind: "tool",
+            name: sources === undefined ? "search_history" : archiveTool,
+          },
+        },
+      },
+      { type: "call.settled", data: { callId, outcome: "completed", output } },
+    );
+    if (sources)
+      facts.push({
+        type: "data.emitted",
+        data: { kind: archiveEvent, value: { callId, sources } },
+      });
+  }
+  return foldEvents(
+    emptySessionView(),
+    facts.map((item, line) => ({
+      ...item,
+      meta: { at: new Date(line).toISOString(), position: { line, index: 0 } },
+    })),
+  );
+}
 
 const project = { scope: "parent", linked: true, verified: true };
 const read = ["Read"] as const;

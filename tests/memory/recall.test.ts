@@ -18,7 +18,13 @@ const sibling = "810000000000000011";
 async function approved(db: Client, subject: Subject, request = decision, expiresAt?: number) {
   const candidate = await capture(
     subject,
-    { request, outcome: "Recorded for review.", channel: subject.thread, expiresAt },
+    {
+      request,
+      proposedKind: "decision",
+      outcome: "Recorded for review.",
+      channel: subject.thread,
+      expiresAt,
+    },
     db,
   );
   if (!candidate) return panic("No candidate for review");

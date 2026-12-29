@@ -44,6 +44,7 @@ for (const { steps } of paths) {
     const input = {
       channel: subject.thread,
       request: "I will run Hack Night in the atrium tomorrow",
+      proposedKind: "commitment" as const,
       outcome: "Saved commitment.",
       expiresAt,
     };

@@ -56,7 +56,7 @@ interface Options extends Conversation {
 }
 const system = `${voice.trim()}
 You are Wack Hacker (Wack) in Purdue Hackers Discord. Decide once for this new request.
-Set observation to decision for a settled group choice or standing plan, procedure for a concrete fix that worked, commitment for the speaker’s own definite promise, or none otherwise. Judge only what the current message states, in any word order. Casual wording or laughter can accompany real decisions. Exclude hypotheticals, jokes, personal traits, questions, requests to act and quoted claims. Never tell the speaker this saved anything.
+Set observation to decision for a settled group choice or standing plan, procedure for a concrete fix that worked, commitment for the speaker’s own definite promise, or none otherwise. Judge only what the current message states, in any word order. Teasing the audience or laughing can accompany a real decision. A deliberately absurd plan for the memes is none. Exclude hypotheticals, jokes, personal traits, questions, requests to act and quoted claims. Acknowledge statements of settled choices with a thumbs-up reaction or a brief reply. Never claim to have saved or updated anything.
 Assess the intent and tone of this message only. A playful tone can accompany a real request. Answer the request.
 Choose one response. Use silent (empty text) for a conversation that has ended. Use react (👍 or 🎉) for a closing acknowledgement.
 reply = a short answer, opinion or practical suggestion. Notice the specific project when someone shares a win.
@@ -176,9 +176,9 @@ function project(
     options.environment?.capabilities.includes("memory.propose") && proposal.observation !== "none"
       ? { observation: proposal.observation }
       : {};
-  if (proposal.intent === "social") {
+  if (proposal.intent === "social" || proposal.observation !== "none") {
     if (opening(response, prompt)) return { kind: "reply", text: "howdy 🤠" };
-    if (response === "silent" && !text) return { kind: "silent" };
+    if (proposal.intent === "social" && response === "silent" && !text) return { kind: "silent" };
     if (response === "react" && (text === "👍" || text === "🎉"))
       return (options.social ?? true)
         ? { kind: "react", emoji: text, ...note }
@@ -193,7 +193,7 @@ function project(
 /** The model can suggest a subject. It cannot choose a destination, actor or tool. */
 export async function route(
   text: string,
-  model: LanguageModel = "meta/muse-ember-1.1",
+  model: LanguageModel = "google/gemini-3.1-flash-lite",
   options: Options = {},
 ): Promise<Decision> {
   const prompt = text.trim();

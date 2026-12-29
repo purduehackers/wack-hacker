@@ -18,10 +18,16 @@ const correction = "We decided to move Hack Night to the studio.";
 const second = "810000000000000051";
 const third = "810000000000000052";
 
-async function add(db: Client, scope: Subject, request = decision, expiresAt?: number) {
+async function add(
+  db: Client,
+  scope: Subject,
+  request = decision,
+  expiresAt?: number,
+  kind: "decision" | "commitment" | "observation" = "decision",
+) {
   const ref = await capture(
     scope,
-    { channel: scope.thread, request, outcome: "Recorded.", expiresAt },
+    { channel: scope.thread, request, proposedKind: kind, outcome: "Recorded.", expiresAt },
     db,
   );
   if (!ref) return panic("Missing candidate");
@@ -395,8 +401,8 @@ test("a full batch drains each distinct audience before it retries an unanswered
 test("identical commitments from two speakers need independent review", async () => {
   const { db, subject } = await fixture();
   const request = "I will bring two soldering irons.";
-  await add(db, subject, request);
-  await add(db, { ...subject, source: second, owner: third }, request);
+  await add(db, subject, request, undefined, "commitment");
+  await add(db, { ...subject, source: second, owner: third }, request, undefined, "commitment");
   const seen = new Set<string>();
   for (const pass of [true, false]) {
     expect(

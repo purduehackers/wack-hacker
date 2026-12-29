@@ -11,7 +11,7 @@ vars == <<phase, inputs, checks>>
 
 Init ==
   /\ phase = "requested"
-  /\ scope \in {"parent", "organization", "thread", "personal"}
+  /\ scope \in {"parent", "organization", "thread", "personal", "history"}
   /\ linked \in BOOLEAN
   /\ verified \in BOOLEAN
   /\ revision = 0
@@ -20,13 +20,14 @@ Init ==
 \* Check the access decision separately from the implementation guards.
 \* The two sources must both still be available to the current audience.
 Permitted ==
-  /\ scope \in {"parent","organization"} /\ linked
+  /\ scope \in {"parent","organization","history"} /\ linked
   /\ verified /\ member /\ shared /\ first /\ second
 
 Allow ==
   /\ (scope # "thread" \/ Fault = "thread")
   /\ (scope # "personal" \/ Fault = "personal")
-  /\ (linked \/ Fault = "parent")
+  \* History needs a matching MCP citation receipt. Raw archive output cannot prove this link.
+  /\ (linked \/ Fault = "parent" \/ (scope = "history" /\ Fault = "unbound"))
   /\ (verified \/ Fault = "review")
   /\ (member \/ Fault = "member")
   /\ (shared \/ Fault = "policy")
@@ -93,7 +94,7 @@ Spec == Unfair /\ WF_vars(Advance)
 \* A queued response may go stale. We check successful retrieval at
 \* revision zero and recheck the exact revision for every delivery.
 Safe ==
-  /\ (phase = "queued" => scope \in {"parent","organization"} /\ linked /\ (verified \/ revision # 0))
+  /\ (phase = "queued" => scope \in {"parent","organization","history"} /\ linked /\ (verified \/ revision # 0))
   /\ (phase = "delivered" => Permitted /\ revision = 0)
 Progress == <>Terminal
 ====

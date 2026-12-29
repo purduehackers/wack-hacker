@@ -70,7 +70,7 @@ const coverage = new Map([
     ],
   ],
   ["Paint", ["retired", "uncertain", "applied", "uncertain", "applied", "applied"]],
-  ["Memory", ["superseded", "revoked", "expired", "merged"]],
+  ["Memory", ["superseded", "revoked", "expired", "merged", "candidate", "discarded"]],
   ["Routine", ["completed", "unknown", "cancelled", "cancelled", "completed"]],
 ]);
 
@@ -117,7 +117,7 @@ const requiredSteps = new Map([
       "Send Handoff Reclaim Send Acknowledge",
     ],
   ],
-  ["Memory", ["RetireInput"]],
+  ["Memory", ["RetireInput", "Classify"]],
   [
     "Routine",
     [
@@ -196,6 +196,8 @@ const witnesses = {
     "reclaim-nonce": "Send Handoff Reclaim Send",
   },
   Memory: {
+    veto: "Classify",
+    invent: "Classify",
     visibility: "Merge Review Read",
     source: "Review RevokeSource Read",
     review: "Merge Read",

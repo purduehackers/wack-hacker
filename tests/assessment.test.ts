@@ -2,9 +2,12 @@
 import { expect, test } from "bun:test";
 
 import { MockLanguageModelV4 } from "ai/test";
+import { panic } from "better-result";
 
+import { capture } from "../agent/lib/memory/capture.ts";
 import { route, type Assessment } from "../gateway/route.ts";
 import type { MemoryHit } from "../shared/memory.ts";
+import { fixture } from "./memory/fixture.ts";
 
 function modelFor(output: {
   intent: string;
@@ -90,7 +93,13 @@ test("one request carries scoped evidence and produces only advisory labels and 
 });
 
 test("the routing call identifies a decision even when the acknowledgement is a reaction", async () => {
-  const model = modelFor({ ...social, response: "react", text: "👍", observation: "decision" });
+  const model = modelFor({
+    ...social,
+    intent: "operational",
+    response: "react",
+    text: "👍",
+    observation: "decision",
+  });
   const current = "Going forward, we meet at BIDC for Hack Night.";
   expect(
     await route(current, model, { environment: { capabilities: ["memory.propose"] } }),
@@ -152,4 +161,33 @@ test("a proposal cannot grant capabilities or inject new output types", async ()
     expect((await route("what about that one?", model)).kind).toBe("clarify");
     expect(model.doGenerateCalls).toHaveLength(1);
   }
+});
+
+test("the router's decision reaches SQL without a second interpretation of tone", async () => {
+  const { db, subject } = await fixture();
+  const cases = [
+    ["We decided to move Hack Night to BIDC lol", "decision"],
+    ["Going forward, we meet at BIDC for Hack Night.", "decision"],
+    ["We decided to move Hack Night to the moon for the memes.", "none"],
+    ["We decided to move Hack Night to BIDC, you nerds.", "decision"],
+  ] as const;
+  for (const [i, [request, observation]] of cases.entries()) {
+    const model = modelFor({ ...social, response: "reply", text: "got it", observation });
+    const result = await route(request, model, {
+      environment: { capabilities: ["memory.propose"] },
+    });
+    if (result.kind !== "reply") panic("Expected a reply");
+    const saved = await capture(
+      { ...subject, source: subject.source.slice(0, -1) + String(i) },
+      { channel: subject.thread, request, proposedKind: result.observation, outcome: result.text },
+      db,
+    );
+    expect(!!saved).toBe(observation === "decision");
+  }
+  const rows = await db.execute("SELECT kind,content,status FROM memories ORDER BY rowid");
+  expect(rows.rows.map(({ kind, content, status }) => ({ kind, content, status }))).toEqual(
+    cases
+      .filter(([, kind]) => kind === "decision")
+      .map(([content]) => ({ kind: "decision", content, status: "candidate" })),
+  );
 });

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { initialTransition, transition, type AnyStateMachine } from "xstate";
 
 import { mayDecide } from "../agent/lib/approvals.ts";
+import { observation } from "../agent/lib/memory/capture.ts";
 import { operationRequest } from "../agent/lib/providers/authorization.ts";
 import { discordDestination, visibleDiscord } from "../agent/lib/providers/discord.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
@@ -497,6 +498,10 @@ function effectPaths() {
   ];
 }
 
+function classify(text: string, label?: "decision") {
+  const phase = observation(text, label) === "discard" ? "discarded" : "candidate";
+  return via([{ phase: label ? "labeled" : "abstained" }, { phase }], "Classify");
+}
 function memoryPaths() {
   return [
     via(
@@ -515,6 +520,8 @@ function memoryPaths() {
       "Expire",
     ),
     via(phases(memory, "merge"), "RetireInput"),
+    classify("We decided to move Hack Night to BIDC, you nerds.", "decision"),
+    classify("We decided to move Hack Night to the moon for the memes."),
   ];
 }
 

@@ -39,7 +39,11 @@ async function setup(cleanup: DisposableStack, request = statement) {
   cleanup.defer(() => accessCheck.mockRestore());
   const sourceCheck = spyOn(evidence, "restSourceCheck").mockReturnValue(visible);
   cleanup.defer(() => sourceCheck.mockRestore());
-  const ref = await capture(subject, { channel: subject.thread, request, outcome: "Noted." }, db);
+  const ref = await capture(
+    subject,
+    { channel: subject.thread, request, proposedKind: "decision", outcome: "Noted." },
+    db,
+  );
   if (!ref || !(await reviewProposal(subject, ref, db))) return panic("Missing proposal.");
   expect(await review(subject, ref, "approve", db)).toBe(true);
   const current = access.discordAuth(subject);
@@ -229,7 +233,7 @@ test("shared cards name the audience and stale listings cannot disclose referenc
   const sibling = { ...subject, thread: other, source: "810000000000000066" };
   const ref = await capture(
     sibling,
-    { channel: sibling.thread, request: statement, outcome: "Noted." },
+    { channel: sibling.thread, request: statement, proposedKind: "decision", outcome: "Noted." },
     db,
   );
   if (!ref) return panic("Missing shared proposal.");
@@ -263,6 +267,7 @@ test("replacement cards require evidence for the prior revision and the proposal
     {
       channel: subject.thread,
       request: "We decided to move the workshop to Saturday.",
+      proposedKind: "decision",
       outcome: "Noted.",
     },
     db,

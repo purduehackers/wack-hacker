@@ -1,43 +1,52 @@
 /** @fileoverview Alexandria ranks the archive. Discord supplies the current text and permissions. */
-import { Result } from "better-result";
+
 import type { SessionAuth } from "eve/context";
-import { calls, type SessionView } from "eve/events";
+import { calls, data, type SessionView } from "eve/events";
 import type { HarnessRequest, HarnessRequestContext } from "eve/experimental/harness";
 import { z } from "zod";
 
-import {
-  discordRead,
-  guildId,
-  isConnectionUrl,
-  recheckCapability,
-  sessionCapability,
-} from "../../shared/access.ts";
+import { discordRead, guildId, recheckCapability, sessionCapability } from "../../shared/access.ts";
 import {
   historyChannels,
   historyEvidence,
   historySource,
-  HistoryUnavailable,
   recheckHistory,
   type HistorySource,
 } from "../../shared/history.ts";
 import { discordId } from "../../shared/policy.ts";
 
+export const archiveTool = "alexandria__alexandria";
+export const archiveEvent = "discord.history.sources";
+const record = z.strictObject({ callId: z.string(), sources: z.array(historySource).max(4) });
+
+const question = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((value) => !value.includes("\0") && Array.from(value).length <= 400);
+const lead = z.object({
+  channel: discordId.optional(),
+  open: discordId.optional(),
+  around: discordId.optional(),
+  anchors: z.array(discordId).max(8).optional(),
+  channelOf: discordId.optional(),
+  authorOf: discordId.optional(),
+});
 export const historyInput = z
   .strictObject({
-    action: z.enum(["lexical", "search", "discover", "context", "related"]),
-    value: z
-      .string()
-      .trim()
-      .min(1)
-      .refine((value) => !value.includes("\0") && Array.from(value).length <= 400),
+    action: z
+      .enum(["investigate", "lexical", "search", "discover", "context", "related"])
+      .default("investigate"),
+    question,
+    lead: lead.optional(),
   })
   .refine(
-    ({ action, value }) =>
-      (action !== "context" && action !== "related") || discordId.safeParse(value).success,
-    { path: ["value"] },
+    (input) =>
+      (!input.lead || input.action === "investigate") &&
+      ((input.action !== "context" && input.action !== "related") ||
+        discordId.safeParse(input.question).success),
   );
-type Query = z.output<typeof historyInput>;
-const response = z.strictObject({ result: z.string().max(96_000) });
+
 export const historyReceipt = z.strictObject({
   source: z.literal("Alexandria"),
   evidence: z
@@ -64,89 +73,77 @@ const unavailable = {
   error: "I couldn't verify that history in this channel and thread.",
 } as const;
 
-const archive = z.object({
-  url: z.string().refine(isConnectionUrl),
-  token: z
+/** The MCP server requires its dedicated archive bearer. */
+export function archiveToken() {
+  return z
     .string()
     .trim()
-    .regex(/^[!-~]{32,1024}$/u),
-});
-
-function configuration() {
-  return archive.safeParse({
-    url:
-      process.env.ALEXANDRIA_API_URL ??
-      (process.env.ALEXANDRIA_WACK_TOKEN
-        ? "https://ph-organizer-sync.vercel.app/api/query"
-        : undefined),
-    token: process.env.ALEXANDRIA_API_TOKEN ?? process.env.ALEXANDRIA_WACK_TOKEN,
-  }).data;
+    .regex(/^[!-~]{32,1024}$/u)
+    .safeParse(process.env.ALEXANDRIA_MCP_TOKEN).data;
 }
 
-/** Hide the tool unless the requester and the session both allow an organizer archive read. */
+/** Missing Discord credentials also prevent citation verification. */
 export function canSearchHistory(auth: SessionAuth) {
   return (
     sessionCapability(auth, "history.search") &&
-    !!configuration() &&
+    !!archiveToken() &&
     !!process.env.DISCORD_BOT_TOKEN?.trim()
   );
 }
 
-/** Bound the response before JSON parsing, including compressed or chunked replies. */
-async function queryArchive(config: z.output<typeof archive>, query: Query, signal: AbortSignal) {
-  const request = await Result.tryPromise(() =>
-    fetch(config.url, {
-      method: "POST",
-      redirect: "error",
-      cache: "no-store",
-      credentials: "omit",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.token },
-      body: JSON.stringify(query),
-      signal,
-    }),
-  );
-  if (Result.isError(request)) return Result.err(new HistoryUnavailable());
-  const result = request.value;
-  if (
-    result.status !== 200 ||
-    !result.body ||
-    result.redirected ||
-    result.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  ) {
-    await result.body?.cancel();
-    return Result.err(new HistoryUnavailable());
+/** Reject message seeds outside the current Discord audience before asking the archive. */
+export async function authorized(
+  input: unknown,
+  session: SessionAuth,
+  signal: AbortSignal,
+  read = discordRead,
+) {
+  const query = historyInput.safeParse(input).data;
+  const auth = session.current;
+  if (!auth || !query || signal.aborted || !canSearchHistory(session)) return false;
+  const channels = historyChannels(auth);
+  const filter = query.lead;
+  if (filter?.channel && !channels.includes(filter.channel)) return false;
+  if (!(await recheckCapability(auth, "history.search", read))) return false;
+  const seeds = new Set([
+    filter?.open,
+    filter?.around,
+    filter?.authorOf,
+    filter?.channelOf,
+    ...(filter?.anchors ?? []),
+  ]);
+  if (query.action === "context" || query.action === "related") seeds.add(query.question);
+  for (const anchor of seeds) {
+    if (!anchor) continue;
+    const checks = await Promise.all(channels.map((room) => historyEvidence(room, anchor, read)));
+    if (!checks.some((item) => item.isOk()) || signal.aborted) return false;
   }
-  const buffers: Uint8Array[] = [];
-  let length = 0;
-  for await (const chunk of result.body) {
-    length += chunk.byteLength;
-    if (length > 96_000) return Result.err(new HistoryUnavailable());
-    buffers.push(chunk);
-  }
-  const raw = Result.try((): unknown => JSON.parse(Buffer.concat(buffers).toString("utf8")));
-  if (Result.isError(raw)) return Result.err(new HistoryUnavailable());
-  const data = response.safeParse(raw.value).data;
-  return data ? Result.ok(data.result) : Result.err(new HistoryUnavailable());
+  return !signal.aborted;
 }
 
-/** Only standalone citation lines are candidates. Archive snippets and counts never reach Eve. */
-function references(text: string, channels: string[], seed?: string) {
-  const hits = new Map<string, string>();
+/** Investigate lists message IDs until opened. Never trust a snippet or an inferred channel. */
+function references(text: string, channels: string[]) {
+  const hits = new Map<string, string[]>();
+  let anchor = false;
   for (const line of text.split("\n")) {
-    const parts = /^   https:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)$/u.exec(line);
-    const id = discordId.safeParse(parts?.[3]).data;
-    if (id && parts?.[1] === guildId && parts[2] && channels.includes(parts[2]))
-      hits.set(id, parts[2]);
+    if (line.startsWith("[▶ SEED]")) anchor = true;
+    const url = /^ {0,3}https:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)$/u.exec(line);
+    const id = discordId.safeParse(url?.[3]).data;
+    if (id && url?.[1] === guildId && url[2] && channels.includes(url[2])) {
+      hits.set(id, [url[2]]);
+      if (anchor)
+        return [[id, [url[2]]] as const, ...[...hits].filter(([key]) => key !== id)].slice(0, 4);
+    }
+    const header = /^\[(\d{15,22})\] \d{4}-\d\d-\d\dT\d\d:\d\d/u.exec(line);
+    if (header?.[1] && !hits.has(header[1])) hits.set(header[1], channels);
   }
-  const ordered = [...hits];
-  if (seed) ordered.sort(([a], [b]) => Number(b === seed) - Number(a === seed));
-  return ordered.slice(0, 4);
+  return [...hits].slice(0, 4);
 }
 
 function excerpt(body: string) {
   let text = body.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, "Bearer [redacted]");
   for (const secret of [
-    process.env.ALEXANDRIA_API_TOKEN ?? process.env.ALEXANDRIA_WACK_TOKEN,
+    process.env.ALEXANDRIA_MCP_TOKEN,
     process.env.DISCORD_BOT_TOKEN,
     process.env.CMS_MCP_TOKEN,
     process.env.AGENT_INGRESS_SECRET,
@@ -158,79 +155,51 @@ function excerpt(body: string) {
   return Array.from(text).slice(0, 640).join("");
 }
 
-async function search(
-  query: Query,
-  session: SessionAuth,
-  signal: AbortSignal,
-  read: typeof discordRead,
-) {
-  const config = configuration();
+/** Eve passes the normalized text of the one permitted MCP tool. */
+export async function projectHistory(output: unknown, session: SessionAuth, read = discordRead) {
+  const text = z.string().max(96_000).safeParse(output).data;
   const auth = session.current;
-  if (
-    !config ||
-    !process.env.DISCORD_BOT_TOKEN?.trim() ||
-    !auth ||
-    !sessionCapability(session, "history.search") ||
-    signal.aborted ||
-    !(await recheckCapability(auth, "history.search", read))
-  )
-    return unavailable;
-  const channels = historyChannels(auth);
-  if (query.action === "context" || query.action === "related") {
-    const seeds = await Promise.all(
-      channels.map((room) => historyEvidence(room, query.value, read)),
-    );
-    if (!seeds.some((item) => Result.isOk(item))) return unavailable;
-  }
-  const result = await queryArchive(config, query, signal);
-  if (Result.isError(result) || signal.aborted) return unavailable;
-  const hits = references(
-    result.value,
-    channels,
-    query.action === "context" ? query.value : undefined,
-  );
+  if (!text || !auth || !canSearchHistory(session)) return unavailable;
   const originals = await Promise.all(
-    hits.map(([id, channel]) => historyEvidence(channel, id, read)),
+    references(text, historyChannels(auth)).map(async ([id, channels]) => {
+      for (const room of channels) {
+        const original = await historyEvidence(room, id, read);
+        if (original.isOk()) return [{ ...original.value, text: excerpt(original.value.text) }];
+      }
+      return [];
+    }),
   );
-  const evidence = originals.flatMap((item) =>
-    Result.isOk(item) ? [{ ...item.value, text: excerpt(item.value.text) }] : [],
-  );
-  if (
-    !evidence.length ||
-    !(await recheckCapability(auth, "history.search", read)) ||
-    signal.aborted
-  )
+  const evidence = originals.flat();
+  if (!evidence.length || !(await recheckCapability(auth, "history.search", read)))
     return unavailable;
   return { source: "Alexandria", evidence } as const;
 }
 
-/** All transport, decoding and access failures have the same safe model-facing result. */
-export async function searchHistory(
-  input: Query,
-  session: SessionAuth,
-  signal: AbortSignal,
-  read = discordRead,
-) {
-  const query = historyInput.safeParse(input);
-  if (!query.success) return unavailable;
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
-  const result = await Result.tryPromise(() => search(query.data, session, timeout, read));
-  return Result.isOk(result) ? result.value : unavailable;
+/** Only accept citations emitted for this exact MCP invocation. */
+export function projectedSources(view: SessionView, callId: string) {
+  return data(view, { kind: archiveEvent })
+    .map((entry) => record.safeParse(entry.value).data)
+    .find((receipt) => receipt?.callId === callId)?.sources;
 }
 
-/** Eve may reuse old replies, so every source that informed this session must still be valid. */
+/** Existing Eve sessions may contain pre-MCP receipts. Only use the checked projection for MCP calls. */
 export function historySources(view: SessionView) {
   let entries: HistorySource[] | undefined;
   for (const call of calls(view, { kind: "tool" })) {
-    if (call.name !== "search_history" || call.outcome !== "completed") continue;
-    if (z.strictObject({ error: z.literal(unavailable.error) }).safeParse(call.output).success)
-      continue;
-    const verified = historyReceipt.safeParse(call.output);
-    if (!verified.success) return [];
-    entries ??= [];
-    for (const { source } of verified.data.evidence)
-      if (!entries.some((ref) => ref.digest === source.digest)) entries.push(source);
-    if (entries.length > 48) return [];
+    if (call.outcome !== "completed") continue;
+    let sources: HistorySource[] | undefined;
+    if (call.name === archiveTool) sources = projectedSources(view, call.callId);
+    else if (call.name === "search_history") {
+      if (z.strictObject({ error: z.literal(unavailable.error) }).safeParse(call.output).success)
+        continue;
+      sources = historyReceipt.safeParse(call.output).data?.evidence.map((item) => item.source);
+    } else continue;
+    if (!sources) return [];
+    for (const item of sources) {
+      entries ??= [];
+      if (!entries.some((ref) => ref.digest === item.digest)) entries.push(item);
+      if (entries.length > 48) return [];
+    }
   }
   return entries;
 }

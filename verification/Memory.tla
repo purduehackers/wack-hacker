@@ -15,9 +15,10 @@ VARIABLES phase, first, second, support, canWrite, sourceLive, member, queued, l
 vars == <<phase, first, second, support, canWrite, sourceLive, member, queued, leaked, lifetime>>
 
 Init ==
-    /\ phase = "candidate"
-    /\ lifetime = "timed"
     /\ first \in Sources
+    /\ phase \in {"candidate", "labeled", "abstained"}
+    /\ phase = "candidate" \/ first # "receipt"
+    /\ lifetime = "timed"
     /\ second = first
     /\ support = 1
     /\ canWrite = FALSE
@@ -25,6 +26,14 @@ Init ==
     /\ member = TRUE
     /\ queued = ""
     /\ leaked = FALSE
+
+\* An implicit, eligible observation can enter review only with the model's label.
+Classify ==
+    /\ phase \in {"labeled", "abstained"}
+    /\ phase' = IF (phase = "labeled" /\ Fault # "veto") \/ Fault = "invent"
+                THEN "candidate" ELSE "discarded"
+    /\ leaked' = ((phase' = "candidate") # (phase = "labeled"))
+    /\ UNCHANGED <<first, second, support, canWrite, sourceLive, member, queued, lifetime>>
 
 \* Capture assigns a finite review deadline. A clock step crosses it.
 \* A late sweep cannot extend eligibility for review, recall or delivery.
@@ -141,6 +150,7 @@ Schedule ==
     \/ \E id \in Sources : RetireInput(id)
     \/ \E op \in {"discard", "review", "authorize"} : Dream(op)
 Next ==
+    \/ Classify
     \/ Tick \/ Schedule
     \/ Review \/ Invalidate \/ Resolve \/ RevokeSource \/ LoseMembership
     \/ \E d \in Destinations : Read(d)

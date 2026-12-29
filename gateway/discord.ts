@@ -377,7 +377,7 @@ export class Discord {
     job: Received,
     data: RequestData,
     branch: Branch | undefined,
-    knowledge: MemoryHit[],
+    knowledge: Promise<MemoryHit[]>,
     active?: Running,
   ): Promise<Decision> {
     if (retention.test(data.text)) {
@@ -404,7 +404,7 @@ export class Discord {
     job: Received,
     data: RequestData,
     branch: Branch | undefined,
-    knowledge: MemoryHit[],
+    knowledge: Promise<MemoryHit[]>,
     active?: Running,
   ) {
     const inThread = job.channel !== job.parent;
@@ -420,7 +420,7 @@ export class Discord {
     const decision = await route(data.text, undefined, {
       origin,
       destination: subject,
-      environment: { capabilities: grants, knowledge, ...current },
+      environment: { capabilities: grants, knowledge: await knowledge, ...current },
       context,
       speaker: job.owner,
       thread: inThread && !active,
@@ -558,17 +558,18 @@ export class Discord {
   async #respond(job: Received, data: RequestData, live?: Running) {
     const { text, message } = data;
     const subject = this.#subject(job, data);
-    const [branch, knowledge] = await Promise.all([
-      this.#record(job, data),
-      this.#knowledge(subject, text),
-    ]);
+    const recallTask = this.#knowledge(subject, text);
+    const branch = await this.#record(job, data);
     if (job.branch && !branch) return "retry" as const;
     if (branch?.reservation === job.source)
       return this.#work(job, data, "Project discussion", branch);
     if (branch?.thread && job.channel === job.parent) {
       return this.#redirect(job, branch.thread);
     }
-    const decision = await this.#decide(job, data, branch, knowledge, live);
+    const [decision, knowledge] = await Promise.all([
+      this.#decide(job, data, branch, recallTask, live),
+      recallTask,
+    ]);
     if (!(await this.#ledger.renew())) return "retry" as const;
     if (decision.kind === "silent") return "ignore" as const;
     if (decision.kind === "react") {

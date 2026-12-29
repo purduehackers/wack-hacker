@@ -27,7 +27,12 @@ type Scenario = ReturnType<typeof disclosurePaths>[number]["input"];
 async function propose(db: Client, subject: Subject, request: string) {
   const candidate = await capture(
     subject,
-    { request, outcome: "Submitted for review.", channel: subject.thread },
+    {
+      request,
+      proposedKind: "decision",
+      outcome: "Submitted for review.",
+      channel: subject.thread,
+    },
     db,
   );
   if (!candidate) return panic("No candidate");

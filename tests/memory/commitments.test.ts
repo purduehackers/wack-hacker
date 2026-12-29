@@ -22,7 +22,7 @@ async function pending() {
   const request = text + " by <t:" + dueAt / 1000 + ":R>.";
   const ref = await capture(
     subject,
-    { request, channel: subject.thread, outcome: "Proposed." },
+    { request, channel: subject.thread, proposedKind: "commitment", outcome: "Proposed." },
     db,
   );
   if (!ref) return panic("Missing commitment");

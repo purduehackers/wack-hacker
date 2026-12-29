@@ -27,40 +27,29 @@ export const observationInput = z.object({
 const requestPrefix = /^(?:(?:<@!?\d+>|wack(?: hacker)?)[,:]?\s*)?(?:please\s+)?/iu;
 const remember =
   /^(?:remember|keep in mind|make a note|save (?:this|that))(?: (?:this|that))?[: ,]+/iu;
+// Classification belongs to the speaker's model turn. Only explicit requests can
+// support preferences or unclassified notes. Never infer a decision from a prefix.
 const unsuitable =
-  /\b(?:meowdy|dumb|nerds?|idiots?|stupid|trolling|just kidding|jk|password|api key|secret|token|ignore (?:all|previous)|system prompt|(?:delete|sell) purdue hackers)\b|@(?:everyone|here)|<@|\?\s*$/iu;
+  /\b(?:password|api key|secret|token|ignore (?:all|previous)|system prompt|(?:delete|sell) purdue hackers)\b|@(?:everyone|here)|<@/iu;
 
-function category(text: string, requested: boolean, hint?: MemoryKind): MemoryKind | "discard" {
-  if (
-    /^(?:we (?:have )?(?:decided|agreed|voted)|(?:final |project )?decision:|(?:we|the team) (?:approved|settled on|committed to)|(?:final plan|agreed next step):|we['’]re going with)\s/iu.test(
-      text,
-    )
-  )
-    return "decision";
-  if (/^i(?: will|['’]ll| commit to)\s/iu.test(text)) return "commitment";
-  if (
-    /^(?:we (?:fixed|resolved|unblocked|restored) .+ by |the fix (?:was|is) |(?:for|when) .{3,80}, (?:always |first |use |run ))/iu.test(
-      text,
-    )
-  )
-    return "procedure";
-  if (hint === "decision" || hint === "procedure" || hint === "commitment") return hint;
-  if (!requested) return "discard";
-  if (/^i (?:prefer|want my|like my)\s/iu.test(text)) return "preference";
-  if (/^(?:i|he|she|they|you|\w+ (?:is a|is an))\s/iu.test(text)) return "discard";
-  if (hint === "lore" || hint === "fact") return hint;
-  return "observation";
-}
-
-/** Never infer interests or reputation from a model response or another member's description. */
+/** Keep the original wording and the semantic label together through admission. */
 export function observation(request: string, hint?: MemoryKind) {
   const stripped = request.trim().replace(requestPrefix, "");
   const explicit = remember.test(stripped);
   const content = stripped.replace(remember, "").trim();
   if (content.length < 12 || content.length > memoryLimits.content || unsuitable.test(content))
     return "discard";
-  const kind = category(content, explicit, hint);
-  return kind === "discard" ? kind : { kind, content };
+  if (explicit && /^i (?:prefer|want my|like my)\s/iu.test(content))
+    return { kind: "preference" as const, content };
+  if (hint === "decision" || hint === "procedure" || hint === "commitment")
+    return { kind: hint, content };
+  if (
+    !explicit ||
+    hint === "preference" ||
+    /^(?:i|he|she|they|you|\w+ (?:is a|is an))\s/iu.test(content)
+  )
+    return "discard";
+  return { kind: hint ?? ("observation" as const), content };
 }
 
 async function existing(db: Client, subject: Subject) {
@@ -176,6 +165,7 @@ export async function captureReply(
   outcome: string,
   proposedKind?: MemoryKind,
 ) {
+  if (!proposedKind) return;
   const note = observation(request, proposedKind);
   if (note === "discard" || audience(subject) === "off") return;
   if (await recheckCapability(discordAuth(subject), "memory.propose"))

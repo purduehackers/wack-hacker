@@ -15,7 +15,7 @@ import { memoryKind, memoryLimits, memoryRef } from "../../shared/memory.ts";
 import { discordId } from "../../shared/policy.ts";
 import type { Progress } from "../../shared/progress.ts";
 import { publicEvent, published } from "../connections/cms.ts";
-import { historyReceipt } from "./alexandria.ts";
+import { archiveTool, historyReceipt, projectedSources } from "./alexandria.ts";
 import { settlement } from "./approvals.ts";
 import { stagedFiles } from "./artifacts.ts";
 import { discordEventReceipt } from "./calendar.ts";
@@ -46,7 +46,7 @@ function kind({ name, input }: CallObservation): Milestone["activity"] {
   if (name === "cms__findEvents" || name === "public_events") return "cms";
   if (name === "discord__list_events" || name === "discord_events") return "discord";
   if (name === "write_file" || name === "bash") return "workspace";
-  if (name === "search_history") return "history";
+  if (name === archiveTool || name === "search_history") return "history";
   if (name === "remember") return "memory";
   if (name === "native") return "native";
   if (name === "organizer_action") return "action";
@@ -118,13 +118,17 @@ function outcome(call: CallObservation, activity: Milestone["activity"]): Milest
 }
 
 /** Keep exact tool names inside Eve. The gateway only receives coarse activity categories. */
-export function milestone(call: CallObservation): Milestone {
+export function milestone(call: CallObservation, view?: SessionView): Milestone {
   const activity = kind(call);
   const entry: Milestone = {
     activity,
     state: outcome(call, activity),
     at: Date.parse(call.endedAt ?? call.startedAt ?? "") || 0,
   };
+  if (call.name === archiveTool && view && call.outcome === "completed") {
+    const sources = projectedSources(view, call.callId);
+    if (sources) entry.state = sources.length ? "confirmed" : "failed";
+  }
   if (activity === "memory" && call.name === "review_memory") entry.lookup = true;
   return entry;
 }
@@ -151,7 +155,7 @@ export function project(
     .slice(-9)
     .map(({ name, size }) => ({ name, size }));
   const milestones = observed
-    .map(milestone)
+    .map((call) => milestone(call, view))
     .sort((a, b) => a.at - b.at)
     .slice(-12);
   const latest = runs(view, { turnId }).at(-1);

@@ -1,38 +1,38 @@
-/** @fileoverview Serve the archive protocol on loopback and resolve cited messages against a mutable Discord fixture. */
+/** @fileoverview Resolve MCP citations against a mutable Discord fixture. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { panic } from "better-result";
 import { ChannelType, PermissionFlagsBits } from "discord.js";
-import { emptySessionView, foldEvents, type Fact, type JsonValue } from "eve/events";
+import { emptySessionView } from "eve/events";
 import type { HarnessRequest } from "eve/experimental/harness";
 import type { DynamicContext } from "eve/tools";
 
+import connection from "../agent/connections/alexandria.ts";
 import {
   guardHistory,
   historyInput,
   historyReceipt,
   historySources,
-  searchHistory,
+  authorized,
+  projectHistory,
 } from "../agent/lib/alexandria.ts";
-import searchTool from "../agent/tools/search_history.ts";
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
 import { discordAuth, guildId, organizerRole } from "../shared/access.ts";
 import { recheckHistory } from "../shared/history.ts";
 import { wireNull } from "../shared/wire.ts";
+import { sessionView } from "./machines/disclosure.ts";
 import { bot, organizer, pilot, usePolicyFixture } from "./policy-fixture.ts";
 
 usePolicyFixture();
 const archiveToken = "loopback-archive-token-0123456789";
 const botToken = "isolated-bot-token";
-const prior = ["VERCEL", "ALEXANDRIA_API_URL", "ALEXANDRIA_API_TOKEN"].map(
-  (key) => [key, process.env[key]] as const,
-);
+const prior = ["ALEXANDRIA_MCP_TOKEN"].map((key) => [key, process.env[key]] as const);
 const { parent, thread, owner } = pilot;
 const first = "100000000000000005";
 const reply = "100000000000000006";
 const privateRoom = "100000000000000007";
 const auth = { current: organizer, initiator: organizer };
-const query = { action: "search", value: "How many irons?" } as const;
+const query = { action: "search", question: "How many irons?" } as const;
 const permissions = String(PermissionFlagsBits.ViewChannel);
 const readHistory = String(PermissionFlagsBits.ReadMessageHistory);
 const guild = "/guilds/" + guildId;
@@ -42,8 +42,7 @@ const threadLink = uri + thread + "/" + reply;
 const result = "1. 2026-01-01  ·  body #1\n   obsolete excerpt\n   " + link + "\n";
 
 beforeEach(() => {
-  delete process.env.VERCEL;
-  process.env.ALEXANDRIA_API_TOKEN = archiveToken;
+  process.env.ALEXANDRIA_MCP_TOKEN = archiveToken;
   process.env.DISCORD_BOT_TOKEN = botToken;
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({
     [parent]: {
@@ -62,32 +61,6 @@ afterEach(() => {
     else process.env[key] = value;
   }
 });
-
-function archive(respond = () => Response.json({ result })) {
-  const requests: { method: string; path: string; token: string; body: string; length: number }[] =
-    [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req) {
-      requests.push({
-        method: req.method,
-        path: URL.parse(req.url)?.pathname ?? "",
-        token: req.headers.get("authorization") ?? "",
-        length: Number(req.headers.get("content-length")),
-        body: await req.text(),
-      });
-      return respond();
-    },
-  });
-  process.env.ALEXANDRIA_API_URL = server.url.origin + "/search";
-  return {
-    requests,
-    async [Symbol.asyncDispose]() {
-      await server.stop(true);
-    },
-  };
-}
 
 function path(room: string, id: string) {
   return "/channels/" + room + "/messages/" + id;
@@ -147,10 +120,9 @@ function discord() {
   return { read, log, post, replies, overwrites, member };
 }
 
-function run(box: ReturnType<typeof discord>, signal = AbortSignal.timeout(1000)) {
-  return searchHistory(query, auth, signal, box.read);
+function run(box: ReturnType<typeof discord>, output: unknown = result) {
+  return projectHistory(output, auth, box.read);
 }
-
 function context(): DynamicContext {
   return {
     session: { id: "history-fixture", auth },
@@ -166,11 +138,10 @@ function context(): DynamicContext {
 }
 
 test("Eve discovers a configured organizer-only tool, with no impersonation by steering or routines", async () => {
-  await using server = archive();
-  const evaluate = dynamicEvaluate(searchTool);
+  const evaluate = dynamicEvaluate(connection);
   const ctx = context();
   const selected = await evaluate(ctx);
-  expect(selected).not.toBe(wireNull);
+  expect(selected).toMatchObject({ tools: { allow: ["alexandria"] } });
   expect(JSON.stringify(selected)).not.toContain(archiveToken);
   const member = discordAuth({ ...pilot, organizer: false });
   for (const current of [member, wireNull, { ...organizer, principalType: "routine" }]) {
@@ -185,67 +156,71 @@ test("Eve discovers a configured organizer-only tool, with no impersonation by s
   process.env.WACK_CHANNEL_POLICY = "{}";
   expect(await evaluate(ctx)).toBe(wireNull);
   process.env.WACK_CHANNEL_POLICY = policy;
-  for (const url of [
-    "",
-    "http://remote.invalid/search",
-    "https://host.invalid/search?token=secret",
-  ]) {
-    process.env.ALEXANDRIA_API_URL = url;
-    expect(await evaluate(ctx)).toBe(wireNull);
-  }
-  process.env.ALEXANDRIA_API_URL = "https://archive.invalid/search";
-  delete process.env.ALEXANDRIA_API_TOKEN;
+  delete process.env.ALEXANDRIA_MCP_TOKEN;
   expect(await evaluate(ctx)).toBe(wireNull);
-  expect(server.requests).toEqual([]);
 });
 
 test("the archive sees only approved actions and validated inputs", async () => {
-  await using server = archive();
   const box = discord();
   for (const input of [
     { ...query, action: "sql" },
     { ...query, lead: {} },
     { ...query, token: archiveToken },
-    { ...query, value: "x\0y" },
-    { ...query, value: "x".repeat(401) },
-    { action: "context", value: "1" },
-    { action: "related", value: link },
+    { ...query, question: "x\0y" },
+    { ...query, question: "x".repeat(401) },
+    { action: "context", question: "1" },
+    { action: "related", question: link },
   ])
     expect(historyInput.safeParse(input).success).toBe(false);
-  for (const action of historyInput.shape.action.options) {
-    const input = { action, value: ["related", "context"].includes(action) ? first : query.value };
-    const result = await searchHistory(input, auth, AbortSignal.timeout(1000), box.read);
-    expect(historyReceipt.safeParse(result).success).toBe(true);
-    const body = JSON.stringify(input);
-    expect(server.requests.at(-1)).toEqual({
-      method: "POST",
-      path: "/search",
-      token: "Bearer " + archiveToken,
-      body,
-      length: Buffer.byteLength(body),
-    });
+  for (const action of ["investigate", "search", "lexical", "discover", "context", "related"]) {
+    const input = {
+      action,
+      question: ["context", "related"].includes(action) ? first : query.question,
+    };
+    expect(await authorized(input, auth, AbortSignal.timeout(1000), box.read)).toBe(true);
   }
-  expect(server.requests).toHaveLength(5);
 });
-
+test("investigation resolves bare IDs to originals, withholding inaccessible leads", async () => {
+  const box = discord();
+  const signal = AbortSignal.timeout(1000);
+  for (const lead of [
+    { channel: privateRoom },
+    { open: privateRoom },
+    { anchors: [first, privateRoom] },
+  ]) {
+    expect(await authorized({ question: query.question, lead }, auth, signal, box.read)).toBe(
+      false,
+    );
+  }
+  expect(
+    await authorized(
+      { question: query.question, lead: { channel: parent, open: first } },
+      auth,
+      signal,
+      box.read,
+    ),
+  ).toBe(true);
+  const ids = [first, reply, privateRoom]
+    .map((id) => "[" + id + "] 2026-01-01T00:00Z stale")
+    .join("\n");
+  const evidence = historyReceipt.parse(await run(box, ids)).evidence;
+  expect(evidence.map((item) => item.url)).toEqual([link, threadLink]);
+  expect(JSON.stringify(evidence)).not.toContain("stale");
+});
 test("only current, structured messages from the authorized parent or public thread become evidence", async () => {
-  await using server = archive(() =>
-    Response.json({
-      result: [
-        result,
-        "   " + link,
-        "   " + threadLink,
-        "   " + uri + privateRoom + "/100000000000000009",
-        "   " + link.replace(guildId, privateRoom),
-        "   " + link + "?spoof",
-        "   " + link.replace("discord.com", "discord.com.invalid"),
-        archiveToken,
-      ].join("\n"),
-    }),
-  );
+  const output = [
+    result,
+    "   " + link,
+    "   " + threadLink,
+    "   " + uri + privateRoom + "/100000000000000009",
+    "   " + link.replace(guildId, privateRoom),
+    "   " + link + "?spoof",
+    "   " + link.replace("discord.com", "discord.com.invalid"),
+    archiveToken,
+  ].join("\n");
   const box = discord();
   box.post.content += " " + botToken + " " + archiveToken + " Bearer synthetic-credential";
-  const answer = await run(box);
+  const answer = await run(box, output);
   const entries = historyReceipt.safeParse(answer).data?.evidence;
   expect(entries?.map((item) => item.url)).toEqual([link, threadLink]);
   expect(entries?.[0]?.text).toStartWith("We bought 15 irons.");
@@ -263,7 +238,6 @@ test("only current, structured messages from the authorized parent or public thr
   ]) {
     expect(JSON.stringify(answer)).not.toContain(secret);
   }
-  expect(server.requests).toHaveLength(1);
 });
 
 test("context keeps the requested message ahead of four earlier neighbors", async () => {
@@ -285,26 +259,22 @@ test("context keeps the requested message ahead of four earlier neighbors", asyn
         "\n",
     )
     .join("\n");
-  await using server = archive(() => Response.json({ result: timeline }));
-  const answer = await searchHistory(
-    { action: "context", value: first },
-    auth,
-    AbortSignal.timeout(1000),
-    box.read,
-  );
+  const answer = await run(box, timeline);
   const evidence = historyReceipt.safeParse(answer).data?.evidence;
   expect(evidence?.[0]?.url).toBe(link);
   expect(evidence).toHaveLength(4);
-  expect(server.requests).toHaveLength(1);
 });
 
 test("private seeds, missing history permissions and role loss cannot query the archive", async () => {
-  await using server = archive();
   const box = discord();
-  const seed = { action: "context", value: privateRoom } as const;
-  expect(await searchHistory(seed, auth, AbortSignal.timeout(1000), box.read)).toHaveProperty(
-    "error",
-  );
+  expect(
+    await authorized(
+      { action: "context", question: privateRoom },
+      auth,
+      AbortSignal.timeout(1000),
+      box.read,
+    ),
+  ).toBe(false);
   box.replies.set(guild + "/roles", [
     { id: guildId, permissions: "0" },
     { id: organizerRole, permissions: "0" },
@@ -316,35 +286,25 @@ test("private seeds, missing history permissions and role loss cannot query the 
   const exposed = discord();
   exposed.overwrites.push({ id: privateRoom, type: 0, allow: permissions, deny: "0" });
   expect(await run(exposed)).toHaveProperty("error");
-  expect(await run(discord(), AbortSignal.abort())).toHaveProperty("error");
-  expect(server.requests).toEqual([]);
+  expect(await authorized(query, auth, AbortSignal.abort(), box.read)).toBe(false);
 });
 
 test("a role revoked while the archive is running suppresses all retrieved text", async () => {
   const box = discord();
-  await using server = archive(() => {
-    box.member.roles = [];
-    return Response.json({ result });
-  });
+  expect(await authorized(query, auth, AbortSignal.timeout(1000), box.read)).toBe(true);
+  box.member.roles = [];
   const answer = await run(box);
   expect(answer).toHaveProperty("error");
   expect(JSON.stringify(answer)).not.toContain(box.post.content);
-  expect(server.requests).toHaveLength(1);
 });
 
-test("transport failures, redirects, oversized results and inaccessible originals stay private", async () => {
-  const responses = [
-    new Response(archiveToken, { status: 500 }),
-    new Response("", { status: 307, headers: { location: "/redirected" } }),
-    new Response(archiveToken, { headers: { "content-type": "application/json" } }),
-    Response.json({ result: "x".repeat(96_000) + result }),
-    Response.json({ result, debug: archiveToken }),
-    Response.json({ result: "No matching messages.\n" }),
-  ];
-  await using server = archive(() => responses.shift() ?? Response.json({ result }));
+test("malformed MCP results and inaccessible originals stay private", async () => {
   const box = discord();
-  const errors = [];
-  while (responses.length) errors.push(await run(box));
+  const errors = await Promise.all(
+    ["x".repeat(96_000) + result, { result, debug: archiveToken }, "No matching messages."].map(
+      (output) => run(box, output),
+    ),
+  );
   for (const replacement of [
     {},
     { ...box.post, id: reply },
@@ -357,43 +317,18 @@ test("transport failures, redirects, oversized results and inaccessible original
     box.replies.set(path(parent, first), replacement);
     errors.push(await run(box));
   }
-  expect(server.requests).toHaveLength(errors.length);
   expect(new Set(errors.map((value) => JSON.stringify(value))).size).toBe(1);
   expect(errors[0]).toHaveProperty("error");
   expect(JSON.stringify(errors)).not.toContain(archiveToken);
 });
 
-function sessionView(...outputs: JsonValue[]) {
-  const facts: Fact[] = [];
-  for (const [i, output] of outputs.entries()) {
-    const turnId = "turn-" + i;
-    const callId = "call-" + i;
-    facts.push(
-      {
-        type: "turn.started",
-        data: { turnId, cause: { deliveryId: "msg-" + i }, follows: wireNull },
-      },
-      {
-        type: "call.requested",
-        data: { callId, owner: { turnId }, capability: { kind: "tool", name: "search_history" } },
-      },
-      { type: "call.settled", data: { callId, outcome: "completed", output } },
-    );
-  }
-  return foldEvents(
-    emptySessionView(),
-    facts.map((item, line) => ({
-      ...item,
-      meta: { at: new Date(line).toISOString(), position: { line, index: 0 } },
-    })),
-  );
-}
-
 test("delivery and model context revalidate every distinct source, even across follow-ups", async () => {
-  await using server = archive();
   const box = discord();
   const receipt = await run(box);
-  const view = sessionView(receipt, receipt);
+  const checked = historyReceipt.parse(receipt).evidence.map((item) => item.source);
+  const view = sessionView(["raw output", "raw again"], checked);
+  expect(historySources(sessionView([receipt, receipt]))).toEqual(checked);
+  expect(historySources(sessionView(["raw"], wireNull))).toEqual([]);
   const sources = historySources(view) ?? [];
   expect(sources).toHaveLength(1);
   expect(JSON.stringify(sources)).not.toContain(box.post.content);
@@ -418,8 +353,7 @@ test("delivery and model context revalidate every distinct source, even across f
   box.replies.delete(path(parent, first));
   expect(await recheckHistory(organizer, sources, box.read)).toBe(false);
   expect(await run(box)).toHaveProperty("error");
-  expect(historySources(sessionView(await run(box)))).toBeUndefined();
-  expect(historySources(sessionView({ source: "Alexandria" }))).toEqual([]);
+  expect(historySources(sessionView([await run(box)]))).toBeUndefined();
+  expect(historySources(sessionView([{ source: "Alexandria" }]))).toEqual([]);
   expect(historySources(emptySessionView())).toBeUndefined();
-  expect(server.requests).toHaveLength(3);
 });

@@ -45,7 +45,7 @@ test("banter, personal insults, reputation claims and unsafe requests do not cre
 test("a semantic classification proposes only the speaker's exact evidence", async () => {
   const { db, subject } = await fixture();
   const text = "Hack Night is moving to BIDC. That's our final decision.";
-  expect(observation("We decided to move Hack Night to BIDC lol")).toMatchObject({
+  expect(observation("We decided to move Hack Night to BIDC lol", "decision")).toMatchObject({
     kind: "decision",
   });
   const candidate = await capture(
@@ -68,7 +68,12 @@ test("a semantic classification proposes only the speaker's exact evidence", asy
 
 test("one Discord message cannot manufacture repeated claims or overwrite the original", async () => {
   const { db, subject } = await fixture();
-  const input = { channel: subject.parent, request, outcome: "Actually it was Tuesday." };
+  const input = {
+    proposedKind: "decision" as const,
+    channel: subject.parent,
+    request,
+    outcome: "Actually it was Tuesday.",
+  };
   const results = await Promise.all([capture(subject, input, db), capture(subject, input, db)]);
   const first = results[0];
   if (!first) return panic("Expected a decision candidate");
@@ -89,7 +94,7 @@ test("one Discord message cannot manufacture repeated claims or overwrite the or
 
 test("the same candidate can survive a restart before review and cannot authorize another write", async () => {
   const { db, subject } = await fixture();
-  const input = { channel: subject.thread, request, outcome };
+  const input = { proposedKind: "decision" as const, channel: subject.thread, request, outcome };
   const candidate = await capture(subject, input, db);
   if (!candidate) return panic("Missing proposal");
   expect(await validProposalSources(subject, candidate, async () => true, db)).toBe(false);
@@ -112,7 +117,7 @@ test("the same candidate can survive a restart before review and cannot authoriz
 
 test("retention is opt-in and follows authenticated channel and project policy", async () => {
   const { db, subject } = await fixture();
-  const input = { channel: subject.thread, request, outcome };
+  const input = { proposedKind: "decision" as const, channel: subject.thread, request, outcome };
   expect(await capture(subject, { ...input, channel: subject.owner }, db)).toBeUndefined();
   expect(await capture(subject, { ...input, outcome: "" }, db)).toBeUndefined();
   expect(await capture(subject, { ...input, expiresAt: Date.now() - 1 }, db)).toBeUndefined();
@@ -161,7 +166,7 @@ test("temporary observations expire in seven days and procedures wait at most th
 
 test("interruption during evidence or approval insert leaves no partial decision", async () => {
   const { db, subject } = await fixture();
-  const input = { channel: subject.thread, request, outcome };
+  const input = { proposedKind: "decision" as const, channel: subject.thread, request, outcome };
   await db.execute(
     "CREATE TRIGGER interrupt BEFORE INSERT ON memory_evidence BEGIN SELECT RAISE(ABORT,'stop'); END",
   );
@@ -190,7 +195,7 @@ test("an unavailable review queue cannot claim there are no outstanding proposal
 
 test("expiry and deletion redact the source text but preserve a replay fence", async () => {
   const { db, subject } = await fixture();
-  const input = { channel: subject.parent, request, outcome };
+  const input = { proposedKind: "decision" as const, channel: subject.parent, request, outcome };
   await capture(subject, input, db);
   const other = { ...subject, source: "810000000000000206" };
   await capture(other, input, db);
