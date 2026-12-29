@@ -91,6 +91,7 @@ export interface ViewDeps {
   readonly redis: Pick<RedisClient, "sismember">;
   readonly secret: string | undefined;
   readonly fetch?: typeof fetch;
+  readonly legacyView?: boolean;
 }
 
 /** Discord identity and avatar URL for the project owner. */
@@ -131,12 +132,13 @@ async function lookup(
   owner: string,
   secret: string,
   request: typeof fetch,
+  legacyView: boolean,
 ): Promise<Result<Found, Transient>> {
   const result = await Result.tryPromise({
     try: async (): Promise<Result<Found, Transient>> => {
       const profile = await read({ action: "profile", owner }, secret, request);
       // Older deployments reject the profile action as a malformed snapshot.
-      const legacy = profile.status === 400;
+      const legacy = legacyView && profile.status === 400;
       const response = legacy ? await read({ action: "view", owner }, secret, request) : profile;
       if (!response.ok) return Result.err(readError(`Commit Overflow returned ${response.status}`));
       const body: unknown = await response.json();
@@ -185,7 +187,7 @@ export async function viewReply(
         : "No public project available.",
     });
   }
-  const result = await lookup(target.id, deps.secret, deps.fetch ?? fetch);
+  const result = await lookup(target.id, deps.secret, deps.fetch ?? fetch, deps.legacyView ?? true);
   if (Result.isError(result)) return Result.err(result.error);
   const revoked = await Result.tryPromise({
     try: () => isOptedOut(deps.redis, target.id),
@@ -228,9 +230,13 @@ export async function notificationsReply(
   return (await remindersEnabled(redis, userId)) ? ON : OFF;
 }
 
-interface Session {
+interface Credentials {
+  reader: string | undefined;
+  publisher: string | undefined;
+}
+
+interface Session extends Credentials {
   redis: RedisClient;
-  secret: string | undefined;
   config: Settings;
   runtime: CommandRuntime;
 }
@@ -240,13 +246,13 @@ async function commandReply(
   interaction: ChatInputCommandInteraction,
   session: Session,
 ): Promise<Result<InteractionEditReplyOptions, Transient>> {
-  const { redis, secret, config } = session;
+  const { redis, reader, publisher, config, runtime } = session;
   const user = interaction.user.id;
   switch (operation) {
     case "notifications": {
       const enable = interaction.options.getBoolean("enable") ?? undefined;
       const state = await notificationsReply(user, enable, redis);
-      const content = commitEnabled(config, secret)
+      const content = commitEnabled(config, publisher)
         ? state
         : state.split(".")[0] +
           ". This setting applies only to this bot. Wack Hacker manages the live forum separately.";
@@ -256,18 +262,25 @@ async function commandReply(
       return Result.ok(await avatar(interaction, redis));
     case "progress":
     case "updates": {
-      if (!secret)
+      if (!reader)
         return Result.ok({ content: "I can’t reach the Commit Overflow project directory." });
-      const data = await portfolio(operation, user, { redis, secret });
+      const data = await portfolio(operation, user, { redis, secret: reader });
       return Result.isError(data) ? Result.err(data.error) : Result.ok({ content: data.value });
     }
     case "save":
     case "unsave":
-      return Result.ok({ content: await markUpdate(interaction, operation, session) });
+      return Result.ok({
+        content: await markUpdate(interaction, operation, {
+          redis,
+          config,
+          runtime,
+          secret: publisher,
+        }),
+      });
     case "view": {
       const viewer = { id: user, role: roleOf(interaction) };
       const target = owner(interaction.options.getUser("user") ?? interaction.user);
-      return viewReply(viewer, target, { redis, secret });
+      return viewReply(viewer, target, { redis, secret: reader, legacyView: reader === publisher });
     }
     default:
       return Result.ok({ content: "I don’t recognize this Commit Overflow command." });
@@ -277,7 +290,7 @@ async function commandReply(
 /** Build the Commit Overflow slash command for this Discord client. */
 export function commitCommand(
   redis: RedisClient,
-  secret: string | undefined,
+  credentials: Credentials,
   config: Settings,
 ): SlashCommand {
   return {
@@ -289,12 +302,12 @@ export function commitCommand(
           if (!runtime || !(await runtime.renew())) return Result.ok();
           if (!interaction.deferred)
             await interaction.deferReply(
-              operation === "view" && secret ? {} : { flags: MessageFlags.Ephemeral },
+              operation === "view" && credentials.reader ? {} : { flags: MessageFlags.Ephemeral },
             );
           if (!(await runtime.renew())) return Result.ok();
           const reply = await commandReply(operation, interaction, {
             redis,
-            secret,
+            ...credentials,
             config,
             runtime,
           });

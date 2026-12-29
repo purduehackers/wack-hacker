@@ -1,10 +1,11 @@
 /** @fileoverview Exercise branch history through Discord's request boundary without a gateway login. */
 import { expect, test } from "bun:test";
 
-import { panic } from "better-result";
+import { panic, Result } from "better-result";
 import { ChannelType, Client, MessageReferenceType, PermissionFlagsBits } from "discord.js";
 
 import { conversation, evidence } from "../gateway/context.ts";
+import { loadRequest } from "../gateway/intake.ts";
 import { guildId } from "../shared/access.ts";
 
 const bot = "100000000000000001";
@@ -40,6 +41,8 @@ function fixture() {
   const messages = new Map<string, ReturnType<typeof message>>();
   const fetched: string[] = [];
   const pages: string[] = [];
+  const channels: string[] = [];
+  const lookups: string[] = [];
   const denied = new Set<string>();
   const room = {
     id: parent,
@@ -47,16 +50,19 @@ function fixture() {
     type: ChannelType.GuildText,
     guild: {
       members: {
-        fetch: async ({ user, force }: { user: string; force: boolean }) => ({
-          id: force ? user : "stale",
-        }),
+        fetch: async ({ user, force }: { user: string; force: boolean }) => {
+          lookups.push(user);
+          return { id: force ? user : "stale" };
+        },
       },
     },
     permissionsFor: (member: { id: string }) => ({
-      has: (flags: bigint[]) =>
-        flags.includes(PermissionFlagsBits.ViewChannel) &&
-        flags.includes(PermissionFlagsBits.ReadMessageHistory) &&
-        !denied.has(member.id),
+      has: (flags: bigint[] | bigint) =>
+        !denied.has(member.id) &&
+        (Array.isArray(flags)
+          ? flags.includes(PermissionFlagsBits.ViewChannel) &&
+            flags.includes(PermissionFlagsBits.ReadMessageHistory)
+          : flags === PermissionFlagsBits.ViewChannel),
     }),
     messages: {
       fetch: async (
@@ -78,18 +84,23 @@ function fixture() {
   const child = { ...room, id: thread, type: ChannelType.PublicThread, parentId: parent };
   Object.assign(client, { user: { id: bot } });
   Object.assign(client.channels, {
-    fetch: async (id: string, options: { force: boolean }) =>
-      options.force && id === parent ? room : child,
+    fetch: async (id: string, options: { force: boolean }) => {
+      channels.push(id);
+      return options.force && id === parent ? room : child;
+    },
   });
   return {
     client,
     child,
     denied,
     fetched,
+    channels,
+    members: lookups,
     pages,
     messages,
     add(item: ReturnType<typeof entry>, content: string, extra = {}) {
-      messages.set(item.source, { ...message(item, content), ...extra });
+      const post = { ...message(item, content), client, attachments: new Map(), ...extra };
+      messages.set(item.source, post);
       return item;
     },
     async [Symbol.asyncDispose]() {
@@ -98,13 +109,70 @@ function fixture() {
   };
 }
 
+test("start live parent, thread and membership reads together before reading messages", async () => {
+  await using box = fixture();
+  const guilds = new Map([[guildId, box.child.guild]]);
+  Object.assign(box.client.guilds.cache, { get: (id: string) => guilds.get(id) });
+  box.add(entry(100, job.owner, thread), "<@" + bot + "> status");
+  const pending = loadRequest(box.client, {
+    ...job,
+    channel: thread,
+    phase: "received",
+    at: Date.now(),
+  });
+  expect(box.channels).toEqual([parent, thread]);
+  expect(box.members).toEqual([job.owner]);
+  expect(box.fetched).toEqual([]);
+  const loaded = await pending;
+  if (Result.isError(loaded) || loaded.value === "ignore") return panic("Expected live status");
+  expect(loaded.value.text).toBe("status");
+  expect(box.fetched).toEqual([job.source]);
+  expect(box.members).toEqual([job.owner]);
+});
+
+test("reuse only fresh intake checks for one request and recheck history permissions", async () => {
+  await using box = fixture();
+  const request = { ...job, phase: "received" as const, at: Date.now(), branch: job.source };
+  const prior = box.add(entry(20, job.owner), "old note");
+  box.add(entry(100, job.owner), "<@" + bot + "> what did I ask for?");
+  const loaded = await loadRequest(box.client, request);
+  if (Result.isError(loaded) || loaded.value === "ignore") return panic("Expected a live request");
+  const data = loaded.value;
+  expect(await conversation(box.client, request, [prior], data)).toContain("old note");
+  expect(box.channels).toEqual([parent]);
+  expect(box.members).toEqual([job.owner, bot]);
+  box.denied.add(bot);
+  expect(await conversation(box.client, request, [prior], data)).toBe("");
+  expect(box.pages).toHaveLength(1);
+  box.denied.clear();
+  data.checkedAt -= 2000;
+  expect(await conversation(box.client, request, [prior], data)).toContain("old note");
+  expect(box.channels).toEqual([parent, parent]);
+  expect(box.members).toEqual([job.owner, bot, bot, job.owner, bot]);
+  box.add(entry(100, job.owner), "<@" + bot + "> changed", { editedTimestamp: Date.now() });
+  expect(await loadRequest(box.client, request)).toEqual(Result.ok("ignore"));
+});
+
+test("use individual fresh reads for references outside the page and omit deleted messages", async () => {
+  await using box = fixture();
+  const older = box.add(entry(12), "retained older branch");
+  for (let i = 13; i < 70; i++) box.add(entry(i), "unrelated");
+  const latest = box.add(entry(70), "latest");
+  const context = await evidence(box.client, job, [older, entry(71), latest], "follow up");
+  expect(box.pages).toEqual([job.source]);
+  expect(box.fetched).toEqual([entry(71).source, older.source]);
+  expect(context).toMatch(/retained older branch.*latest/u);
+  expect(context).not.toContain("unrelated");
+});
+
 test("attribute both estimates in order and keep the new request separate", async () => {
   await using box = fixture();
   const head = box.add(entry(20), "probably 30");
   const tail = box.add(entry(21, sam), "15 irons");
   const recent = [tail, head, tail, entry(100), entry(101), { ...entry(18), at: 0 }];
   const result = await evidence(box.client, job, recent, "plan what we just discussed");
-  expect(box.fetched).toEqual([tail.source, head.source]);
+  expect(box.pages).toEqual([job.source]);
+  expect(box.fetched).toEqual([]);
   expect(result).toContain('"speaker":"Alex","id":"' + alex + '"');
   expect(result).toContain('"speaker":"Sam","id":"' + sam + '"');
   expect(result).toContain(new Date(head.at).toISOString());
@@ -143,7 +211,8 @@ test("reserve space for the explicit reply even outside the last 12 messages", a
     [original, ...newer],
     "is that possible?",
   );
-  expect(box.fetched).toHaveLength(12);
+  expect(box.pages).toEqual([job.source]);
+  expect(box.fetched).toHaveLength(0);
   expect(result).toMatch(/original idea.*next 15/u);
   expect(result).not.toContain("next 0");
 });
@@ -401,7 +470,8 @@ for (const [prompt, limit] of [
     await using box = fixture();
     const history = Array.from({ length: 30 }, (_, i) => box.add(entry(i + 10), "note " + i));
     const result = await evidence(box.client, job, history, prompt);
-    expect(box.fetched).toHaveLength(limit);
+    expect(box.pages).toEqual([job.source]);
+    expect(box.fetched).toHaveLength(0);
     expect(result.match(/"quote":/gu)).toHaveLength(limit);
     expect(result).toContain("note 29");
     expect(result).not.toContain("note 0");

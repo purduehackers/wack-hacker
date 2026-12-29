@@ -20,6 +20,11 @@ import { z } from "zod";
 import { guildId, organizerAudience } from "../shared/access.ts";
 import { allowedRole, effect, type Effect, type EffectResult } from "../shared/effects.ts";
 import { channelPolicy, discordId, organizerDestination } from "../shared/policy.ts";
+import {
+  announcementNonce,
+  observedAnnouncement,
+  reserveAnnouncement,
+} from "./announcement-receipts.ts";
 
 type Authorize = () => Promise<boolean>;
 type Grant = Extract<Effect, { kind: "grant" }>;
@@ -27,11 +32,14 @@ const failed = { status: "failed" } as const;
 const uncertain = { status: "unknown" } as const;
 const message = z.object({
   id: discordId,
+  guild_id: z.literal(guildId).optional(),
+  type: z.literal(0).optional(),
   channel_id: discordId,
   author: z.object({ id: discordId, bot: z.literal(true) }),
   content: z.string(),
-  nonce: z.string(),
+  nonce: z.string().nullish(),
   webhook_id: z.never().nullish(),
+  message_reference: z.never().nullish(),
   edited_timestamp: z.never().nullish(),
 });
 const updated = z.object({
@@ -133,16 +141,20 @@ async function grantable(scope: Destination, { roleId, memberId }: Grant, author
   );
 }
 
-function nonce(id: string) {
-  return "e" + id.slice(0, 24);
-}
-
-function receipt(raw: unknown, room: TextChannel, content: string, id: string) {
+function receipt(
+  raw: unknown,
+  room: TextChannel,
+  content: string,
+  id: string,
+  witnessedId?: string,
+) {
   const post = message.safeParse(raw).data;
   if (
     post?.channel_id === room.id &&
     post.author.id === room.client.user.id &&
-    post.nonce === nonce(id) &&
+    (witnessedId === undefined || post.id === witnessedId) &&
+    (post.nonce === announcementNonce(id) ||
+      (witnessedId === post.id && post.nonce == undefined)) &&
     post.content === content
   )
     return confirmed("discord:message:" + post.id);
@@ -168,7 +180,7 @@ async function dispatch(room: TextChannel, action: Effect, id: string): Promise<
     const result = await rest.post(Routes.channelMessages(room.id), {
       body: {
         content: action.content,
-        nonce: nonce(id),
+        nonce: announcementNonce(id),
         enforce_nonce: true,
         flags: MessageFlags.SuppressNotifications | MessageFlags.SuppressEmbeds,
         allowed_mentions: { parse: [], replied_user: false },
@@ -213,6 +225,11 @@ export async function perform(
   const destinationScope = scope.value;
   const { room, bot, roles } = destinationScope;
   const granted = await Result.tryPromise(async () => {
+    if (
+      action.kind === "announce" &&
+      !(await reserveAnnouncement(client, parent, action.content, id))
+    )
+      return false;
     const allowed =
       action.kind === "grant"
         ? await grantable(destinationScope, action, authorize)
@@ -251,6 +268,29 @@ function recorded(entry: GuildAuditLogsEntry, action: Exclude<Effect, { kind: "a
   );
 }
 
+async function findAnnouncement(
+  room: TextChannel,
+  content: string,
+  id: string,
+  authorize: Authorize,
+) {
+  const { client } = room;
+  const seen = await observedAnnouncement(client, room.id, content, id);
+  if (seen.messageId) {
+    const post = await client.rest.get(Routes.channelMessage(room.id, seen.messageId));
+    return (await authorize()) ? receipt(post, room, content, id, seen.messageId) : uncertain;
+  }
+  const history = await client.rest.get(Routes.channelMessages(room.id), {
+    query: new URLSearchParams({ limit: "100" }),
+  });
+  if (!Array.isArray(history)) return uncertain;
+  for (const post of history) {
+    const match = receipt(post, room, content, id);
+    if (match.status === "confirmed" && (await authorize())) return match;
+  }
+  return uncertain;
+}
+
 /** Matching text or current membership alone cannot prove who made an earlier change. */
 export async function reconcile(
   client: Client<true>,
@@ -270,15 +310,7 @@ export async function reconcile(
     if (!permissions.has(permission.ViewChannel)) return uncertain;
     if (action.kind === "announce") {
       if (!permissions.has(permission.ReadMessageHistory)) return uncertain;
-      const history = await client.rest.get(Routes.channelMessages(parent), {
-        query: new URLSearchParams({ limit: "100" }),
-      });
-      if (!Array.isArray(history)) return uncertain;
-      for (const post of history) {
-        const match = receipt(post, room, action.content, id);
-        if (match.status === "confirmed") return match;
-      }
-      return uncertain;
+      return findAnnouncement(room, action.content, id, authorize);
     }
     if (!bot.permissions.has(permission.ViewAuditLog)) return uncertain;
     const type =

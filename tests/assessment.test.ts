@@ -83,7 +83,7 @@ test("a greeting, a drawing and later recall are assessed independently", async 
   const recent: { speaker: string; quote: string }[] = [];
   const seen: Assessment[] = [];
   for (const [current, intent, tone, text] of [
-    ["meowdy", "social", "playful", "Meowdy!"],
+    ["meowdy, partner", "social", "playful", "Meowdy!"],
     ["can you draw a butterfly", "creative", "serious", "ƸӜƷ"],
     ["can you do it for me im dumb", "creative", "mixed", "ƸӜƷ"],
     ["what did i ask for", "question", "uncertain", "You wanted me to draw a butterfly."],

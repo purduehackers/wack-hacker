@@ -97,7 +97,14 @@ export function commands(context: CommunityContext): readonly SlashCommand[] {
           badge,
           "I couldn’t connect to the badge workshop. Your files stayed in Discord.",
         ),
-    commitCommand(redis, commitCredential(config), config),
+    commitCommand(
+      redis,
+      {
+        reader: commitCredential(config, process.env.COMMIT_OVERFLOW_READER_SECRET),
+        publisher: commitCredential(config),
+      },
+      config,
+    ),
     privacyCommand(redis),
     ...eventCommands(context),
     shortener

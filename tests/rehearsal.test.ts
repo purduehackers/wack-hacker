@@ -283,7 +283,8 @@ rehearsal(
     expect(box.events).toEqual([]);
     const greeting = await box.say(ray, ping + "meowdy");
     await box.replay(greeting);
-    expect(box.events).toEqual(["typing " + parent, "route", "send " + parent]);
+    expect(box.events).toEqual(["typing " + parent, "send " + parent]);
+    expect(box.model.doGenerateCalls).toHaveLength(0);
     await box.say(ray, ping + "hey");
     expect(box.events.slice(-2)).toEqual(["typing " + parent, "send " + parent]);
   },

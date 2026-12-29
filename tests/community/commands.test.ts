@@ -1,5 +1,5 @@
 /** @fileoverview Exercise the legacy command registry through Discord's actual option parser. */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
@@ -15,7 +15,11 @@ import {
 
 import { commands } from "../../gateway/community/commands/index.ts";
 import { createShortLink } from "../../gateway/community/commands/phack.ts";
+import { commitOverflow } from "../../gateway/community/commit.ts";
+import type { CommunityContext } from "../../gateway/community/config.ts";
+import { DISCORD_IDS } from "../../gateway/community/core/discord/index.ts";
 import { redisClient } from "../../gateway/community/core/redis/client.ts";
+import { signedRequest, SITE } from "../../gateway/community/integrations/commit-overflow.ts";
 import {
   createPhackLinkWriter,
   type PhackLinkWriter,
@@ -32,6 +36,7 @@ const keys = [
   "WACK_HACK_NIGHT_CHANNEL_ID",
   "PAYLOAD_CMS_API_KEY",
   "COMMIT_OVERFLOW_SECRET",
+  "COMMIT_OVERFLOW_READER_SECRET",
   "PHACK_TOKEN",
   "PHACK_URL",
   "BADGES_URL",
@@ -103,7 +108,7 @@ function interaction(client: Client<true>, input: Input) {
   return { item, replies };
 }
 
-function fixture(privateRoom = false) {
+function fixture(privateRoom = false, forum = false) {
   const client = new Client<true>({ intents: [] });
   Object.assign(client, { user: { id: application } });
   const redisUrl = "redis://127.0.0.1:1";
@@ -123,7 +128,7 @@ function fixture(privateRoom = false) {
       return Number(ids.has(key + id));
     },
   };
-  const registry = commands({
+  const context: CommunityContext = {
     client,
     redis,
     reporter: { emit() {}, captureDefect() {} },
@@ -131,7 +136,9 @@ function fixture(privateRoom = false) {
     config: {
       DISCORD_BOT_CLIENT_ID: application,
       DISCORD_BOT_TOKEN: "bot-fixture",
-      DISCORD_CHANNEL_IDS: [pilot.parent],
+      DISCORD_CHANNEL_IDS: forum
+        ? [pilot.parent, DISCORD_IDS.channels.COMMIT_OVERFLOW]
+        : [pilot.parent],
       ORGANIZER_CHANNEL_IDS: privateRoom ? [pilot.parent] : [],
       WACK_CHANNEL_POLICY: privateRoom
         ? {
@@ -149,8 +156,10 @@ function fixture(privateRoom = false) {
       REDIS_URL: redisUrl,
       AGENT_INGRESS_SECRET: "identity-fixture",
     },
-  });
+  };
+  const registry = commands(context);
   return {
+    context,
     client,
     registry,
     ids,
@@ -168,6 +177,57 @@ function fixture(privateRoom = false) {
     },
   };
 }
+
+test.serial.each(["reader", "publisher", "both"] as const)(
+  "Commit Overflow scopes reads and publishing independently with %s credentials",
+  async (mode) => {
+    using cleanup = new DisposableStack();
+    const reader = "r".repeat(32);
+    const publisher = "w".repeat(32);
+    if (mode !== "reader") process.env.COMMIT_OVERFLOW_SECRET = publisher;
+    if (mode !== "publisher") process.env.COMMIT_OVERFLOW_READER_SECRET = reader;
+    const read = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({
+        season: "2026",
+        start: "2026-12-21",
+        end: "2027-01-12",
+        today: "2026-12-25",
+        goal: 10,
+        badge: 10,
+        projects: 1,
+        builderDays: 3,
+        updates: 4,
+        badges: 0,
+        activity: [],
+        page: SITE,
+      }),
+    );
+    cleanup.defer(() => read.mockRestore());
+    await using app = fixture(false, true);
+    const command = "commit-overflow";
+    const replies = await app.run({ command, subcommand: "progress" });
+    expect(replies[1]).toMatchObject({ content: expect.stringContaining("3/10 builder-days") });
+    const notices = await app.run({ command, subcommand: "notifications" });
+    const enabled = mode !== "reader";
+    expect(notices[1]).toMatchObject({
+      content: expect.stringContaining(enabled ? "will ping" : "only to this bot"),
+    });
+    const registration = commitOverflow(app.context);
+    expect(registration.events.length > 0).toBe(enabled);
+    expect(registration.schedules.length > 0).toBe(enabled);
+    expect(read).toHaveBeenCalledTimes(1);
+    const request = read.mock.calls[0];
+    const headers = new Headers(request?.[1]?.headers);
+    const body = JSON.stringify({ action: "community" });
+    expect(request?.[0]).toBe(SITE + "/api/discord");
+    expect(request?.[1]?.body).toBe(body);
+    const stamp = Number(headers.get("x-commit-time"));
+    const key = mode === "publisher" ? publisher : reader;
+    expect(headers.get("x-commit-signature")).toBe(
+      signedRequest(body, key, stamp).headers["x-commit-signature"],
+    );
+  },
+);
 
 test("registration and runtime agree even when external providers are missing", async () => {
   await using app = fixture();

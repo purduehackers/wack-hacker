@@ -131,11 +131,14 @@ Never claim you completed an action, checked live records or granted permission.
 
 /** Match the complete message so a thank-you followed by a request still gets an answer. */
 export function social(text: string): Decision | { kind: "decide" } {
+  if (/^meowdy[!.? ]*$/iu.test(text)) return { kind: "reply", text: "meowdy 🤠" };
   if (/^(?:wack[,! ]+)?are you dumb[!? .]*$/iu.test(text))
     return { kind: "reply", text: "Depends on the test." };
   if (/^(?:wack[,! ]+)?delete (?:purdue hackers|ph|(?:the |this )?server)[!? .]*$/iu.test(text))
     return { kind: "reply", text: "Purdue Hackers stays." };
-  if (/^(?:hey|hi|hello|yo|wack|(?:wack )?(?:u|you) (?:there|alive))?[.!? ]*$/iu.test(text))
+  if (/^(?:hey|hi|hello|yo|howdy|hiya)[.!? ]*$/iu.test(text))
+    return { kind: "reply", text: text.replace(/[.!? ]+$/u, "").toLowerCase() + "!" };
+  if (/^(?:wack|(?:wack )?(?:u|you) (?:there|alive))?[.!? ]*$/iu.test(text))
     return { kind: "reply", text: "Yep, I'm here." };
   if (/^(?:thanks?|thank you|ty)(?: wack)?[!. ]*$/iu.test(text))
     return { kind: "react", emoji: "👍" };
@@ -201,9 +204,7 @@ const retry = { kind: "clarify", text: "I lost my reply. Could you try that agai
 function opening(response: Assessment["response"], prompt: string) {
   return (
     (response === "silent" || response === "react") &&
-    /^(?:he+y+|hiya|howdy|meowdy|sup|bonjour|hola|good (?:morning|afternoon|evening))[!?. ]*$/iu.test(
-      prompt,
-    )
+    /^(?:he+y+|sup|bonjour|hola|good (?:morning|afternoon|evening))[!?. ]*$/iu.test(prompt)
   );
 }
 

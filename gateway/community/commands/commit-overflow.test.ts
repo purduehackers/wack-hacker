@@ -82,6 +82,13 @@ test("the slash command registers every deterministic project workflow", () => {
 });
 
 describe("/commit-overflow view", () => {
+  test("a dedicated reader never sends the legacy view operation", async () => {
+    const { fetch: fetcher, actions } = site({ profile: new Response(undefined, { status: 400 }) });
+    const reply = await viewReply(me, owner(ME), { ...deps(fetcher), legacyView: false });
+    expect(reply.status).toBe("error");
+    expect(actions).toEqual(["profile"]);
+  });
+
   test("withdrawing consent during a profile lookup hides the resulting card", async () => {
     const optedOut: string[] = [];
     const change = async () => {

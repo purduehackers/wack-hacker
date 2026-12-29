@@ -192,6 +192,16 @@ export class Discord {
     return modes(this.#config.WACK_CONVERSATION, parent);
   }
 
+  /** Intake has already verified the speaker in this thread. A peer needs a live owner check. */
+  async #statusAccess(
+    speaker: Subject,
+    task: Pick<Ready, "parent" | "thread" | "owner" | "organizer">,
+  ) {
+    if (speaker.owner === task.owner) return !task.organizer || speaker.organizer;
+    const allowed = await this.#allowed(task);
+    return Result.isOk(allowed) && allowed.value;
+  }
+
   async #status(job: Received, data: RequestData, live?: Running | Ready, competing = false) {
     const { text } = data;
     const task = live ?? (await latest(this.#ledger, job.channel)).task;
@@ -207,8 +217,8 @@ export class Discord {
           ? "I can't confirm it was sent."
           : "I can't verify a task here.",
       );
-    const allowed = await this.#allowed(task);
-    if (Result.isError(allowed) || !allowed.value)
+    const speaker = this.#subject(job, data);
+    if (!(await this.#statusAccess(speaker, task)))
       return answer(job, "I can't verify a task here.");
     const progress =
       this.#flags(job.parent).milestones === "live" && "progress" in task
@@ -216,7 +226,6 @@ export class Discord {
         : undefined;
     const viewer = job.owner === task.owner ? "requester" : "public";
     const snapshot = { ...task, done: !live, progress };
-    const speaker = this.#subject(job, data);
     const command = auditCommand(speaker, task, text, job.reference);
     if (command && !competing && (!task.branch || !job.branch || job.branch === task.branch)) {
       const result = await contact(this.#config, command);
@@ -383,10 +392,13 @@ export class Discord {
         };
       return { kind: "work", title: "Review a memory" };
     }
-    if (flags.inline !== "live" && !data.files.length) {
+    if (!data.files.length) {
       const local = social(data.text);
-      if (local.kind !== "decide") return local;
-      if (!inThread && !needsWork(data.text)) return { kind: "silent" };
+      if (local.kind === "reply" || local.kind === "silent" || local.kind === "react") return local;
+      if (flags.inline !== "live") {
+        if (local.kind !== "decide") return local;
+        if (!inThread && !needsWork(data.text)) return { kind: "silent" };
+      }
     }
     if (data.files.length || flags.inline !== "live" || (active && separate.test(data.text)))
       return {
@@ -556,15 +568,17 @@ export class Discord {
   async #respond(job: Received, data: RequestData, live?: Running) {
     const flags = this.#flags(job.parent);
     const { text, message } = data;
-    const branch = await this.#record(job, data);
+    const subject = this.#subject(job, data);
+    const [branch, knowledge] = await Promise.all([
+      this.#record(job, data),
+      this.#knowledge(subject, text),
+    ]);
     if (job.branch && flags.context === "live" && !branch) return "retry" as const;
     if (branch?.reservation === job.source && flags.threading === "live")
       return this.#work(job, data, "Project discussion", branch);
     if (branch?.thread && job.channel === job.parent) {
       return this.#redirect(job, branch.thread);
     }
-    const subject = this.#subject(job, data);
-    const knowledge = await this.#knowledge(subject, text);
     const decision = await this.#decide(job, data, branch, knowledge, live);
     if (!(await this.#ledger.renew())) return "retry" as const;
     if (decision.kind === "silent") return "ignore" as const;
@@ -621,13 +635,17 @@ export class Discord {
       );
   }
 
+  async #audience(job: Final) {
+    const auth = discordAuth(job);
+    return job.audit
+      ? recheckCapability(auth, "organization.read")
+      : !job.organizer || recheckAudience(auth);
+  }
+
   async #visible(job: Final, raw: string) {
     const auth = discordAuth(job);
-    if (
-      job.audit
-        ? !(await recheckCapability(auth, "organization.read"))
-        : job.organizer && !(await recheckAudience(auth))
-    ) {
+    // Attachment downloads may take time. Refresh the audience again after the download.
+    if (job.artifacts && !(await this.#audience(job))) {
       await this.#finish(job.source, raw, job.attempt ? "uncertain" : "retired");
       return false;
     }
@@ -793,9 +811,12 @@ export class Discord {
     }
     if (job.phase === "received" || (job.phase === "running" && !job.organizer)) return "resume";
     if (job.phase === "running" && this.#interactions.waiting(job)) return "retry";
-    const allowed = await this.#allowed(job);
+    const [allowed, audience] = await Promise.all([
+      this.#allowed(job),
+      job.phase === "paint" && !job.artifacts ? this.#audience(job) : true,
+    ]);
     if (Result.isError(allowed)) return unavailable(allowed.error.cause) ? "retire" : "retry";
-    return allowed.value ? "resume" : "retire";
+    return allowed.value && audience ? "resume" : "retire";
   }
 
   async #step(job: Work, raw: string): Promise<void> {

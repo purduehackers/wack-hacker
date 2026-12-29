@@ -22,6 +22,7 @@ async function verify(url: string) {
     "./tests/workspace/native.test.ts",
     "./tests/audit.test.ts",
     "./tests/effect-provider.test.ts",
+    "./tests/live-receipt.test.ts",
     "./tests/reminders.test.ts",
     "./tests/gateway.test.ts",
     "./tests/initiative.test.ts",

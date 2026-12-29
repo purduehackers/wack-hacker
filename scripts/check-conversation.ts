@@ -65,7 +65,7 @@ const cases: {
   },
   {
     name: "greeting",
-    prompt: "meowdy",
+    prompt: "meowdy, partner",
     check: (r) => r.kind === "reply" && r.text.length < 100 && !r.text.includes("?"),
   },
   {

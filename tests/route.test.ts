@@ -23,6 +23,7 @@ function fixture(text: string, finish: "stop" | "length" = "stop") {
 test("simple acknowledgements, greetings and bare requests stay local", async () => {
   const model = fixture("unexpected call");
   expect(await route("wack u alive?", model)).toEqual({ kind: "reply", text: "Yep, I'm here." });
+  expect(await route("meowdy!", model)).toEqual({ kind: "reply", text: "meowdy 🤠" });
   expect(await route("Thanks!", model)).toEqual({ kind: "react", emoji: "👍" });
   expect(await route("figured it out", model)).toEqual({ kind: "silent" });
   expect((await route("can you help?", model)).kind).toBe("clarify");
@@ -31,7 +32,7 @@ test("simple acknowledgements, greetings and bare requests stay local", async ()
 
 test("a playful greeting leaves room for an answer in the shared reasoning budget", async () => {
   const model = fixture('{"kind":"reply","text":"Meowdy!"}');
-  expect(await route("meowdy", model)).toEqual({ kind: "reply", text: "Meowdy!" });
+  expect(await route("meowdy, partner", model)).toEqual({ kind: "reply", text: "Meowdy!" });
   expect(model.doGenerateCalls).toHaveLength(1);
   expect(model.doGenerateCalls[0]).toMatchObject({ reasoning: "minimal", maxOutputTokens: 640 });
   expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("just says hello");

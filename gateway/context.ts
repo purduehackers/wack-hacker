@@ -1,7 +1,6 @@
 /** @fileoverview Read the selected branch again so deleted messages and old permissions expire. */
 import { Result } from "better-result";
 import {
-  ChannelType,
   type Client,
   type Message,
   MessageReferenceType,
@@ -12,7 +11,7 @@ import {
 
 import { guildId } from "../shared/access.ts";
 import type { Origin } from "../shared/wire.ts";
-import { addressed, type RequestData } from "./intake.ts";
+import { addressed, refreshAccess, type RequestData } from "./intake.ts";
 import { social } from "./route.ts";
 import { before } from "./work.ts";
 
@@ -31,6 +30,7 @@ type Request = Omit<Ref, "at"> & {
 };
 type Quote = { source: string; body: string; previous?: string | undefined };
 type Room = TextChannel | ThreadChannel;
+type Page = ReadonlyMap<string, Message>;
 const discussion =
   /\b(?:we (?:just )?(?:discussed|said)|discussion|brainstorm|this chat|above|what everyone|our ideas|these messages)\b/iu;
 const read = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
@@ -70,17 +70,32 @@ function localReply(message: Message) {
   );
 }
 
+/** One fresh page can contain both the selected branch and the surrounding discussion. */
+async function historyPage(
+  room: Room,
+  source: string,
+  candidates: Ref[],
+  scan: boolean,
+): Promise<Page> {
+  if (!scan && candidates.filter((ref) => ref.channel === room.id).length < 3) return new Map();
+  const result = await Result.tryPromise(() =>
+    room.messages.fetch({ before: source, limit: 50, cache: false }),
+  );
+  const page = new Map<string, Message>();
+  if (Result.isOk(result))
+    for (const post of result.value.values())
+      if (post.channelId === room.id && post.guildId === guildId && before(post.id, source))
+        page.set(post.id, post);
+  return page;
+}
+
 /** A mention can refer to a prior exchange without selecting that exchange's task. */
-async function recentChat(room: Room, job: Request, bot: string, group: boolean) {
-  const result = await Result.tryPromise(async () => {
-    const page = await room.messages.fetch({ before: job.source, limit: 50, cache: false });
+function recentChat(page: Page, job: Request, bot: string, group: boolean) {
+  const result = Result.try(() => {
     const cutoff = Date.now() - 30 * 60_000;
     const recent = [...page.values()].filter(
       (post) =>
-        post.channelId === room.id &&
-        post.guildId === guildId &&
         post.createdTimestamp >= cutoff &&
-        before(post.id, job.source) &&
         !post.webhookId &&
         !post.system &&
         post.reference?.type !== MessageReferenceType.Forward &&
@@ -138,12 +153,16 @@ async function quote(
   room: Room,
   ref: Pick<Ref, "channel" | "source"> & { owner?: string },
   bot: string,
+  page: Page,
 ): Promise<Quote[]> {
-  const fetched = await Result.tryPromise(() =>
-    room.messages.fetch({ message: ref.source, force: true, cache: false }),
-  );
-  if (Result.isError(fetched)) return [];
-  const message = fetched.value;
+  let message = page.get(ref.source);
+  if (!message) {
+    const fetched = await Result.tryPromise(() =>
+      room.messages.fetch({ message: ref.source, force: true, cache: false }),
+    );
+    if (Result.isError(fetched)) return [];
+    message = fetched.value;
+  }
   if (
     !message ||
     message.guildId !== guildId ||
@@ -176,8 +195,7 @@ async function replyChain(
   room: Room,
   first: string | undefined,
   known: ReadonlyMap<string, Ref>,
-  bot: string,
-  limit: number,
+  { bot, limit, page }: { bot: string; limit: number; page: Page },
 ) {
   const visited = new Set<string>();
   const quotes: Quote[] = [];
@@ -186,7 +204,7 @@ async function replyChain(
     const ref = known.get(source) ?? { source, channel: room.id };
     if (ref.channel !== room.id) break;
     visited.add(source);
-    const [entry] = await quote(room, ref, bot);
+    const [entry] = await quote(room, ref, bot, page);
     if (!entry) break;
     quotes.push(entry);
     source = entry.previous;
@@ -228,7 +246,7 @@ export async function conversation(
   client: Client<true>,
   job: Request,
   history: readonly Ref[],
-  data: Pick<RequestData, "text">,
+  data: Pick<RequestData, "text"> | RequestData,
 ) {
   const decision = social(data.text);
   if (
@@ -240,7 +258,24 @@ export async function conversation(
       ))
   )
     return "";
-  return evidence(client, job, history, data.text);
+  return evidence(client, job, history, data.text, "home" in data ? data : undefined);
+}
+
+/** Reuse intake checks only for the same live message. Recovery and delivery check access again. */
+async function scope(client: Client<true>, job: Request, data?: RequestData) {
+  const now = Date.now();
+  if (
+    data &&
+    data.message.client === client &&
+    data.message.id === job.source &&
+    data.home.id === job.parent &&
+    data.room.id === job.channel &&
+    data.member.id === job.owner &&
+    data.checkedAt <= now &&
+    now - data.checkedAt < 1500
+  )
+    return Result.ok(data);
+  return refreshAccess(client, job.channel, job.parent, job.owner);
 }
 
 /** A public thread can use its parent's history. Other branches cannot read the thread. */
@@ -249,6 +284,7 @@ export async function evidence(
   job: Request,
   history: readonly Ref[],
   text: string,
+  data?: RequestData,
 ): Promise<string> {
   const oldest = Date.now() - 30 * 60_000;
   const unique = new Map(history.map((ref) => [ref.source, ref]));
@@ -269,30 +305,14 @@ export async function evidence(
     .sort((a, b) => chronological(b, a));
   if (!recent.length && !anchor && !scan) return "";
   const result = await Result.tryPromise(async () => {
-    const parent = await client.channels.fetch(job.parent, { force: true });
-    if (
-      parent?.id !== job.parent ||
-      parent.type !== ChannelType.GuildText ||
-      parent.guildId !== guildId
-    )
-      return "";
-    const room =
-      job.channel === job.parent
-        ? parent
-        : await client.channels.fetch(job.channel, { force: true });
-    if (
-      room?.id !== job.channel ||
-      !(
-        (room.type === ChannelType.PublicThread && room.parentId === parent.id) ||
-        room === parent
-      ) ||
-      room.guildId !== guildId
-    )
-      return "";
-    const [speaker, bot] = await Promise.all([
-      parent.guild.members.fetch({ user: job.owner, force: true }),
-      parent.guild.members.fetch({ user: client.user.id, force: true }),
+    const lookup = { user: client.user.id, force: true };
+    const [current, self] = await Promise.all([
+      scope(client, job, data),
+      client.guilds.cache.get(guildId)?.members.fetch(lookup),
     ]);
+    if (Result.isError(current) || current.value === "ignore") return "";
+    const { home: parent, room, member: speaker } = current.value;
+    const bot = self ?? (await parent.guild.members.fetch(lookup));
     if (
       speaker.id !== job.owner ||
       bot.id !== client.user.id ||
@@ -300,18 +320,31 @@ export async function evidence(
       !parent.permissionsFor(bot).has(read)
     )
       return "";
-    const { quotes, visited } = await replyChain(room, anchor, unique, bot.id, limit);
+    const candidates = recent.slice(0, limit);
+    const supplement = scan && candidates.length < limit;
+    const [page, upstream] = await Promise.all([
+      historyPage(room, job.source, candidates, supplement),
+      room === parent ? undefined : historyPage(parent, job.source, candidates, false),
+    ]);
+    const { quotes, visited } = await replyChain(room, anchor, unique, {
+      bot: bot.id,
+      limit,
+      page,
+    });
     const selected = recent
       .filter((ref) => !visited.has(ref.source))
       .slice(0, limit - visited.size);
-    const [branch, page] = await Promise.all([
-      Promise.all(
-        selected.map((ref) => quote(ref.channel === parent.id ? parent : room, ref, bot.id)),
+    const branch = await Promise.all(
+      selected.map((ref) =>
+        ref.channel === parent.id
+          ? quote(parent, ref, bot.id, upstream ?? page)
+          : quote(room, ref, bot.id, page),
       ),
-      scan && selected.length < limit ? recentChat(room, job, bot.id, group) : [],
-    ]);
+    );
     // A history page cannot replace a branch message that failed its individual checks.
-    const additional = page.filter((ref) => !unique.has(ref.source));
+    const additional = supplement
+      ? recentChat(page, job, bot.id, group).filter((ref) => !unique.has(ref.source))
+      : [];
     return pack([...quotes, ...branch.flat(), ...additional], limit);
   });
   return Result.isOk(result) ? result.value : "";

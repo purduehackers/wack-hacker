@@ -170,12 +170,23 @@ export class Intake {
 }
 
 /** Discord resolves thread permissions through the cached parent. Refresh it before each decision. */
-export async function access(client: Client<true>, channel: string, parent: string, owner: string) {
+export async function refreshAccess(
+  client: Client<true>,
+  channel: string,
+  parent: string,
+  owner: string,
+) {
   return Result.tryPromise(async () => {
-    const home = await client.channels.fetch(parent, { force: true });
+    const checkedAt = Date.now();
+    const directory = client.channels.fetch(parent, { force: true });
+    const lookup = { user: owner, force: true };
+    const [home, room, current] = await Promise.all([
+      directory,
+      channel === parent ? directory : client.channels.fetch(channel, { force: true }),
+      client.guilds.cache.get(guildId)?.members.fetch(lookup),
+    ]);
     if (home?.id !== parent || home.type !== ChannelType.GuildText || home.guildId !== guildId)
       return "ignore" as const;
-    const room = channel === parent ? home : await client.channels.fetch(channel, { force: true });
     if (
       room?.id !== channel ||
       !(
@@ -186,20 +197,28 @@ export async function access(client: Client<true>, channel: string, parent: stri
       )
     )
       return "ignore" as const;
-    const member = await home.guild.members.fetch({ user: owner, force: true });
+    const member = current ?? (await home.guild.members.fetch(lookup));
     if (member.id !== owner || !home.permissionsFor(member).has(PermissionFlagsBits.ViewChannel))
       return "ignore" as const;
-    return { room, member };
+    return { home, room, member, checkedAt };
   });
+}
+
+/** Delivery needs a fresh destination and member even after a successful intake check. */
+export async function access(client: Client<true>, channel: string, parent: string, owner: string) {
+  const result = await refreshAccess(client, channel, parent, owner);
+  return result.map((scope) =>
+    scope === "ignore" ? scope : { room: scope.room, member: scope.member },
+  );
 }
 
 /** Re-read the original messages. Edits must not replace a queued command or its attachments. */
 export async function loadRequest(client: Client<true>, job: Received | Ready) {
-  const scope = await access(client, job.channel, job.parent, job.owner);
+  const scope = await refreshAccess(client, job.channel, job.parent, job.owner);
   return scope.andThenAsync((value) =>
     Result.tryPromise(async () => {
       if (value === "ignore") return value;
-      const { member, room } = value;
+      const { room } = value;
       const ids = [job.source, ...(job.fragments ?? [])];
       const reads = [];
       for (const id of ids)
@@ -227,7 +246,7 @@ export async function loadRequest(client: Client<true>, job: Received | Ready) {
         .filter(Boolean)
         .join("\n");
       const files = messages.flatMap((msg) => collectFiles(msg.attachments.values()));
-      return { message: first, room, member, inputs, text, files };
+      return { ...value, message: first, inputs, text, files };
     }),
   );
 }

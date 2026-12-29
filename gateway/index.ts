@@ -5,6 +5,7 @@ import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
 
 import { revokeSource } from "../agent/lib/memory/store.ts";
 import { guildId } from "../shared/access.ts";
+import { watchAnnouncements } from "./announcement-receipts.ts";
 import { Community } from "./community/runtime.ts";
 import { Discord } from "./discord.ts";
 import { Ledger } from "./ledger.ts";
@@ -98,6 +99,7 @@ async function listen(
 ) {
   const gateway = new Discord(client, config, ledger);
   const community = new Community(client, config, ledger, redis, tasks);
+  watchAnnouncements(client, ledger, tasks);
   community.listen();
   const onEvent = () => tasks.track(() => gateway.providerEvent());
   client.on(Events.GuildScheduledEventCreate, onEvent);
