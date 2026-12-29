@@ -44,6 +44,7 @@ test("the live command shapes and retained production provider inventory match",
   expect(choices.has("/commit-overflow/rehearse")).toBe(false);
 
   const replacements = new Map(Object.entries(baseline.mcpReplacements));
+  const consolidated = new Map(Object.entries(baseline.consolidated));
   for (const [domain, names] of Object.entries(baseline.providers)) {
     if (domain === "outreach") continue;
     for (const name of names) {
@@ -53,7 +54,9 @@ test("the live command shapes and retained production provider inventory match",
         continue;
       }
       const mcp = replacements.get(key) ?? domain + "__" + name;
-      const local = catalog.has(domain + "_" + name);
+      const local = (consolidated.get(key) ?? [name]).every((tool) =>
+        catalog.has(domain + "_" + tool),
+      );
       expect([remote.has(mcp), local].filter(Boolean), key).toHaveLength(1);
     }
   }

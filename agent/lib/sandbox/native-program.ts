@@ -42,7 +42,7 @@ export function organizerRequest(imports: boolean, scripts: string[]) {
 }
 export type NativeTask = z.output<typeof nativeRequest>["task"];
 export interface NativeProgram {
-  cwd: string;
+  cwd?: string;
   args: string[];
 }
 
@@ -107,14 +107,14 @@ export async function nativeProgram(
   store: WorkspaceStore,
   approved?: string,
 ) {
-  const program = (cwd: string, code: string, ...args: string[]) =>
+  const program = (cwd: string | undefined, code: string, ...args: string[]) =>
     Result.ok({
-      cwd,
+      ...(cwd && { cwd }),
       args: ["--noprofile", "--norc", "-c", code, "wack", ...args],
     });
   if (task.kind === "run") {
     if (task.command.includes("\0") || Buffer.byteLength(task.command) > 32_768) return rejected();
-    return program("/vercel/sandbox", task.command);
+    return program(undefined, task.command);
   }
   const cwd = "/wack/projects/" + task.project;
   switch (task.kind) {

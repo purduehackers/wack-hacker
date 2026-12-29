@@ -7,7 +7,7 @@ import { mcpFailure } from "../../../shared/mcp.ts";
 import type { Subject } from "../../../shared/wire.ts";
 import { assertAccountScope } from "./buffer/client.ts";
 import type { OperationInfo } from "./catalog.ts";
-import { inServer, discordDestination } from "./discord.ts";
+import { inServer } from "./discord.ts";
 import { projectProviderOutput } from "./lib/policy/provider-redaction.ts";
 import { isString } from "./lib/serialization.ts";
 import { TEAM } from "./vercel/constants.ts";
@@ -92,12 +92,11 @@ export async function validScope(
   if (signal.aborted) return false;
   switch (domain) {
     case "discord":
-      if (spec.access.risk !== "read" && !discordDestination(scope, input)) return false;
       return (
         (input.guild_id === undefined || input.guild_id === guildId) &&
         !Object.hasOwn(input, "permissions") &&
         !Object.hasOwn(input, "permission_overwrites") &&
-        inServer(input, signal)
+        inServer(input, signal, spec.access.risk === "read" ? undefined : scope)
       );
     case "github":
       return github(name, input);

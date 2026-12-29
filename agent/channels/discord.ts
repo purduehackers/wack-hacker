@@ -102,7 +102,8 @@ async function completed(
   const memory = answerMemory(view);
   const files = artifactReceipts(view, op.session, task.turnId);
   if (Result.isError(files)) return Response.json({ kind: "lost" });
-  if (!text.trim() || (history && !history.length)) return Response.json({ kind: "lost" });
+  if (memory === "unverified" || !text.trim() || (history && !history.length))
+    return Response.json({ kind: "lost" });
   await Result.tryPromise(() => captureTurn(op, task, text, view));
   return Response.json({ kind: "answer", text, progress, history, memory, artifacts: files.value });
 }

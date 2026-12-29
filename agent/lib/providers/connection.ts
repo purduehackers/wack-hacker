@@ -123,7 +123,7 @@ export function connection({ session, turn }: DynamicContext, domain: string, se
             turn &&
             (await actionStore()?.finishConnection(
               { sessionId: session.id, turnId: turn.id, callId: ctx.callId },
-              Result.isOk(value) ? receipt(op, output) : undefined,
+              Result.isOk(value) ? receipt(op, domain === "cms" ? value.value : output) : undefined,
             ));
           if (!result || Result.isError(result) || result.value.status !== "confirmed")
             return failure;

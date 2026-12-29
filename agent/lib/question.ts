@@ -70,7 +70,7 @@ export async function pendingQuestion(
   if (item.source !== source) return "closed";
   const history = historySources(view);
   const memory = answerMemory(view);
-  if (history && !history.length) return "closed";
+  if (memory === "unverified" || (history && !history.length)) return "closed";
   const choices = item.request.options?.map((option, i) => {
     const text = [option.label, option.description].filter(Boolean).join(" — ");
     return String(i + 1) + ". " + text.slice(0, 320);

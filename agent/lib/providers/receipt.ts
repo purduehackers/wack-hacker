@@ -34,7 +34,44 @@ function identified(value: unknown) {
 }
 
 const yes = z.literal(true);
-function acknowledged(domain: string, body: Body) {
+type Provider = Pick<OperationInfo, "domain" | "key">;
+
+/** These adapters project a successful empty HTTP response to a named acknowledgement. */
+function githubReceipt(key: string, body: Body) {
+  if (key.startsWith("github_delete_")) return yes.safeParse(body.deleted).success;
+  if (key.startsWith("github_remove_") && key !== "github_remove_requested_reviewers")
+    return yes.safeParse(body.removed).success;
+  if (key.startsWith("github_create_or_update_") && key !== "github_create_or_update_environment")
+    return yes.safeParse(body.created_or_updated).success;
+  switch (key) {
+    case "github_invite_org_member":
+    case "github_add_team_member":
+      return (body.state === "active" || body.state === "pending") && !!body.role;
+    case "github_add_collaborator":
+      return id.safeParse(body.invitation_id).success || body.status === 204;
+    case "github_update_repository":
+      return !!body.html_url && !!body.name;
+    case "github_cancel_repo_invitation":
+      return yes.safeParse(body.revoked).success;
+    case "github_lock_issue":
+      return yes.safeParse(body.locked).success;
+    case "github_unlock_issue":
+      return yes.safeParse(body.unlocked).success;
+    case "github_request_reviewers":
+    case "github_remove_requested_reviewers":
+      return !!body.number && Array.isArray(body.requested_reviewers);
+    case "github_set_branch_protection":
+      return yes.safeParse(body.updated).success;
+    default:
+      return (
+        identified(body) ||
+        identified(body.commit) ||
+        identified(body.content) ||
+        yes.safeParse(body.ok).success
+      );
+  }
+}
+function acknowledged({ domain, key }: Provider, body: Body) {
   if (body.error || body.isError || refused.safeParse(body).success) return false;
   switch (domain) {
     case "discord":
@@ -57,12 +94,7 @@ function acknowledged(domain: string, body: Body) {
     case "cloudflare":
       return yes.safeParse(body.success).success;
     case "github":
-      return (
-        identified(body) ||
-        identified(body.commit) ||
-        identified(body.content) ||
-        yes.safeParse(body.ok).success
-      );
+      return githubReceipt(key, body);
     case "notion":
       return identified(body) && body.object !== "error";
     case "vercel":
@@ -90,11 +122,27 @@ function acknowledged(domain: string, body: Body) {
     case "resend":
       return identified(body) || identified(body.data);
     default:
-      return otherReceipt(domain, body);
+      return otherReceipt({ domain, key }, body);
   }
 }
-function otherReceipt(domain: string, body: Body) {
+function otherReceipt({ domain, key }: Provider, body: Body) {
   switch (domain) {
+    case "figma":
+      return (
+        identified(body) ||
+        (key.startsWith("figma_delete_") && yes.safeParse(body.deleted).success) ||
+        (key === "figma_add_reaction" && yes.safeParse(body.success).success) ||
+        [body.links_created, body.links_updated].some(
+          (links) => Array.isArray(links) && links.length > 0 && links.every(identified),
+        ) ||
+        (key === "figma_modify_variables" && !!object.safeParse(body.meta).data?.tempIdToRealId)
+      );
+    case "sentry":
+      return (
+        identified(body) ||
+        (key.startsWith("sentry_delete_") && yes.safeParse(body.deleted).success) ||
+        (key.startsWith("sentry_remove_") && yes.safeParse(body.removed).success)
+      );
     case "hunter":
       return (
         identified(body) || id.safeParse(body.email).success || id.safeParse(body.result).success
@@ -109,16 +157,18 @@ function otherReceipt(domain: string, body: Body) {
     case "commit-overflow":
       return (
         yes.safeParse(body.ok).success &&
-        ["published", "already_published", "unsaved"].some((status) => body.status === status) &&
+        ["published", "already_published", "unsaved", "not_marked"].some(
+          (status) => body.status === status,
+        ) &&
         id.safeParse(object.safeParse(body.post).data?.message).success
       );
     default:
-      return identified(body) || yes.safeParse(body.success).success;
+      return false;
   }
 }
 
 /** Reject error envelopes and missing evidence even after a successful transport. */
-export function receipt(op: Pick<OperationInfo, "domain" | "key">, output: unknown) {
+export function receipt(op: Provider, output: unknown) {
   const data = isString(output)
     ? Result.try((): unknown => JSON.parse(output)).unwrapOr(output)
     : output;
@@ -128,7 +178,13 @@ export function receipt(op: Pick<OperationInfo, "domain" | "key">, output: unkno
       ? object.safeParse(outer.result).data
       : outer;
   const unknown = { status: "unknown" } as const;
-  if (!body || outer?.error || refused.safeParse(outer).success || !acknowledged(op.domain, body))
+  if (
+    !body ||
+    outer?.error ||
+    outer?.isError ||
+    refused.safeParse(outer).success ||
+    !acknowledged(op, body)
+  )
     return unknown;
   const proof = createHash("sha256")
     .update(JSON.stringify([op.key, body]))

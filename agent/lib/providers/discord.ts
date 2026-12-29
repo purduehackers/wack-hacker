@@ -14,10 +14,18 @@ import { remote } from "./policy.ts";
 const argumentsSchema = z.record(z.string(), jsonType());
 type Args = z.output<typeof argumentsSchema>;
 type Tool = ListToolsResult["tools"][number];
+type Destination = Pick<Subject, "parent" | "thread">;
 const channel = z.object({ id: discordId, guild_id: z.literal(guildId) });
+const webhook = channel.extend({ channel_id: discordId.nullable() });
+const invite = z.object({ code: z.string(), channel: z.object({ id: discordId }).nullable() });
+
+function matches(scope: Destination, channelId: unknown) {
+  return channelId === scope.parent || channelId === scope.thread;
+}
 
 /** Channel, webhook and invite endpoints accept global identifiers without a guild argument. */
-async function inGuild(client: MCPClient, args: Args, signal: AbortSignal) {
+async function inGuild(client: MCPClient, args: Args, signal: AbortSignal, scope?: Destination) {
+  if (scope && !discordDestination(scope, args)) return false;
   const call = (name: string, input: Args) => discordCall(client, name, input, signal);
   for (const field of ["channel_id", "thread_id", "webhook_channel_id", "parent_id"]) {
     const value = args[field];
@@ -33,9 +41,9 @@ async function inGuild(client: MCPClient, args: Args, signal: AbortSignal) {
     if (
       Result.isError(result) ||
       !z
-        .array(channel)
+        .array(webhook)
         .safeParse(result.value.webhooks)
-        .data?.some((h) => h.id === args.webhook_id)
+        .data?.some((h) => h.id === args.webhook_id && (!scope || matches(scope, h.channel_id)))
     )
       return false;
   }
@@ -44,9 +52,9 @@ async function inGuild(client: MCPClient, args: Args, signal: AbortSignal) {
     if (
       Result.isError(result) ||
       !z
-        .array(z.object({ code: z.string() }))
+        .array(invite)
         .safeParse(result.value.invites)
-        .data?.some((i) => i.code === args.code)
+        .data?.some((i) => i.code === args.code && (!scope || matches(scope, i.channel?.id)))
     )
       return false;
   }
@@ -95,8 +103,14 @@ async function prepareImage(args: Args, key: string, signal: AbortSignal) {
   return true;
 }
 
-async function invoke(client: MCPClient, name: string, args: Args, signal: AbortSignal) {
-  if (!(await inGuild(client, args, signal))) return Result.err(unconfirmed());
+async function invoke(
+  client: MCPClient,
+  name: string,
+  args: Args,
+  signal: AbortSignal,
+  scope: Destination,
+) {
+  if (!(await inGuild(client, args, signal, scope))) return Result.err(unconfirmed());
   for (const field of ["image", "avatar", "icon", "file"]) {
     if (args[field] && !(await prepareImage(args, field, signal))) return Result.err(unconfirmed());
   }
@@ -135,20 +149,14 @@ function register(
       input,
       async execute(raw, ctx) {
         const args = argumentsSchema.safeParse(input.safeParse(raw).data).data;
-        if (
-          !args ||
-          !discordDestination(
-            {
-              parent: String(ctx.session.auth.current?.attributes.channelId),
-              thread: String(ctx.session.auth.current?.attributes.threadId),
-            },
-            args,
-          )
-        )
-          return Result.err(unconfirmed());
+        if (!args) return Result.err(unconfirmed());
+        const scope = {
+          parent: String(ctx.session.auth.current?.attributes.channelId),
+          thread: String(ctx.session.auth.current?.attributes.threadId),
+        };
         if (fields.guild_id) args.guild_id = guildId;
         return withDiscord(ctx.abortSignal, (client) =>
-          invoke(client, name, args, ctx.abortSignal),
+          invoke(client, name, args, ctx.abortSignal, scope),
         );
       },
     },
@@ -175,15 +183,15 @@ export async function discordOperations() {
 }
 
 /** Check channel, webhook and invite ownership before calling the MCP. */
-export async function inServer(input: Args, signal: AbortSignal) {
+export async function inServer(input: Args, signal: AbortSignal, scope?: Destination) {
   if (
     !["channel_id", "thread_id", "webhook_channel_id", "parent_id", "webhook_id", "code"].some(
       (key) => input[key] !== undefined,
     )
   )
-    return true;
+    return !scope || discordDestination(scope, input);
   const result = await withDiscord(signal, async (client) =>
-    Result.ok(await inGuild(client, input, signal)),
+    Result.ok(await inGuild(client, input, signal, scope)),
   );
   return result.unwrapOr(false);
 }
@@ -200,10 +208,19 @@ export const mediaTools = new Set([
 ]);
 
 /** Topic and announcement changes use the gateway's compare-and-set and nonce handling. */
-export function discordDestination(scope: Pick<Subject, "parent" | "thread">, input: Args) {
+export function discordDestination(scope: Destination, input: Args) {
   if (Object.hasOwn(input, "topic")) return false;
+  if (
+    Array.isArray(input.actions) &&
+    !input.actions.every((action) => {
+      const metadata = argumentsSchema.safeParse(action).data?.metadata;
+      const id = argumentsSchema.safeParse(metadata).data?.channel_id;
+      return id === undefined || matches(scope, id);
+    })
+  )
+    return false;
   return ["channel_id", "thread_id", "webhook_channel_id", "parent_id"].every((key) => {
     const id = input[key];
-    return id === undefined || id === scope.parent || id === scope.thread;
+    return id === undefined || matches(scope, id);
   });
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { initialTransition, transition, type AnyStateMachine } from "xstate";
 
+import { discordDestination } from "../agent/lib/providers/discord.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
 import { receipt as providerReceipt } from "../agent/lib/providers/receipt.ts";
 import { pendingCard, repaint, type PaintEvent } from "../gateway/paint.ts";
@@ -264,12 +265,17 @@ function providerPaths() {
     );
   });
 }
-function verifyRolePolicy() {
+function verifyDiscordPolicy() {
+  const room = { parent: "100000000000000001", thread: "100000000000000002" };
+  assert.ok(discordDestination(room, { channel_id: room.parent }));
+  assert.ok(!discordDestination(room, { channel_id: room.thread, topic: "bypass" }));
+  assert.ok(
+    !discordDestination(room, { actions: [{ metadata: { channel_id: "100000000000000007" } }] }),
+  );
   for (const kind of ["grant", "revoke"] as const) {
     const scope = {
       organizer: true,
-      parent: "100000000000000001",
-      thread: "100000000000000002",
+      ...room,
       owner: "100000000000000003",
       source: "100000000000000004",
     };
@@ -284,7 +290,7 @@ function verifyRolePolicy() {
   }
 }
 function effectPaths() {
-  verifyRolePolicy();
+  verifyDiscordPolicy();
   const revoked = interleave(phases(action, "submit", "approve", "revoke"), {
     grants: new Set(["peer", "provider", "audience", "turn"]),
   });

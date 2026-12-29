@@ -1,7 +1,5 @@
 export { add_collaborator } from "./add_collaborator.ts";
-export { add_member_to_platform } from "./add_member_to_platform.ts";
 export { add_team_member } from "./add_team_member.ts";
-export { archive_repository } from "./archive_repository.ts";
 export { cancel_repo_invitation } from "./cancel_repo_invitation.ts";
 export { compare_commits } from "./compare_commits.ts";
 export { create_deployment } from "./create_deployment.ts";
@@ -60,7 +58,6 @@ export { manage_milestones } from "./manage_milestones.ts";
 export { remove_collaborator } from "./remove_collaborator.ts";
 export { remove_comment_reaction } from "./remove_comment_reaction.ts";
 export { remove_issue_reaction } from "./remove_issue_reaction.ts";
-export { remove_member_from_platform } from "./remove_member_from_platform.ts";
 export { remove_org_member } from "./remove_org_member.ts";
 export { remove_requested_reviewers } from "./remove_requested_reviewers.ts";
 export { remove_team_member } from "./remove_team_member.ts";

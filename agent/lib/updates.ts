@@ -52,7 +52,9 @@ export function answerMemory(view: SessionView) {
     const result = projection.safeParse(entry.value);
     if (result.success && result.data.turn === turn) return result.data.memory;
   }
-  return memorySources(view);
+  const sources = memorySources(view);
+  // An empty *recorded* projection is safe. A missing projection after a conflict is not.
+  return sources?.length === 0 ? "unverified" : sources;
 }
 
 /** Older replies and summaries can quote memories. Invalid or conflicting revisions fail closed. */

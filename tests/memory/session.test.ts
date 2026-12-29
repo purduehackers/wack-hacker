@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 
 import { emptySessionView, foldEvents, type Fact } from "eve/events";
 
-import { memorySources } from "../../agent/lib/updates.ts";
+import { answerMemory, memorySources } from "../../agent/lib/updates.ts";
 import { advance, decode, type Running } from "../../gateway/work.ts";
 import { memoryLimits } from "../../shared/memory.ts";
 import { wireNull } from "../../shared/wire.ts";
@@ -60,6 +60,7 @@ test("conflicting revisions, corrupt data and over-budget sessions block reuse",
     memorySources(session(JSON.stringify([first]), JSON.stringify([{ ...first, revision: 2 }]))),
   ).toEqual([]);
   expect(memorySources(session("invalid"))).toEqual([]);
+  expect(answerMemory(session("invalid"))).toBe("unverified");
   const many = Array.from({ length: memoryLimits.items }, () => ({
     id: crypto.randomUUID(),
     revision: 0,

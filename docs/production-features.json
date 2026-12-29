@@ -864,6 +864,13 @@
       "write_file"
     ]
   },
+  "consolidated": {
+    "github/add_member_to_platform": ["invite_org_member"],
+    "github/remove_member_from_platform": ["remove_org_member"],
+    "github/archive_repository": ["update_repository"],
+    "linear/add_member_to_platform": ["invite_user"],
+    "linear/remove_member_from_platform": ["list_invites", "delete_invite", "suspend_user"]
+  },
   "mcpReplacements": {
     "github/get_directory_tree": "github__get_repository_tree",
     "github/get_file_content": "github__get_file_contents",
@@ -1078,8 +1085,6 @@
     "buffer/idea_groups": "buffer__list_idea_groups",
     "buffer/post_templates": "buffer__list_post_templates",
     "buffer/post_template": "buffer__get_post_template",
-    "outreach/verify_email": "hunter__Email-Verifier",
-    "outreach/find_email_for_lead": "hunter__Email-Finder",
     "shopping/search_products": "serpapi__search",
     "cloudflare/create_destination_address": "cloudflare__execute",
     "cloudflare/create_dns_record": "cloudflare__execute",

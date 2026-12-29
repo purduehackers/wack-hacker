@@ -177,8 +177,8 @@ test("arbitrary commands always start clean, offline VMs and cannot replay", asy
     for (const key of ["env", "credentials", "mounts", "source", "name"])
       expect(options).not.toHaveProperty(key);
   }
+  expect(services.calls[0]).not.toHaveProperty("cwd");
   expect(services.calls[0]).toMatchObject({
-    cwd: "/vercel/sandbox",
     sudo: false,
     timeoutMs: 20_000,
   });

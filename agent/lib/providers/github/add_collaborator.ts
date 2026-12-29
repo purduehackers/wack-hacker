@@ -17,13 +17,14 @@ export const add_collaborator = defineTool({
       .describe("Permission level (default push)"),
   }),
   execute: async ({ repo, username, permission }) => {
-    const { data } = await octokit().rest.repos.addCollaborator({
+    const { data, status } = await octokit().rest.repos.addCollaborator({
       owner: env.GITHUB_ORG,
       repo,
       username,
       permission: permission ?? "push",
     });
     return JSON.stringify({
+      status,
       user: username,
       permission: permission ?? "push",
       invitation_id: data?.id,
