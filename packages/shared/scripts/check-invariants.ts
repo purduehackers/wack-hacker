@@ -293,7 +293,12 @@ interface Step {
 }
 
 const steps: readonly Step[] = [
-  { name: "enqueue", run: async () => writer.enqueue(message) },
+  {
+    name: "enqueue",
+    run: async () => {
+      await writer.enqueue(message);
+    },
+  },
   {
     name: "claim",
     run: async () => {

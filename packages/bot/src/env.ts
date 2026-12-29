@@ -52,7 +52,9 @@ export const env = createEnv({
     /** Application id, used to register slash commands at startup. */
     DISCORD_BOT_CLIENT_ID: secret,
 
-    /** Base URL of the eve deployment. No trailing slash. */
+    /** Immutable deployment registry supplied by the bot supervisor. */
+    AGENT_EXECUTION_TARGETS: z.string().trim().min(1).optional(),
+    /** Base URL for direct-mode environments without a registry. */
     AGENT_URL: z.url({ protocol: /^https?$/u }),
     /** Bearer the bot presents to the agent. */
     AGENT_INGRESS_SECRET: secret,

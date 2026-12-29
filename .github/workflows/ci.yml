@@ -18,6 +18,16 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SKIP_ENV_VALIDATION: "1"
+    services:
+      redis:
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/setup
@@ -35,7 +45,10 @@ jobs:
       # oxlint is type-aware (tsgolint), so it reports TS errors too — there is no separate tsc pass.
       - run: bun run lint
       - run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
-      - run: bun test
+      - name: Test with isolated Redis
+        run: bun test
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6379
       # Cross-file invariants a code review cannot see: a skill referencing a tool the registry
       # does not define, a tool no role can reach, a half-wired subagent. Each package script does
       # one thing, so CI composes them here rather than one script invoking another.

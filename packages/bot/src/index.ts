@@ -30,10 +30,11 @@ import * as Sentry from "@sentry/bun";
 import { Events } from "discord.js";
 import type { Client } from "discord.js";
 
-import { createAgentClient } from "./agent/client.ts";
+import { parseExecutionTargets } from "./agent/execution-targets.ts";
 import { createHitlInteractionHandler } from "./agent/hitl/interaction.ts";
 import type { HitlInteractionHandler } from "./agent/hitl/interaction.ts";
 import { createDiscordRest } from "./agent/render/discord-rest.ts";
+import { createRoutedAgentClient } from "./agent/routed-client.ts";
 import { createScheduledDiscordAdapter } from "./agent/scheduled.ts";
 import { createTurnMessageStore } from "./agent/turn-messages.ts";
 import { buildCommands } from "./commands/index.ts";
@@ -75,6 +76,20 @@ function attachInteractionDispatcher(
   });
 }
 
+function agentFor(store: ConversationStore) {
+  const secret = env.AGENT_INGRESS_SECRET;
+  if (env.AGENT_EXECUTION_TARGETS === undefined)
+    return createRoutedAgentClient({ store, secret, baseUrl: env.AGENT_URL });
+  const parsed = parseExecutionTargets(env.AGENT_EXECUTION_TARGETS);
+  if (Result.isError(parsed)) throw parsed.error;
+  consoleReporter.emit({
+    op: "agent.routing.configured",
+    status: "ok",
+    attributes: { current: parsed.value.current, legacy: parsed.value.legacy },
+  });
+  return createRoutedAgentClient({ store, secret, config: parsed.value });
+}
+
 function createConversationSeam(
   client: ReturnType<typeof createClient>,
   redis: RedisClient,
@@ -82,10 +97,7 @@ function createConversationSeam(
   commands: readonly SlashCommand[],
 ) {
   const flow = createConversationFlow({
-    eve: createAgentClient({
-      baseUrl: env.AGENT_URL,
-      secret: env.AGENT_INGRESS_SECRET,
-    }),
+    eve: agentFor(conversations),
     store: conversations,
     rest: createDiscordRest(client.rest),
     turnMessages: createTurnMessageStore(redis),

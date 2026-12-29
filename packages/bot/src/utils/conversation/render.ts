@@ -170,7 +170,15 @@ async function paint(
     {
       rest: deps.rest,
       latestClaim: () => deps.store.hitl.latest(dispatchId),
-      loadArtifact: (artifact) => deps.eve.fetchArtifact(artifact, dispatchId),
+      loadArtifact: async (artifact) => {
+        const artifactResult = await deps.eve.fetchArtifact(
+          artifact,
+          dispatchId,
+          work.intent.continuationKey,
+        );
+        if (Result.isError(artifactResult)) throw artifactResult.error;
+        return artifactResult.value;
+      },
       channelId: work.target.channelId,
       sourceMessageId: work.target.messageId,
       ...(work.target.replyToMessageId === undefined

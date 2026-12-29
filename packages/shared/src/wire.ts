@@ -424,7 +424,7 @@ const renderIntentSchema = z.strictObject({
   sessionId: z.string().min(1).max(128),
   eveTurnId: z.string().min(1).max(128),
   revision: z.int().positive(),
-  phase: z.enum(["streaming", "completed", "failed"]),
+  phase: z.enum(["streaming", "completed", "failed", "cancelled"]),
   text: z.string().max(12_000),
   activity: z.string().max(1_000),
   footer: z.string().max(2_000).optional(),

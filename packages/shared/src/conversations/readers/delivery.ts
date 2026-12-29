@@ -19,6 +19,7 @@ import {
   continuationKeyFromQueueMember,
   parkedKey,
   pendingKey,
+  resetPendingKey,
   QUEUE_INDEX_KEY,
 } from "../keys.ts";
 import { leaseExpired } from "../lease.ts";
@@ -102,8 +103,11 @@ export class DeliveryReader {
     return Result.isOk(decoded) ? decoded.value : undefined;
   }
 
-  async queueDepth(continuationKey: string): Promise<number> {
-    return this.redis.llen(pendingKey(continuationKey));
+  async queueDepth(continuationKey: string, includeDiverted = false): Promise<number> {
+    const pending = await this.redis.llen(pendingKey(continuationKey));
+    return includeDiverted
+      ? pending + (await this.redis.llen(resetPendingKey(continuationKey)))
+      : pending;
   }
 
   /** Every conversation with work outstanding. */

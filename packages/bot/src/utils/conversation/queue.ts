@@ -29,8 +29,10 @@ import type {
   FlowRuntime,
 } from "./types.ts";
 
+type AdmissionDeps = Pick<ConversationFlowDeps, "eve" | "store" | "reporter">;
+
 export async function kick(
-  deps: ConversationFlowDeps,
+  deps: AdmissionDeps,
   continuationKey: string,
 ): Promise<AgentError | undefined> {
   const next = await deps.store.delivery.claim(continuationKey);
@@ -116,11 +118,11 @@ function coalesce(payload: MessagePayload, superseded: string | undefined): Mess
  * eventually releases the conversation even if the agent is unreachable.
  */
 async function steerHolder(
-  deps: ConversationFlowDeps,
+  deps: AdmissionDeps,
   holder: Holder,
   continuationKey: string,
 ): Promise<void> {
-  const steered = await deps.eve.sendSteer({ continuationKey });
+  const steered = await deps.eve.sendSteer({ continuationKey }, holder.dispatchId);
   if (Result.isOk(steered)) return;
   deps.reporter.emit({
     op: "agent.router.steer",
@@ -132,10 +134,12 @@ async function steerHolder(
 }
 
 export async function submitMessage(
-  runtime: FlowRuntime,
+  runtime: Pick<FlowRuntime, "isStopped"> & { readonly deps: AdmissionDeps },
   payload: MessagePayload,
 ): Promise<Result<void, AgentError>> {
   const { deps } = runtime;
+  const route = await deps.eve.prepareContinuation({ continuationKey: payload.continuationKey });
+  if (Result.isError(route)) return Result.err(route.error);
   const submitted = await Result.tryPromise({
     try: async () => {
       // Asked before anything is enqueued or claimed. A turn holding the
@@ -145,8 +149,9 @@ export async function submitMessage(
       // the turn *this* message just started and cancels it, which is a turn
       // that never gets to answer anything.
       const holder = await deps.store.deliveries.holder(payload.continuationKey);
-      await deps.store.delivery.enqueue(coalesce(payload, holder?.content));
-      if (runtime.isStopped()) return undefined;
+      const accepted = await deps.store.delivery.enqueue(coalesce(payload, holder?.content));
+      // A duplicate Discord event must never interrupt the turn it already started.
+      if (!accepted || runtime.isStopped()) return undefined;
       if (holder !== undefined) await steerHolder(deps, holder, payload.continuationKey);
       return kick(deps, payload.continuationKey);
     },
@@ -161,6 +166,8 @@ export async function resetAndKick(
   payload: ResetPayload,
 ): Promise<Result<void, KnownError>> {
   const { deps } = runtime;
+  const route = await deps.eve.prepareContinuation({ continuationKey: payload.continuationKey });
+  if (Result.isError(route)) return Result.err(route.error);
   const prepared = await Result.tryPromise({
     try: () => deps.store.delivery.beginReset(payload.continuationKey),
     catch: transient("agent.router.begin-reset"),

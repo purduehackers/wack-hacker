@@ -23,6 +23,7 @@ import { Result } from "@repo/shared/result";
 import { Client } from "eve/client";
 import type { MessageStreamEvent } from "eve/client";
 
+import type { AgentClient } from "../../agent/client.ts";
 import type { ConversationFlowDeps } from "./types.ts";
 
 const MAX_LINE = 200;
@@ -133,8 +134,8 @@ function summarize(subagent: string, event: MessageStreamEvent): string | undefi
  * is the same outcome either way, and this keeps the failure on the reporting
  * path rather than escaping an auth callback.
  */
-async function freshToken(deps: ConversationFlowDeps): Promise<string> {
-  const minted = await deps.eve.streamToken();
+async function freshToken(client: AgentClient): Promise<string> {
+  const minted = await client.streamToken();
   return Result.isOk(minted) ? minted.value : "";
 }
 
@@ -142,7 +143,6 @@ interface Follow {
   readonly deps: ConversationFlowDeps;
   readonly dispatchId: string;
   readonly continuationKey: string;
-  readonly client: Client;
   readonly signal: AbortSignal;
   readonly onLine: () => Promise<void>;
   readonly following: Following;
@@ -177,7 +177,16 @@ async function readStream(follow: Follow, stream: Stream): Promise<void> {
   // A nonnegative cursor is what buys automatic reconnection — a tail-relative one
   // cannot resume, its absolute position being unknown — so the stream is read
   // from the beginning and filtered by `since` rather than sought past.
-  const session = follow.client.sessions.attach(stream.sessionId, { streamIndex: 0 });
+  const access = await deps.eve.streamAccess({ continuationKey, dispatchId });
+  if (Result.isError(access)) throw access.error;
+  const { client } = access.value;
+  // Mint credentials at the owning deployment on every reconnect.
+  const reader = new Client({
+    host: client.baseUrl,
+    auth: { vercelOidc: { token: () => freshToken(client) } },
+    redirect: "manual",
+  });
+  const session = reader.sessions.attach(stream.sessionId, { streamIndex: 0 });
 
   for await (const event of session.stream({ signal })) {
     if (signal.aborted) return;
@@ -248,20 +257,6 @@ export function followSubagent(
       signal: following.controller.signal,
       onLine,
       following,
-      // Fetched per connection, not stored. The credential is a Vercel OIDC
-      // token, which the bot cannot mint itself and which carries a *fixed*
-      // expiry shared across every mint — so a copy taken when the delegation
-      // started can be dead long before the delegation is. This callback re-runs
-      // on every reconnect, which is exactly where a renewal belongs.
-      //
-      // Declaring it as OIDC also sends the trusted-OIDC header deployment
-      // protection reads; `redirect: "manual"` keeps it from following a
-      // redirect to another origin.
-      client: new Client({
-        host: deps.eve.baseUrl,
-        auth: { vercelOidc: { token: () => freshToken(deps) } },
-        redirect: "manual",
-      }),
     },
     {
       sessionId: delegation.sessionId,

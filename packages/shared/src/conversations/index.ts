@@ -12,6 +12,7 @@ export type { ClaimedInteraction, InteractionClaim } from "./writers/interaction
 export type { ScheduleClaim } from "./writers/schedule.ts";
 
 export {
+  sameExecutionBinding,
   executionIdentitySchema,
   executionBindingSchema,
   executionProbeSchema,
