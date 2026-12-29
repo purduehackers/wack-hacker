@@ -1,6 +1,5 @@
 import type { SdkResult } from "@sentry/api";
 import { Result } from "better-result";
-import { z } from "zod";
 
 import { UpstreamError } from "../../../../shared/core/errors.ts";
 
@@ -34,31 +33,4 @@ export async function sentryCall<T>(
     );
   }
   return Result.ok(result.data);
-}
-
-/** Validate fields that the generated operations do not describe. */
-export function sentryResponse<S extends z.ZodType>(
-  schema: S,
-  payload: unknown,
-): Result<z.output<S>, UpstreamError> {
-  const parsed = schema.safeParse(payload);
-  if (!parsed.success) {
-    return Result.err(
-      new UpstreamError({
-        service: "Sentry",
-        status: 502,
-        detail: `Invalid response: ${z.prettifyError(parsed.error)}`,
-      }),
-    );
-  }
-  return Result.ok(parsed.data);
-}
-
-const projectIdentity = z.object({
-  id: z.string().regex(/^\d+$/u).transform(Number).pipe(z.int().positive()),
-});
-
-/** Never round an ID or let a malformed response broaden the project filter. */
-export function sentryProjectIdentifier(payload: unknown) {
-  return sentryResponse(projectIdentity, payload).map(({ id }) => id);
 }

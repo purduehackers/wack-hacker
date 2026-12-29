@@ -20,7 +20,7 @@ const option = z.object({
   choices: z.array(z.looseObject({ name: z.string() })).optional(),
   options: z.array(z.looseObject({ name: z.string() })).optional(),
 });
-test("the live command shapes and retained production provider inventory match", () => {
+test("guild commands preserve the production interface", () => {
   const choices = new Map<string, unknown[]>();
   function visit(prefix: string, entries: unknown[]) {
     for (const entry of entries) {
@@ -42,26 +42,25 @@ test("the live command shapes and retained production provider inventory match",
   for (const [key, signature] of Object.entries(baseline.commands))
     expect(choices.get(key), key).toEqual(signature);
   expect(choices.has("/commit-overflow/rehearse")).toBe(false);
+});
 
-  const replacements = new Map(Object.entries(baseline.mcpReplacements));
-  const consolidated = new Map(Object.entries(baseline.consolidated));
-  for (const [domain, names] of Object.entries(baseline.providers)) {
-    if (["outreach", "finance", "shopping"].includes(domain)) {
-      expect([...catalog.values()].some((op) => op.domain === domain)).toBe(false);
-      continue;
-    }
-    for (const name of names) {
-      const key = domain + "/" + name;
-      if (domain === "discord" && ["assign_role", "remove_role", "send_message"].includes(name)) {
-        expect(remote.has("discord__" + name)).toBe(false);
-        continue;
-      }
-      const mcp = replacements.get(key) ?? domain + "__" + name;
-      const local = (consolidated.get(key) ?? [name]).every((tool) =>
-        catalog.has(domain + "_" + tool),
-      );
-      expect([remote.has(mcp), local].filter(Boolean), key).toHaveLength(1);
+test("onboarding separates workspace access from team assignment and retains Buffer history", () => {
+  for (const [workspace, team] of [
+    ["github_invite_org_member", "github_add_team_member"],
+    ["sentry_add_member_to_platform", "sentry_add_team_member"],
+    ["linear_invite_user", "linear__AddTeamMember"],
+    ["vercel_invite_team_member", "vercel_add_project_member"],
+  ] as const) {
+    for (const key of [workspace, team]) {
+      const operation = remote.get(key) ?? catalog.get(key);
+      expect(operation?.spec.access.minRole, key).toBe("admin");
+      expect(operation?.spec.access.risk, key).toBe("destructive");
     }
   }
-  for (const key of replacements.values()) expect(remote.has(key), key).toBe(true);
+  expect(catalog.get("buffer_metric_snapshots")?.spec.access.risk).toBe("read");
+  expect(remote.has("buffer__list_posts")).toBe(true);
+  for (const { domain, name } of catalog.values())
+    expect(remote.has(domain + "__" + name), name).toBe(false);
+  for (const role of ["assign_role", "remove_role", "send_message"])
+    expect(remote.has("discord__" + role)).toBe(false);
 });

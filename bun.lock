@@ -8,13 +8,8 @@
         "@ai-sdk/groq": "4.0.102",
         "@ai-sdk/mcp": "2.0.122",
         "@discordjs/rest": "^2.6.3",
-        "@figma/rest-api-spec": "0.47.0",
         "@libsql/client": "0.18.0",
         "@linear/sdk": "104.3.0",
-        "@noble/ciphers": "2.5.0",
-        "@noble/curves": "2.5.2",
-        "@noble/hashes": "2.5.1",
-        "@notionhq/client": "5.35.2",
         "@notionhq/notion-mcp-server": "2.7.0",
         "@octokit/auth-app": "8.3.1",
         "@purduehackers/discord-markdown-utils": "^0.0.5",
@@ -23,7 +18,6 @@
         "@sentry/api": "4.16.0",
         "@sentry/mcp-server": "4.9.0",
         "@vercel/blob": "^3.0.1",
-        "@vercel/connect": "^3.0.8",
         "@vercel/global-config": "^1.5.1",
         "@vercel/sandbox": "^5.4.1",
         "@vercel/sdk": "1.28.82",
@@ -36,7 +30,6 @@
         "drizzle-orm": "0.45.4",
         "emojibase-data": "18.0.0",
         "eve": "1.30.0",
-        "graphql": "^17.1.0",
         "just-bash": "3.6.5",
         "octokit": "5.0.7",
         "redis": "6.4.0",
@@ -121,8 +114,6 @@
     "@emnapi/runtime": ["@emnapi/runtime@1.11.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA=="],
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@2.0.1", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-9DsSk+o5NBX0CCJT8s0EROGSGxjR/tKu6aBTaVyq+SjAEQH4XcdcRxPBRzsBLizTTJ49MJjF+jgu3qnO9GLQcQ=="],
-
-    "@figma/rest-api-spec": ["@figma/rest-api-spec@0.47.0", "", {}, "sha512-gU1Z8kF+cXyMREA+0mHVkKF4d6641zsDR7rLxJXIxa4r60SJzrK+etSrumiSWmyoYe/xkkCgTmm7lk0R/KzKDg=="],
 
     "@graphql-typed-document-node/core": ["@graphql-typed-document-node/core@3.3.0", "", { "peerDependencies": { "graphql": "^0.8.0 || ^0.9.0 || ^0.10.0 || ^0.11.0 || ^0.12.0 || ^0.13.0 || ^14.0.0 || ^15.0.0 || ^16.0.0 || ^17.0.0" } }, "sha512-crK4T0JUWj6LdSnXeSRgjXk3oJ36YfeTkJSDDjCv/K7n6gW9Nb+hzfzMaaJLuR3rQNduQQY8LywKILaK0UmWVQ=="],
 
@@ -222,13 +213,9 @@
 
     "@noble/ciphers": ["@noble/ciphers@2.5.0", "", {}, "sha512-8GB6VZwFrAex77/Mu3UBHhoTKxod8lc0yXxoGyhhyp9uXDLBVE4LoIQCJyOcQInmU7s7GcT0jqa3Vm7aTu7Xww=="],
 
-    "@noble/curves": ["@noble/curves@2.5.2", "", { "dependencies": { "@noble/hashes": "2.5.1" } }, "sha512-3bU/EFdhd0MOqZOtnbY3LleUMT4ZFoGJxSWo8vZkmDnsxcQ3iUPHJ0F9PV6nQHo3RAaAG9VGy/OJYQUCk93meQ=="],
-
     "@noble/hashes": ["@noble/hashes@2.5.1", "", {}, "sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g=="],
 
     "@nodable/entities": ["@nodable/entities@3.1.0", "", {}, "sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ=="],
-
-    "@notionhq/client": ["@notionhq/client@5.35.2", "", {}, "sha512-XMAfUEN6u7f2do0cGiychw7Eo5N883Gr8rpnegBIiuORvQV27O9Rm2Y3T0sv7g/qVZd6V1jWD9QDqgcLZqaMZw=="],
 
     "@notionhq/notion-mcp-server": ["@notionhq/notion-mcp-server@2.7.0", "", { "dependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "axios": "^1.21.0", "express": "^4.22.3", "mustache": "^4.2.0", "node-fetch": "^3.3.2", "openapi-client-axios": "^7.9.1", "openapi-schema-validator": "^12.1.3", "openapi-types": "^12.1.3", "which": "^5.0.0", "yargs": "^17.7.3", "zod": "^4.6.7" }, "bin": { "notion-mcp-server": "bin/cli.mjs" } }, "sha512-4wDcyOIyazARVdHRTsgNzuOT0T0SyM66dMQGa35AzAHd8QJZUjBSSJKkzNbOCHE7TfWkspxYlUY1vWzpLVZ9mQ=="],
 
@@ -564,8 +551,6 @@
 
     "@vercel/cli-exec": ["@vercel/cli-exec@2.0.4", "", { "dependencies": { "execa": "5.1.1" } }, "sha512-Fxduw9HQo3egHqXGwLKhHLFJDFpAyAqaCRVMo8X5iCqgeMvX6YUYVhXz9pelvGlnFi/izO0x8Bh8NyvBt3/qDw=="],
 
-    "@vercel/connect": ["@vercel/connect@3.0.8", "", { "dependencies": { "@vercel/oidc": "6.0.8", "@vercel/oidc-verify": "1.0.2" }, "peerDependencies": { "@ai-sdk/mcp": "^1 || ^2", "@auth/core": ">=0.41.3", "@chat-adapter/slack": "^4.0.0", "@modelcontextprotocol/sdk": "^1.29.0", "ai": "^6 || ^7.0.0-beta.0", "better-auth": ">=1.5.0", "eve": ">=0.39.1 || >=1.0.0-0" }, "optionalPeers": ["@ai-sdk/mcp", "@auth/core", "@chat-adapter/slack", "@modelcontextprotocol/sdk", "ai", "better-auth", "eve"] }, "sha512-/Jnuo2sZA26hRKgtpOEkvEWdpwJRVNIPCJzbf1kF6o6Iu8KXcd7eKWmrhwKGYTue6y3oUb5PenRnvGSSB1pu7Q=="],
-
     "@vercel/detect-agent": ["@vercel/detect-agent@1.2.7", "", {}, "sha512-5tWaC9V+u4SHcSMKBz9FQb3Dhl/1A2lQ6QqHovu8uQeb8dTyjEevpJMANm/uQEn/usYB63fpdjWYjkJ8/bGtjA=="],
 
     "@vercel/drives": ["@vercel/drives@1.3.3", "", { "dependencies": { "@vercel/cli-config": "0.6.4", "@vercel/detect-agent": "2.0.2", "@vercel/oidc": "6.0.8", "@workflow/serde": "4.1.0-beta.2", "async-retry": "1.3.3", "ms": "2.1.3", "picocolors": "^1.1.1", "undici": "^8.12.4", "zod": "^4.6.7" } }, "sha512-5N0is2/xNfOOzFtKP2xNKj+wgjf8XLkl82d1ZBKRMeI305VqWJE/BoP7wPdGAFnkhPT3JAqySHW8aJCmswfhpg=="],
@@ -575,8 +560,6 @@
     "@vercel/global-config-fs": ["@vercel/global-config-fs@0.1.0", "", {}, "sha512-xxMUwf96H/qKTA4Az+uh3xlVWkwnN3z400P5gex0uUsU8pe99njopYVyKVoUTfu8gN9xbHqaigWaIBr1+lufMg=="],
 
     "@vercel/oidc": ["@vercel/oidc@6.0.8", "", { "dependencies": { "@vercel/cli-config": "0.6.4", "@vercel/cli-exec": "2.0.4" } }, "sha512-bP/o0Uv2viZ8hy9sz+aRDszVC49Jr9Z1gGfpBuRLCJSmXVHuXa2GOE1R+zgHjw9NTEd0KwFm6GPK7KXEdWitCg=="],
-
-    "@vercel/oidc-verify": ["@vercel/oidc-verify@1.0.2", "", { "dependencies": { "jose": "^5.9.6" } }, "sha512-Rwws1yZjVQvDpVJzHQPcAJdAVlhLOZIF4+nbhczKa+DXv013UD+mf8IYkKYyxaCjMgd/mhAD1w27fsyv7QwsTA=="],
 
     "@vercel/sandbox": ["@vercel/sandbox@5.4.1", "", { "dependencies": { "@vercel/detect-agent": "1.2.7", "@vercel/drives": "^1.2.5", "@vercel/oidc": "6.0.3", "@workflow/serde": "4.1.0-beta.2", "async-retry": "1.3.3", "jose": "6.2.3", "jsonlines": "0.1.1", "lru-cache": "^10.4.3", "ms": "2.1.3", "picocolors": "^1.1.1", "tar-stream": "3.1.7", "undici": "^8.12.4", "xdg-app-paths": "5.1.0", "zod": "^4.6.7" } }, "sha512-5Oih4dHVam2WjCjB0HJtca5oJB1WK8YU6wZa9vPdKFlrDmGyYdcO8WDSw1SwPOaUXj45OOMIcTcZIrV8XuNVFQ=="],
 
@@ -1339,8 +1322,6 @@
     "@vercel/drives/@vercel/detect-agent": ["@vercel/detect-agent@2.0.2", "", {}, "sha512-lVEvgx0uSxU/o3MYUR4TXNV2aAlGc3udQ7V8CY6jkAcQ22a2rYa+HEcjWy2ZEMECLEIKiGnG1dLW6SnEIHv1jQ=="],
 
     "@vercel/drives/undici": ["undici@8.14.1", "", {}, "sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ=="],
-
-    "@vercel/oidc-verify/jose": ["jose@5.10.0", "", {}, "sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg=="],
 
     "@vercel/sandbox/@vercel/oidc": ["@vercel/oidc@6.0.3", "", { "dependencies": { "@vercel/cli-config": "0.6.1", "@vercel/cli-exec": "2.0.2" } }, "sha512-fZ1vuZwhE7QKQgMJyyS4gb/cE8nWrQx1GdANKe6IoflYa0LwzC6PvUW2F3tWQkWMgKoEQ31ouZP6ZugBhKVsaA=="],
 

@@ -307,6 +307,17 @@ function verifyDiscordPolicy() {
   assert.ok(
     !discordDestination(room, { actions: [{ metadata: { channel_id: "100000000000000007" } }] }),
   );
+  const issue = remote.get("github__issue_write");
+  assert.ok(issue);
+  assert.equal(
+    providerReceipt(issue, { id: 1, metadata: { status: "pending" } }).status,
+    "confirmed",
+  );
+  assert.equal(
+    providerReceipt(issue, { id: 1, metadata: { status: "pending", delivery: { sent: false } } })
+      .status,
+    "unknown",
+  );
   const other = "100000000000000007";
   assert.ok(!discordDestination(room, { channel_id: [room.thread, other] }));
   assert.deepEqual(

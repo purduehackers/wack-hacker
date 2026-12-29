@@ -10,11 +10,8 @@ import { assertToolOutput, isString, type JsonValue } from "../serialization.ts"
 const SENSITIVE_KEY =
   /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|dsn|^hash$|^salt$|^sessions$)/i;
 const VALUE_SECRET_TOOLS = new Set([
-  "create_or_update_repo_secret",
-  "create_or_update_org_secret",
-  "get_project_env_var",
-  "create_project_env_vars",
-  "edit_project_env_var",
+  "create_project_env",
+  "edit_project_env",
   "create_global_config_token",
   "create_sdk_key",
 ]);

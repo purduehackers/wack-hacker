@@ -4,23 +4,8 @@ import type { Client } from "@libsql/client";
 import { createClient } from "@libsql/client/web";
 import { drizzle } from "drizzle-orm/libsql/web";
 
-import * as actionAudit from "./schemas/action-audit.ts";
-import * as agentArtifacts from "./schemas/agent-artifacts.ts";
-import * as agentWorkspaces from "./schemas/agent-workspaces.ts";
-import * as scheduledTasks from "./schemas/scheduled-tasks.ts";
-
-export * from "./enums.ts";
-export { actionAudit } from "./schemas/action-audit.ts";
-export { agentArtifacts, bufferOperations, bufferSnapshots } from "./schemas/agent-artifacts.ts";
-export { agentWorkspaceOperations, agentWorkspaces } from "./schemas/agent-workspaces.ts";
-export { scheduledTasks } from "./schemas/scheduled-tasks.ts";
-
-const schema = {
-  ...agentArtifacts,
-  ...agentWorkspaces,
-  ...scheduledTasks,
-  ...actionAudit,
-};
+import * as schema from "./schemas/agent-artifacts.ts";
+export { agentArtifacts, bufferSnapshots } from "./schemas/agent-artifacts.ts";
 
 export type Db = ReturnType<typeof drizzle<typeof schema>>;
 

@@ -1,58 +1,43 @@
-export { connect_integration_resource_to_project } from "./connect_integration_resource_to_project.ts";
-export { create_integration_store_direct } from "./create_integration_store_direct.ts";
-export { create_project_transfer_request } from "./create_project_transfer_request.ts";
-export { dangerously_delete_edge_cache_by_src_images } from "./dangerously_delete_edge_cache_by_src_images.ts";
-export { dangerously_delete_edge_cache_by_tags } from "./dangerously_delete_edge_cache_by_tags.ts";
-export { delete_access_group } from "./delete_access_group.ts";
-export { delete_alias } from "./delete_alias.ts";
-export { delete_auth_token } from "./delete_auth_token.ts";
-export { delete_configurable_log_drain } from "./delete_configurable_log_drain.ts";
-export { delete_connect_network } from "./delete_connect_network.ts";
-export { delete_deployment } from "./delete_deployment.ts";
-export { delete_domain } from "./delete_domain.ts";
-export { delete_drain } from "./delete_drain.ts";
-export { delete_flag } from "./delete_flag.ts";
-export { delete_flag_segment } from "./delete_flag_segment.ts";
-export { delete_global_config } from "./delete_global_config.ts";
-export { delete_global_config_schema } from "./delete_global_config_schema.ts";
-export { delete_global_config_tokens } from "./delete_global_config_tokens.ts";
-export { delete_integration_configuration } from "./delete_integration_configuration.ts";
-export { delete_integration_log_drain } from "./delete_integration_log_drain.ts";
-export { delete_integration_resource } from "./delete_integration_resource.ts";
-export { delete_project } from "./delete_project.ts";
-export { delete_project_check } from "./delete_project_check.ts";
-export { delete_rolling_release_config } from "./delete_rolling_release_config.ts";
-export { delete_sdk_key } from "./delete_sdk_key.ts";
-export { delete_team_invite_code } from "./delete_team_invite_code.ts";
-export { delete_webhook } from "./delete_webhook.ts";
-export { get_auth_token } from "./get_auth_token.ts";
-export { get_connect_network } from "./get_connect_network.ts";
-export { get_deployment_check_run } from "./get_deployment_check_run.ts";
-export { get_domain_auth_code } from "./get_domain_auth_code.ts";
-export { get_domain_transfer_in_status } from "./get_domain_transfer_in_status.ts";
-export { get_global_config_schema } from "./get_global_config_schema.ts";
-export { get_integration_resource } from "./get_integration_resource.ts";
-export { get_log_drain } from "./get_log_drain.ts";
-export { get_project_check } from "./get_project_check.ts";
-export { list_auth_tokens } from "./list_auth_tokens.ts";
-export { list_bypass_ips } from "./list_bypass_ips.ts";
-export { list_check_runs } from "./list_check_runs.ts";
-export { list_connect_networks } from "./list_connect_networks.ts";
-export { list_contract_commitments } from "./list_contract_commitments.ts";
-export { list_deployment_check_runs } from "./list_deployment_check_runs.ts";
-export { list_firewall_events } from "./list_firewall_events.ts";
-export { list_integration_log_drains } from "./list_integration_log_drains.ts";
-export { list_integration_resources } from "./list_integration_resources.ts";
-export { list_log_drains } from "./list_log_drains.ts";
-export { list_microfrontend_groups } from "./list_microfrontend_groups.ts";
-export { list_project_checks } from "./list_project_checks.ts";
+import { z } from "zod";
+
+import { defineDomainTool } from "../lib/policy/domain-tools.ts";
+import { vercel } from "./client.ts";
+import { TEAM } from "./constants.ts";
 export { list_project_members } from "./list_project_members.ts";
-export { remove_cert } from "./remove_cert.ts";
-export { remove_custom_environment } from "./remove_custom_environment.ts";
-export { remove_project_domain } from "./remove_project_domain.ts";
-export { remove_project_env_var } from "./remove_project_env_var.ts";
 export { remove_project_member } from "./remove_project_member.ts";
 export { remove_team_member } from "./remove_team_member.ts";
-export { update_integration_deployment_action } from "./update_integration_deployment_action.ts";
-export { update_observability_config } from "./update_observability_config.ts";
-export { update_rollback_description } from "./update_rollback_description.ts";
+
+const access = { risk: "destructive", minRole: "admin" } as const;
+
+export const invite_team_member = defineDomainTool({
+  description:
+    "Invite one person to the Purdue Hackers Vercel team. An invitation does not grant immediate project access.",
+  access,
+  input: z.strictObject({ email: z.email(), role: z.enum(["MEMBER", "DEVELOPER", "VIEWER"]) }),
+  async execute(input) {
+    const invited = await vercel().teams.inviteUserToTeam({ ...TEAM, requestBody: [input] });
+    return {
+      uid: invited.uid,
+      role: invited.role,
+      invited:
+        invited.email.toLowerCase() === input.email.toLowerCase() && invited.role === input.role,
+    };
+  },
+});
+
+export const add_project_member = defineDomainTool({
+  description: "Give an existing Vercel team member access to a specific Purdue Hackers project.",
+  access,
+  input: z.strictObject({
+    project_id_or_name: z.string().min(1),
+    uid: z.string().min(1),
+    role: z.enum(["PROJECT_VIEWER", "PROJECT_DEVELOPER", "ADMIN"]),
+  }),
+  async execute({ project_id_or_name, uid, role }) {
+    return vercel().projectMembers.addProjectMember({
+      ...TEAM,
+      idOrName: project_id_or_name,
+      requestBody: { uid, role },
+    });
+  },
+});

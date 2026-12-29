@@ -24,16 +24,6 @@ export const agentArtifacts = sqliteTable(
   (table) => [index("agent_artifacts_dispatch_idx").on(table.dispatchId)],
 );
 
-/** A started write is deliberately never retried automatically after a crash. */
-export const bufferOperations = sqliteTable("buffer_operations", {
-  id: text("id").primaryKey(),
-  operation: text("operation").notNull(),
-  inputHash: text("input_hash").notNull(),
-  status: text("status").notNull(),
-  result: text("result"),
-  createdAt: text("created_at").notNull(),
-});
-
 export const bufferSnapshots = sqliteTable("buffer_snapshots", {
   id: text("id").primaryKey(),
   organizationId: text("organization_id").notNull(),

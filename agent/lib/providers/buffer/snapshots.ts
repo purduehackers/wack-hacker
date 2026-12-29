@@ -1,5 +1,5 @@
 import { Result } from "better-result";
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, eq, gte, lte, ne } from "drizzle-orm";
 import { json, z } from "zod";
 
 import {
@@ -13,15 +13,10 @@ import {
 import { stored } from "../../../../shared/core/json.ts";
 import { tursoConfig } from "../env.ts";
 import { bufferSnapshots, getDb, type Db } from "../shared/db/index.ts";
-import { allowedOrganizations, executeBuffer } from "./client.ts";
+import { allowedOrganizations, assertAccountScope, sentPosts } from "./client.ts";
 
-const postSchema = z.record(z.string(), json());
+const postSchema = z.object({ id: z.string(), metrics: json().optional() }).catchall(json());
 const storedPosts = stored(z.array(postSchema));
-const pageSchema = z.object({
-  edges: z.array(z.object({ node: postSchema })).nullish(),
-  pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }),
-});
-
 function snapshotQuery<T>(operation: string, run: (db: Db) => Promise<T>) {
   return Result.tryPromise({
     try: () => run(getDb(tursoConfig())),
@@ -31,36 +26,17 @@ function snapshotQuery<T>(operation: string, run: (db: Db) => Promise<T>) {
 
 async function collectPosts(organizationId: string, signal: AbortSignal) {
   const posts: Array<z.output<typeof postSchema>> = [];
-  const variables = {
-    input: {
-      organizationId,
-      filter: { status: ["sent"] },
-      sort: [{ field: "dueAt", direction: "desc" }],
-    },
-    first: 100,
-  };
   let after: string | undefined;
-  for (let page = 0; page < 20; page += 1) {
-    const result = await executeBuffer(
-      "posts",
-      after === undefined ? variables : { ...variables, after },
-      "edges { node { id channelId channelService dueAt metricsUpdatedAt metrics { type unit value } } }",
-      "snapshot-read",
-      signal,
-    );
+  const ids = new Set<string>();
+  for (let page = 0; page < 20; page++) {
+    const result = await sentPosts(organizationId, after, signal);
     if (Result.isError(result)) return Result.err(result.error);
-    const parsed = pageSchema.safeParse(result.value.data);
-    if (!result.value.ok || !parsed.success) {
-      return Result.err(
-        new UpstreamError({
-          service: "Buffer",
-          status: 502,
-          detail: "Buffer snapshot query failed",
-        }),
-      );
+    const { edges, pageInfo } = result.value;
+    for (const edge of edges) {
+      if (ids.has(edge.node.id)) return Result.ok({ posts, complete: false });
+      ids.add(edge.node.id);
+      posts.push(edge.node);
     }
-    const { edges, pageInfo } = parsed.data;
-    for (const edge of edges ?? []) posts.push(edge.node);
     if (!pageInfo.hasNextPage) return Result.ok({ posts, complete: true });
     if (!pageInfo.endCursor || pageInfo.endCursor === after) {
       return Result.err(
@@ -82,6 +58,7 @@ export async function collectBufferSnapshots(
 ): Promise<Result<void, KnownError>> {
   return Result.gen(async function* () {
     const organizations = yield* allowedOrganizations();
+    const scope = await assertAccountScope(signal);
     for (const organizationId of organizations) {
       const observedAt = new Date().toISOString();
       const id = `${organizationId}:${observedAt.slice(0, 10)}`;
@@ -94,8 +71,18 @@ export async function collectBufferSnapshots(
             .where(eq(bufferSnapshots.id, id)),
         ),
       );
-      if (previous?.status === "complete") continue;
-      const collection = await collectPosts(organizationId, signal);
+      const access = scope.andThen((ids) =>
+        ids.includes(organizationId)
+          ? Result.ok()
+          : Result.err(
+              new InvalidInput({ subject: "Buffer account", issues: ["Organization unavailable"] }),
+            ),
+      );
+      if (previous?.status === "complete") {
+        yield* access;
+        continue;
+      }
+      const collection = await access.andThenAsync(() => collectPosts(organizationId, signal));
       const saved = await collection.andThenAsync(({ posts, complete }) =>
         snapshotQuery("save Buffer snapshot", (db) => {
           const values = {
@@ -106,7 +93,11 @@ export async function collectBufferSnapshots(
           return db
             .insert(bufferSnapshots)
             .values(values)
-            .onConflictDoUpdate({ target: bufferSnapshots.id, set: values });
+            .onConflictDoUpdate({
+              target: bufferSnapshots.id,
+              set: values,
+              setWhere: ne(bufferSnapshots.status, "complete"),
+            });
         }),
       );
       if (Result.isError(saved)) {
@@ -178,7 +169,10 @@ export async function readBufferSnapshots(
     }
     return Result.ok({
       snapshots,
-      complete: results.length <= limit && snapshots.every((row) => row.status === "complete"),
+      complete:
+        results.length > 0 &&
+        results.length <= limit &&
+        snapshots.every((row) => row.status === "complete"),
     });
   });
 }

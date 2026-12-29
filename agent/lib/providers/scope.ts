@@ -118,8 +118,14 @@ export async function validScope(
         (!input.slug || input.slug === TEAM.slug) &&
         !input.decrypt
       );
-    case "buffer":
-      return Result.isOk(await assertAccountScope(signal));
+    case "buffer": {
+      const scope = await assertAccountScope(signal);
+      return (
+        Result.isOk(scope) &&
+        (input.organizationId === undefined ||
+          (isString(input.organizationId) && scope.value.includes(input.organizationId)))
+      );
+    }
     case "cms":
       return (
         !credentialField(input) &&

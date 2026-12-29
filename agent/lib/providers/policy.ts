@@ -38,7 +38,7 @@ function allow(provider: string, permissions: Partial<Record<keyof typeof rules,
 }
 
 allow("buffer", {
-  read: `get_account get_channel get_post get_post_template list_assets list_channels list_idea_groups
+  read: `get_account get_aggregated_post_metrics get_channel get_post get_post_template list_assets list_channels list_idea_groups
 list_ideas list_post_templates list_posts`,
   write: `create_idea create_post_template update_post_template upload_asset`,
   review: `create_post edit_post`,
@@ -108,7 +108,7 @@ UpdateIssueLabel UpdateProject UpdateProjectMilestone UpdateProjectUpdate`,
   read: `ListCustomerRequests ListCycles ListInitiativeUpdates ListInitiativesInView ListIssueLabels
 ListTeams ListIssues ListProjectUpdates ListProjects ListTeamMembers ListUsers QueryInitiativeActivity
 QueryIssueActivity QueryProjectActivity RetrieveEntities SearchEntities SuggestIssueProperties`,
-  adminWrite: `AddTeamMember RemoveTeamMember`,
+  adminReview: `AddTeamMember RemoveTeamMember UpdateTeamMemberRole`,
 });
 
 allow("notion", {
@@ -127,7 +127,7 @@ list-emails list-segments`,
 
 allow("sentry", {
   adminWrite: `create_project create_team delete_alert_rule`,
-  read: `find_alert_rules find_dsns find_monitors find_organizations find_projects find_releases
+  read: `find_project_members find_alert_rules find_dsns find_monitors find_organizations find_projects find_releases
 find_teams get_alert_rule get_issue_details get_issue_tag_values get_monitor_details
 get_release_details get_replay_details get_trace_details search_issue_events search_issues
 search_logs search_metrics search_replays search_traces whoami`,
