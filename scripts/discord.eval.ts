@@ -15,6 +15,15 @@ const first = {
   organizer: true,
 };
 const other = { ...first, owner: "100000000000000005", source: "100000000000000006" };
+const origin = {
+  room: "channel",
+  channel: first.parent,
+  name: "makers",
+  trigger: "reply",
+  replyTo: first.source,
+  username: "Ray",
+  localTime: "Dec 28, 2026, 10:14 PM EST",
+} as const;
 
 function gateway(t: EveEvalContext) {
   return async function send(body: z.output<typeof operation>) {
@@ -108,6 +117,7 @@ export default defineEval({
         ...target,
         action: "start",
         text: "Compare prices.",
+        origin,
         evidence: "Sam said 15 irons.",
       }),
       receipt,

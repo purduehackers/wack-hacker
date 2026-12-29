@@ -74,9 +74,17 @@ export default defineChannel({
       if (op.action === "start") {
         const uploads = await prepareUploads(op);
         const text = [op.text, uploads.text].filter(Boolean).join("\n\n");
+        const origin = op.origin
+          ? JSON.stringify({
+              ...op.origin,
+              speaker: op.owner,
+              source: op.source,
+              destination: op.thread,
+            })
+          : "";
         const accepted = await from(key).send([{ type: "text", text }, ...uploads.files], {
           idempotencyKey: op.source,
-          metadata: { source: op.source, evidence: op.evidence ?? "" },
+          metadata: { source: op.source, evidence: op.evidence ?? "", origin },
           auth: {
             authenticator: "discord",
             principalType: "user",

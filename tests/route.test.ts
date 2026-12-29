@@ -6,11 +6,11 @@ import { MockLanguageModelV4 } from "ai/test";
 import { publicAnswer, publicFacts } from "../gateway/facts.ts";
 import { inlineRequested, route, type Decision } from "../gateway/route.ts";
 
-function fixture(text: string) {
+function fixture(text: string, finish: "stop" | "length" = "stop") {
   return new MockLanguageModelV4({
     doGenerate: {
       content: [{ type: "text", text }],
-      finishReason: { unified: "stop", raw: undefined },
+      finishReason: { unified: finish, raw: undefined },
       usage: {
         inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
         outputTokens: { total: 1, text: 1, reasoning: undefined },
@@ -43,6 +43,17 @@ test("a short follow-up can use the conversation instead of the bare-request pro
   expect(await route("can you do it?", model, { context })).toEqual({ kind: "reply", text: "ƸӜƷ" });
   expect(model.doGenerateCalls).toHaveLength(1);
   expect(JSON.stringify(model.doGenerateCalls[0]?.prompt.at(-1))).toContain(context);
+});
+
+test("fallback reports its category without message text or raw model output", async () => {
+  const reasons: string[] = [];
+  const onFallback = (category: string) => reasons.push(category);
+  await route("What should I make?", fixture("private provider output"), { onFallback });
+  await route("What should I make?", fixture("", "length"), { onFallback });
+  await route("What should I make?", fixture('{"kind":"reply","text":"@everyone"}'), {
+    onFallback,
+  });
+  expect(reasons).toEqual(["format", "length", "rejected"]);
 });
 
 test("a win gets one no-tool response in Wack's voice, even if it starts with thanks", async () => {

@@ -11,6 +11,7 @@
     "dev": "eve dev",
     "gateway": "bun gateway/index.ts",
     "check:discord": "bun scripts/check-discord.ts",
+    "check:conversation": "bun scripts/check-conversation.ts",
     "build": "eve build",
     "start": "eve start",
     "eval": "eve eval",

@@ -3,7 +3,7 @@ import type { LanguageModel } from "ai";
 import { Result } from "better-result";
 import { DiscordAPIError, ChannelType, type Client, type Message } from "discord.js";
 
-import { evidence, recentChat } from "./context.ts";
+import { conversation, groupRequest, originOf, recentChat } from "./context.ts";
 import { control, status } from "./controls.ts";
 import { modes } from "./features.ts";
 import { access, Intake, loadRequest, type RequestData } from "./intake.ts";
@@ -281,9 +281,15 @@ export class Discord {
         kind: "work",
         title: data.files.length ? "Review attachments" : "Project discussion",
       };
+    return this.#inline(job, data, branch, active);
+  }
+
+  async #inline(job: Received, data: RequestData, branch: Branch | undefined, active: boolean) {
+    const inThread = job.channel !== job.parent;
+    const started = Date.now();
     const context =
       branch && (!inThread || active || inlineRequested(data.text))
-        ? await evidence(this.#client, job, branch.refs, data.text)
+        ? await conversation(this.#client, job, branch.refs, data)
         : "";
     const local = social(data.text);
     const recent =
@@ -291,18 +297,30 @@ export class Discord {
       !inThread &&
       !job.reference &&
       !job.implicit &&
+      !groupRequest(data.text) &&
       (local.kind === "decide" || local.kind === "clarify") &&
       !needsWork(data.text)
         ? await recentChat(data, this.#client.user.id)
         : undefined;
-    return route(data.text, this.#model, {
+    const origin = originOf(data);
+    const decision = await route(data.text, this.#model, {
+      origin,
       context,
       recent,
       speaker: job.owner,
       thread: inThread && !active,
-      social: flags.social === "live",
+      social: this.#flags(job.parent).social === "live",
       onUsage: ({ input, output }) => console.info("Discord router tokens", { input, output }),
+      onFallback: (reason) => console.warn("Discord router fallback", { reason }),
     });
+    console.info("Discord decision", {
+      trigger: origin.trigger,
+      room: origin.room,
+      history: context ? "quotes" : recent?.length ? "recent" : "none",
+      outcome: decision.kind,
+      ms: Date.now() - started,
+    });
+    return decision;
   }
 
   async #work(job: Received, data: RequestData, title: string, branch?: Branch) {
@@ -521,11 +539,12 @@ export class Discord {
       job.branch && this.#flags(parent).context === "live"
         ? await this.#paths.get(parent, job.branch)
         : undefined;
-    const context = branch ? await evidence(this.#client, job, branch.refs, data.text) : "";
+    const context = branch ? await conversation(this.#client, job, branch.refs, data) : "";
     if (!(await this.#ledger.renew())) return "retry" as const;
     void this.#indicate(job);
     return contact(this.#config, {
       action: "start",
+      origin: originOf(data),
       source,
       owner,
       parent,

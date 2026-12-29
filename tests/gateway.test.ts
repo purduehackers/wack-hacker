@@ -27,6 +27,7 @@ function fixture() {
   const member = { roles: { cache: new Set() } };
   const thread = {
     id: "100000000000000004",
+    name: "Workshop planning",
     parentId: parent,
     guildId,
     guild: {

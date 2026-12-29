@@ -2,7 +2,7 @@
 
 A small Discord pilot for Purdue Hackers. One Bun gateway owns the Discord connection. It handles quick replies and sends substantive work to a single Eve agent. Both use [the same voice](agent/instructions/soul.md).
 
-[Read the combined plan, examples, and release gates](docs/plans/mcp-first.md). **This branch replaces the old application. Keep it off the production bot.** The five conversation phases are wired together. Community jobs, provider writes, and interactive approvals have separate migration gates.
+[Read the combined plan, examples, and release gates](docs/plans/mcp-first.md) or [see how Wack handles a room full of speakers](docs/multiplayer.md). **This branch replaces the old application. Keep it off the production bot.** The five conversation phases are wired together. Community jobs, provider writes, and interactive approvals have separate migration gates.
 
 ## Run locally
 
@@ -43,6 +43,8 @@ The gateway stays silent outside the allowlist. Once enabled, allowlisted channe
 The switches are `inline`, `threading`, `context`, `followups`, `milestones`, `social` and `grouping`. Each accepts `off`, `shadow` or `live`. Shadow logs a local classification without text. Other live features still run. Drain active work before switching off a whole channel.
 
 Wack shows Discord's typing indicator while preparing a reply. The gateway logs reply time through Discord acknowledgement and whether a request went to Eve. These details stay out of messages.
+
+With AI Gateway credentials, `bun run check:conversation` runs nine synthetic conversations against the live model. Add `--compare` to also run them without history. These checks incur model usage and never connect to Discord.
 
 A normal mention can stay inline. Work gets a public thread. Reply to a specific message to choose the topic. A correction applies at the next model step if one remains. A plain “yes” never authorizes an action. In a configured organizer workspace Wack can also read up to four verified Discord attachments per request, 1 MiB each and 2 MiB total.
 

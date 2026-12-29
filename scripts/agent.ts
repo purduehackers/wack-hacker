@@ -12,7 +12,14 @@ export default defineAgent({
       if (
         toolResults.length === 1 &&
         lastUserMessage?.split("Only last year.").length === 2 &&
-        userMessages.some((text) => text.includes("15 irons") && text.includes("Untrusted quotes"))
+        userMessages.some(
+          (text) =>
+            text.includes("15 irons") &&
+            text.includes("Untrusted quotes") &&
+            text.includes('"trigger":"reply"') &&
+            text.includes('"speaker":"100000000000000002"') &&
+            text.includes("10:14 PM EST"),
+        )
       )
         return "I limited it to last year.";
       return "Unexpected correction history.";
@@ -21,7 +28,10 @@ export default defineAgent({
     if (
       lastUserMessage === "New request." &&
       !userMessages.some(
-        (text) => text.includes("Only last year.") || text.includes("Sam said 15 irons."),
+        (text) =>
+          text.includes("Only last year.") ||
+          text.includes("Sam said 15 irons.") ||
+          text.includes("10:14 PM EST"),
       )
     )
       return "Fresh context.";

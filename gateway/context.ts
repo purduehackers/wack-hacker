@@ -10,6 +10,7 @@ import {
 } from "discord.js";
 
 import { guildId } from "../shared/access.ts";
+import type { Origin } from "../shared/wire.ts";
 import { addressed, type RequestData } from "./intake.ts";
 import { before } from "./work.ts";
 
@@ -26,11 +27,37 @@ type Quote = { source: string; body: string };
 const discussion =
   /\b(?:we (?:just )?(?:discussed|said)|discussion|brainstorm|this chat|above|what everyone|our ideas|these messages)\b/iu;
 const read = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
+const local = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Indiana/Indianapolis",
+  dateStyle: "medium",
+  timeStyle: "long",
+});
+
+/** Derive the original surface before promotion changes the destination. */
+export function originOf({ message, room, inputs }: RequestData): Origin {
+  return {
+    trigger: message.reference?.messageId ? "reply" : inputs[0]?.direct ? "mention" : "follow-up",
+    room: room.isThread() ? "thread" : "channel",
+    channel: room.id,
+    name: room.name,
+    username: message.author.username,
+    localTime: local.format(message.createdAt),
+    replyTo: message.reference?.messageId,
+  };
+}
+
+/** Other speakers enter a new conversation only for a request about the group. */
+export function groupRequest(text: string) {
+  return /\b(?:we (?:just )?(?:discussed|said|decided|agreed)|our (?:discussion|ideas|decisions)|what (?:did )?(?:we|everyone|the team) (?:say|said|decide[ds]?|discuss|think)|(?:summari[sz]e|recap|catch me up on) (?:the |this )?(?:chat|channel|thread|discussion|conversation))\b/iu.test(
+    text,
+  );
+}
 
 /** A mention can refer to a prior exchange without selecting that exchange's task. */
-export async function recentChat({ room, member, message }: RequestData, bot: string) {
+export async function recentChat({ room, member, message, text }: RequestData, bot: string) {
+  const group = groupRequest(text);
   if (
-    room.type !== ChannelType.GuildText ||
+    (room.type !== ChannelType.GuildText && !(group && room.type === ChannelType.PublicThread)) ||
     room.guildId !== guildId ||
     room.id !== message.channelId ||
     member.id !== message.author.id ||
@@ -57,14 +84,15 @@ export async function recentChat({ room, member, message }: RequestData, bot: st
       recent
         .filter(
           (post) =>
-            post.author.id === member.id &&
             !post.author.bot &&
-            addressed(
-              post.content,
-              bot,
-              post.mentions.users.has(bot),
-              post.mentions.repliedUser?.id,
-            ),
+            ((post.author.id === member.id &&
+              addressed(
+                post.content,
+                bot,
+                post.mentions.users.has(bot),
+                post.mentions.repliedUser?.id,
+              )) ||
+              (group && !/^(?:[>!/`]|<@|@everyone|@here)/iu.test(post.content.trimStart()))),
         )
         .map((post) => post.id),
     );
@@ -77,9 +105,14 @@ export async function recentChat({ room, member, message }: RequestData, bot: st
             requests.has(post.reference.messageId)),
       )
       .sort((a, b) => a.id.padStart(20, "0").localeCompare(b.id.padStart(20, "0")))
-      .slice(-12)
+      .slice(group ? -20 : -12)
       .map((post) => ({
-        speaker: post.author.id === bot ? "Wack" : "member",
+        source: post.id,
+        speaker: post.author.id === bot ? "Wack" : post.author.id === member.id ? "member" : "peer",
+        id: post.author.id,
+        name: post.author.username,
+        at: post.createdAt.toISOString(),
+        replyTo: post.reference?.messageId,
         quote: Array.from(
           post.content.replace(/^<@!?(\d+)>\s*/u, (token, id) => (id === bot ? "" : token)),
         )
@@ -116,7 +149,9 @@ async function quote(
     source: message.id,
     speaker: message.author.username,
     id: message.author.id,
+    role: message.author.id === bot ? "Wack" : "member",
     at: message.createdAt.toISOString(),
+    replyTo: message.reference?.messageId,
     link: `https://discord.com/channels/${guildId}/${message.channelId}/${message.id}`,
     quote: Array.from(message.content).slice(0, 640).join(""),
   }).replaceAll("<", "\\u003c");
@@ -148,6 +183,24 @@ function pack(items: Quote[]) {
           .join(",") +
         "]"
     : "";
+}
+
+/** Resolve the same source messages again when work moves from chat to Eve. */
+export async function conversation(
+  client: Client<true>,
+  job: Request,
+  history: readonly Ref[],
+  data: RequestData,
+) {
+  if (job.reference || !groupRequest(data.text)) return evidence(client, job, history, data.text);
+  const recent = await recentChat(data, client.user.id);
+  if (!recent.length) return evidence(client, job, history, data.text);
+  return pack(
+    recent.reverse().map((item) => ({
+      source: item.source,
+      body: JSON.stringify(item).replaceAll("<", "\\u003c"),
+    })),
+  );
 }
 
 /** A public thread can use its parent's history. Other branches cannot read the thread. */

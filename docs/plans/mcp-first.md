@@ -88,7 +88,7 @@ A single tool-free call can both classify and answer an inline question. The gat
 
 The [relationship index](../../gateway/relationships.ts) lives in the existing Redis namespace. Each parent has at most 48 branches, each with up to 24 recent references. It stores IDs, reply edges, speakers, topic hashes, question expiry, revision and promotion state. Branches expire after 30 minutes of inactivity.
 
-An explicit Discord reply takes priority. For a direct follow-up like “can you do it?”, Wack uses a named topic or a single open question for that speaker. If neither identifies a topic, Wack can use its latest reply to that person in the same channel within 75 seconds. Two equally plausible open questions still need clarification.
+An explicit Discord reply takes priority. For a direct follow-up like “can you do it?”, Wack uses a named topic or a single open question for that speaker. If neither identifies a topic, Wack can use its latest reply to that person in the same channel within 75 seconds. Two equally plausible open questions still need clarification. Later mentions can [recover recent exchanges](../multiplayer.md) without giving the new request control of an older task.
 
 One branch can reserve one [thread on its source message](https://docs.discord.com/developers/resources/channel#start-thread-from-message). A retry recovers the same promotion. Later parent replies point back to the thread.
 
