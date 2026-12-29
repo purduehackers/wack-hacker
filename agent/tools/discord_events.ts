@@ -1,5 +1,4 @@
 /** @fileoverview The pilot bot can see private events. Only a guild-wide Hack Night may reach Eve. */
-import { Result } from "better-result";
 import { defineDynamic, defineTool, type DynamicContext } from "eve/tools";
 import { z } from "zod";
 
@@ -11,13 +10,14 @@ import {
 } from "../../shared/access.ts";
 import { discordId } from "../../shared/policy.ts";
 import { wireNull } from "../../shared/wire.ts";
-import { discordConfigured, discordEventReceipt, guildCalendar } from "../connections/discord.ts";
-import { eventFeed } from "../lib/event-feed.ts";
+import { discordConfigured, discordEventReceipt } from "../connections/discord.ts";
+import {
+  calendarUnavailable as unavailable,
+  guildCalendar,
+  readCalendar,
+} from "../lib/calendar.ts";
 
-const endpoint =
-  "https://discord.com/api/v10/guilds/" + guildId + "/scheduled-events?with_user_count=false";
 const request = z.strictObject({});
-const unavailable = { error: "Couldn't verify the Discord event schedule." };
 type Session = DynamicContext["session"];
 type Reader = {
   membership: DiscordReader;
@@ -90,21 +90,8 @@ export async function discordHackNight(
     !valid()
   )
     return unavailable;
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
-  const read = reader?.schedule ?? fetch;
-  const response = await Result.tryPromise(async () => {
-    const result = await read(endpoint, {
-      method: "GET",
-      headers: { authorization: "Bot " + token },
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      signal: timeout,
-    });
-    return eventFeed(result, 256_000);
-  });
-  if (Result.isError(response) || timeout.aborted || !valid()) return unavailable;
-  return projection(response.value, now);
+  const response = await readCalendar(token, signal, reader?.schedule);
+  return valid() ? projection(response, now) : unavailable;
 }
 
 const tool = defineTool({

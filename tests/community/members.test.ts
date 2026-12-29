@@ -4,12 +4,12 @@ import { expect, mock, test } from "bun:test";
 import { panic } from "better-result";
 import { Client, Message, MessageType, SnowflakeUtil } from "discord.js";
 
-import { DISCORD_IDS } from "../../gateway/community/core/discord/index.ts";
-import { duringHackNight } from "../../gateway/community/events/bhee-ping.ts";
-import { praise, preference } from "../../gateway/community/events/praise.ts";
-import { moderationPolicy } from "../../gateway/community/members.ts";
-import { guildId } from "../../shared/access.ts";
-import { wireNull } from "../../shared/wire.ts";
+import { DISCORD_IDS } from "../../community/core/discord/index.ts";
+import { wireNull } from "../../community/core/json.ts";
+import { duringHackNight } from "../../community/events/bhee-ping.ts";
+import { praise, preference } from "../../community/events/praise.ts";
+import { moderationPolicy } from "../../community/members.ts";
+import { guildId } from "../../shared/discord-members.ts";
 
 const owner = "100000000000000001";
 const source = "100000000000000002";
@@ -26,8 +26,6 @@ test("the alert requires a live, private, authorized destination and explicit re
     ORGANIZER_CHANNEL_IDS: [destination],
     DISCORD_BOT_TOKEN: "fixture",
     DISCORD_BOT_CLIENT_ID: bot,
-    AGENT_URL: "http://127.0.0.1",
-    AGENT_INGRESS_SECRET: crypto.randomUUID(),
     REDIS_URL: "redis://127.0.0.1",
   };
   expect(moderationPolicy(config, source, source)).toBe("unavailable");
@@ -36,7 +34,7 @@ test("the alert requires a live, private, authorized destination and explicit re
     moderationPolicy(
       {
         ...config,
-        WACK_CONVERSATION: { [destination]: "shadow" },
+        COMMUNITY_CHANNEL_MODES: { [destination]: "shadow" },
       },
       destination,
       source,

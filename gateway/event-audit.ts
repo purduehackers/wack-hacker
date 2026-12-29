@@ -11,8 +11,8 @@ import {
   type TextChannel,
 } from "discord.js";
 
-import { EventUnavailable, publishedNight, type ReadFeed } from "../agent/lib/event-feed.ts";
 import { guildId } from "../shared/access.ts";
+import { EventUnavailable, publishedNight, type ReadFeed } from "../shared/event-feed.ts";
 import { discordId } from "../shared/policy.ts";
 import { routineLeaseMs } from "../shared/routine-store.ts";
 

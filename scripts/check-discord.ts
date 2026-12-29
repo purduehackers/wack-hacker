@@ -21,6 +21,26 @@ function discordFixture(revoked: string) {
   const { parent, owner } = reviewer;
   const paths = new Map<string, unknown>([
     ["/users/@me", { id: bot, bot: true }],
+    [
+      "/guilds/" + guildId + "/scheduled-events",
+      [
+        {
+          id: "100000000000000077",
+          guild_id: guildId,
+          name: "Hack Night 7.13",
+          privacy_level: 2,
+          channel_id: wireNull,
+          entity_id: wireNull,
+          entity_type: 3,
+          entity_metadata: wireNull,
+          status: 1,
+          scheduled_start_time: "2027-01-16T01:00:00.000Z",
+          scheduled_end_time: wireNull,
+          description: "private",
+          user_count: 14,
+        },
+      ],
+    ],
     ["/guilds/" + guildId + "/members/" + owner, { user: { id: owner }, roles: [organizerRole] }],
     [
       "/guilds/" + guildId + "/members/" + approver,
@@ -176,6 +196,17 @@ async function interruptApproval(cwd: string) {
   await Bun.write(file, interrupted);
 }
 
+/** Both Discord credentials and the calendar bearer must stay on loopback during evaluation. */
+async function stubDiscord(cwd: string, origin: string) {
+  for (const file of ["shared/discord-members.ts", "agent/lib/calendar.ts"]) {
+    const path = join(cwd, file);
+    const original = await Bun.file(path).text();
+    assert(original.includes("https://discord.com/api/v10"));
+    const stub = original.replace("https://discord.com/api/v10", origin);
+    await Bun.write(path, stub.replace("https://wack-eve-pilot.vercel.app", origin));
+  }
+}
+
 const result = await Result.tryPromise(async () => {
   const root = join(import.meta.dir, "..");
   await using scratch = await mkdtempDisposable(join(tmpdir(), "wack-discord-"));
@@ -197,11 +228,7 @@ const result = await Result.tryPromise(async () => {
   await interruptApproval(cwd);
   const revoked = join(cwd, "revoked");
   using rest = discordFixture(revoked);
-  const access = join(cwd, "shared/access.ts");
-  const original = await Bun.file(access).text();
-  const stub = original.replace("https://discord.com/api/v10", rest.url.origin);
-  assert.notEqual(stub, original);
-  await Bun.write(access, stub);
+  await stubDiscord(cwd, rest.url.origin);
   // Only the disposable project may use the local file transport.
   await Bun.write(
     join(cwd, "shared/database.ts"),
@@ -231,6 +258,8 @@ const result = await Result.tryPromise(async () => {
       AGENT_INGRESS_SECRET: crypto.randomUUID(),
       DISCORD_BOT_CLIENT_ID: bot,
       DISCORD_BOT_TOKEN: "offline",
+      DISCORD_MCP_TOKEN: "a".repeat(64),
+      DISCORD_MCP_URL: rest.url.origin + "/eve/v1/calendar",
       DISCORD_CHANNEL_IDS: [reviewer.parent, project.parent, privateRoom].join(","),
       ORGANIZER_CHANNEL_IDS: [reviewer.parent, privateRoom].join(","),
       WACK_GRANT_ROLE_IDS: role,

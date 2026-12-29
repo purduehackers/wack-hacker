@@ -16,8 +16,8 @@ async function verify(url: string) {
   const suites = [
     "./tests/machines",
     "./tests/community",
-    "./gateway/community/integrations/socials/recovery.test.ts",
-    "./gateway/community/core/phack.test.ts",
+    "./community/integrations/socials/recovery.test.ts",
+    "./community/core/phack.test.ts",
     "./tests/artifacts.test.ts",
     "./tests/workspace/native.test.ts",
     "./tests/audit.test.ts",

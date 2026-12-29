@@ -1,12 +1,18 @@
 /** @fileoverview One Bun daemon holds the Discord connection and recovers unfinished replies. */
 import { Result } from "better-result";
 import { RedisClient } from "bun";
-import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
+import {
+  type ButtonInteraction,
+  Client,
+  Events,
+  GatewayIntentBits,
+  type Interaction,
+  Partials,
+} from "discord.js";
 
 import { revokeSource } from "../agent/lib/memory/store.ts";
 import { guildId } from "../shared/access.ts";
 import { watchAnnouncements } from "./announcement-receipts.ts";
-import { Community } from "./community/runtime.ts";
 import { Discord } from "./discord.ts";
 import { Ledger } from "./ledger.ts";
 import { settings, type Settings } from "./settings.ts";
@@ -90,17 +96,14 @@ function watchEvidence(
   );
 }
 
-async function listen(
-  client: Client<true>,
-  config: Settings,
-  ledger: Ledger,
-  tasks: GatewayDrain,
-  redis: RedisClient,
-) {
+/** Only approval cards belong to the conversational client. */
+export function agentButton(input: Interaction): input is ButtonInteraction {
+  return input.isButton() && input.customId.startsWith("wack:");
+}
+
+async function listen(client: Client<true>, config: Settings, ledger: Ledger, tasks: GatewayDrain) {
   const gateway = new Discord(client, config, ledger);
-  const community = new Community(client, config, ledger, redis, tasks);
   watchAnnouncements(client, ledger, tasks);
-  community.listen();
   const onEvent = () => tasks.track(() => gateway.providerEvent());
   client.on(Events.GuildScheduledEventCreate, onEvent);
   client.on(Events.GuildScheduledEventUpdate, onEvent);
@@ -116,7 +119,7 @@ async function listen(
   });
   let pending = true;
   client.on(Events.InteractionCreate, (interaction) => {
-    if (!interaction.isButton()) return;
+    if (!agentButton(interaction)) return;
     void tasks.track(async () => {
       await gateway.interact(interaction);
       pending = true;
@@ -141,7 +144,6 @@ async function listen(
           break;
         }
         heartbeat = Date.now() + 12_000;
-        void tasks.track(() => community.tick());
         pending = true;
       }
       if (pending && !tasks.draining) {
@@ -161,12 +163,11 @@ async function run(config: Settings, tasks: GatewayDrain) {
   const redis = new RedisClient(config.REDIS_URL);
   const ledger = new Ledger(redis, "wack:" + config.DISCORD_BOT_CLIENT_ID);
   const client = new Client({
-    partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
+    partials: [Partials.Message, Partials.Channel],
     rest: { retries: 0 },
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.GuildMessageReactions,
       GatewayIntentBits.GuildScheduledEvents,
       GatewayIntentBits.MessageContent,
     ],
@@ -189,7 +190,7 @@ async function run(config: Settings, tasks: GatewayDrain) {
       process.exitCode = 1;
       return;
     }
-    await listen(client, config, ledger, tasks, redis);
+    await listen(client, config, ledger, tasks);
   });
   tasks.stop();
   ledger.fence();

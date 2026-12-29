@@ -155,6 +155,12 @@ async function includeChanges(ctx: HarnessRequestContext) {
 
 /** Project the owner's current instructions once into each model context without editing history. */
 export const updates = defineHarness({
+  /** Only the authenticated MCP route may invoke this tool. The model uses the gated connection. */
+  async selectTools(_ctx, below) {
+    const tools = { ...(await below()) };
+    delete tools.list_events;
+    return tools;
+  },
   turnContext(ctx, below) {
     const turn = ctx.turn?.id;
     if (turn)

@@ -15,20 +15,20 @@ import {
   hackNightCommand,
   ownsPhotoThread,
   renameHackNight,
-} from "../../gateway/community/commands/hack-night.ts";
-import { imageDropCommand } from "../../gateway/community/commands/image-drop.ts";
-import { Transient } from "../../gateway/community/core/errors.ts";
-import { redisClient } from "../../gateway/community/core/redis/client.ts";
-import type { ImageDrop, ImageDropStore } from "../../gateway/community/integrations/image-drop.ts";
+} from "../../community/commands/hack-night.ts";
+import { imageDropCommand } from "../../community/commands/image-drop.ts";
+import { Transient } from "../../community/core/errors.ts";
+import { redisClient } from "../../community/core/redis/client.ts";
+import type { ImageDrop, ImageDropStore } from "../../community/integrations/image-drop.ts";
 import {
   createImageDropStore,
   generateEventSlug,
   hackNightDrop,
-} from "../../gateway/community/integrations/image-drop.ts";
-import { fridayOfWeek } from "../../gateway/community/utils/dates.ts";
-import { guildId, organizerRole } from "../../shared/access.ts";
+} from "../../community/integrations/image-drop.ts";
+import { fridayOfWeek } from "../../community/utils/dates.ts";
+import { guildId, organizerRole } from "../../shared/discord-members.ts";
 import { fixture as loopback } from "../machines/redis.ts";
-import { bot, pilot } from "../policy-fixture.ts";
+import { bot, pilot } from "./fixture.ts";
 
 const friday = fridayOfWeek(new Date());
 const thread = {
@@ -168,7 +168,7 @@ function fixture() {
   };
 }
 
-test("event commands finish the gateway's private reply without acknowledging twice", async () => {
+test("event commands finish an interaction's private reply without acknowledging twice", async () => {
   await using box = fixture();
   const acknowledged = {
     deferred: true,

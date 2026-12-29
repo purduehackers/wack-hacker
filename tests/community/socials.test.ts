@@ -5,14 +5,14 @@ import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import { ChannelType, Client } from "discord.js";
 
-import { redisClient } from "../../gateway/community/core/redis/client.ts";
-import { verifySocialsAccess } from "../../gateway/community/integrations/socials/deliver.ts";
-import { pollSocialSource } from "../../gateway/community/integrations/socials/poll.ts";
-import { createSocialStore } from "../../gateway/community/integrations/socials/store.ts";
-import type { SocialSource } from "../../gateway/community/integrations/socials/types.ts";
-import { socialsSchedules } from "../../gateway/community/schedules/socials.ts";
-import { socialTarget } from "../../gateway/community/socials.ts";
-import { guildId, organizerRole } from "../../shared/access.ts";
+import { redisClient } from "../../community/core/redis/client.ts";
+import { verifySocialsAccess } from "../../community/integrations/socials/deliver.ts";
+import { pollSocialSource } from "../../community/integrations/socials/poll.ts";
+import { createSocialStore } from "../../community/integrations/socials/store.ts";
+import type { SocialSource } from "../../community/integrations/socials/types.ts";
+import { socialsSchedules } from "../../community/schedules/socials.ts";
+import { socialTarget } from "../../community/socials.ts";
+import { guildId, organizerRole } from "../../shared/discord-members.ts";
 
 const bot = "100000000000000001";
 const privateRoom = "100000000000000002";
@@ -31,7 +31,7 @@ test("an accepted feed target requires an explicit destination and audience", ()
   expect(socialTarget(config, { ...env, WACK_SOCIALS_CROSSPOST: "1" }).isErr()).toBe(true);
   expect(socialTarget({ ...config, DISCORD_CHANNEL_IDS: [] }, env).isErr()).toBe(true);
   expect(
-    socialTarget({ ...config, WACK_CONVERSATION: { [privateRoom]: "shadow" } }, env).isErr(),
+    socialTarget({ ...config, COMMUNITY_CHANNEL_MODES: { [privateRoom]: "shadow" } }, env).isErr(),
   ).toBe(true);
   const publicEnv = { WACK_SOCIALS_CHANNEL_ID: publicRoom };
   expect(socialTarget(config, publicEnv).isErr()).toBe(true);

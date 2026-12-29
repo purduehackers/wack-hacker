@@ -7,12 +7,8 @@ import {
 } from "discord.js";
 import { z } from "zod";
 
+import { retryable } from "../shared/nonce.ts";
 import { approval as proposal, type Approval, subject } from "../shared/wire.ts";
-
-/** Discord only enforces nonce uniqueness for a few minutes. Reconcile older attempts manually. */
-export function retryable(firstAttempt: number, now: number): boolean {
-  return now >= firstAttempt && now - firstAttempt < 90_000;
-}
 
 const discordReceipt =
   /[(*`"]{0,6}(?:\b(?:provider[ _-]?)?receipt(?:[ _-]?id)?[*`":= \t]*)?\bdiscord:(?:(?:message|audit):\d{17,20}|(?:topic|grant:\d{17,20}):\d{17,20}:[a-f0-9]{64})\b[)*`"]{0,6}\.?/giu;

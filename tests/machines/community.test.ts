@@ -1,11 +1,11 @@
-/** @fileoverview Interrupt the scheduled gateway job before and after its Redis reservation. */
+/** @fileoverview Interrupt the community timer before and after its Redis reservation. */
 import { expect, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 
-import { dispatchSchedule, slotKey } from "../../gateway/community/framework/schedules.ts";
-import { Ledger } from "../../gateway/ledger.ts";
-import { communityTick } from "../../shared/community-tick.ts";
+import { communityTick } from "../../community/clock.ts";
+import { Ledger } from "../../community/coordination.ts";
+import { dispatchSchedule, slotKey } from "../../community/framework/schedules.ts";
 import { communityPaths } from "./community.ts";
 import { fixture } from "./redis.ts";
 
@@ -68,7 +68,7 @@ async function rehearse(path: Path) {
   async function interrupt(phase: "tick" | "claimed" | "executing") {
     const next = events[actual.length];
     if (next === "Handoff") {
-      await box.redis.expire(box.lease, 0);
+      await box.redis.expire("{" + box.namespace + "}:community:writer", 0);
       expect(await second.acquire()).toBe(true);
       active = second;
     } else if (next === "Change") {
@@ -126,5 +126,5 @@ async function rehearse(path: Path) {
 
 for (const path of communityPaths()) {
   const title = path.map((step) => step.action ?? step.state.reason).join(" ");
-  redisTest("Eve community schedule " + title, async () => rehearse(path));
+  redisTest("Community schedule " + title, async () => rehearse(path));
 }

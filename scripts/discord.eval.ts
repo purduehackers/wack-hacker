@@ -4,7 +4,7 @@ import { unlink, writeFile } from "node:fs/promises";
 
 import { Result } from "better-result";
 import { defineEval, type EveEvalContext } from "eve/evals";
-import type { z } from "zod";
+import { z } from "zod";
 
 import { ActionStore, actionStore, staleDiscordClaimMs } from "../agent/lib/actions.ts";
 import { effectCheck } from "../agent/lib/effect-interaction.ts";
@@ -13,6 +13,7 @@ import { restSourceCheck } from "../agent/lib/memory/discord.ts";
 import { recall } from "../agent/lib/memory/recall.ts";
 import { reviewQueue } from "../agent/lib/memory/store.ts";
 import { approver, effects, member, privateRoom } from "../scripts/tools/effects.ts";
+import { guildId } from "../shared/access.ts";
 import { deliveryFiles } from "../shared/artifacts.ts";
 import { database } from "../shared/database.ts";
 import { type Effect, effectRequest } from "../shared/effects.ts";
@@ -516,13 +517,61 @@ async function approvals(t: EveEvalContext) {
   t.maxToolCalls(4 + 2 * 9 + effects.length);
 }
 
+/** The real MCP route may publish one reader and no agent control tools. */
+async function calendar(t: EveEvalContext) {
+  async function request(method: string, token: string, name?: string) {
+    const params = name ? { name, arguments: { guild_id: guildId, with_user_count: false } } : {};
+    const reply = await Result.tryPromise(() =>
+      t.target.fetch("/eve/v1/calendar", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-11-25",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }),
+    );
+    assert(Result.isOk(reply));
+    return reply.value;
+  }
+  async function call(name?: string) {
+    const response = await request(name ? "tools/call" : "tools/list", "a".repeat(64), name);
+    assert.equal(response.status, 200);
+    const payload = await Result.tryPromise(() => response.text());
+    assert(Result.isOk(payload));
+    const data = /^data: (.+)$/mu.exec(payload.value)?.[1];
+    assert(data);
+    const parsed = Result.try((): unknown => JSON.parse(data));
+    assert(Result.isOk(parsed));
+    return parsed.value;
+  }
+  assert.equal((await request("tools/list", "wrong")).status, 401);
+  const tool = z.object({ name: z.literal("list_events") });
+  assert(
+    z.object({ result: z.object({ tools: z.tuple([tool]) }) }).safeParse(await call()).success,
+  );
+  assert(
+    z.object({ error: z.object({ code: z.literal(-32_602) }) }).safeParse(await call("bash"))
+      .success,
+  );
+  const event = z.object({
+    name: z.literal("Hack Night 7.13"),
+    user_count: z.never().optional(),
+    description: z.never().optional(),
+  });
+  const output = z.object({
+    result: z.object({ structuredContent: z.object({ events: z.tuple([event]) }) }),
+  });
+  assert(output.safeParse(await call("list_events")).success);
+}
+
 export default defineEval({
   async test(t) {
+    await calendar(t);
     const denied = await Result.tryPromise(() =>
-      t.target.fetch("/discord", {
-        method: "POST",
-        headers: { authorization: "Bearer invalid" },
-      }),
+      t.target.fetch("/discord", { method: "POST", headers: { authorization: "Bearer invalid" } }),
     );
     assert(Result.isOk(denied));
     assert.equal(denied.value.status, 401);

@@ -1,230 +1,22 @@
-/** @fileoverview Use Discord's interaction parser and isolated permission reads without a network connection. */
-import { beforeEach, expect, test } from "bun:test";
+/** @fileoverview Exercise command dispatch and authorization under replay and revocation. */
+import { expect, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
-import {
-  ApplicationCommandOptionType,
-  ApplicationCommandType,
-  AutocompleteInteraction,
-  ButtonInteraction,
-  ChannelType,
-  ChatInputCommandInteraction,
-  Client,
-  ComponentType,
-  InteractionType,
-  MessageFlags,
-  SlashCommandBuilder,
-  SnowflakeUtil,
-} from "discord.js";
+import { MessageFlags, SlashCommandBuilder } from "discord.js";
 
-import { DISCORD_IDS } from "../../gateway/community/core/discord/index.ts";
-import { Transient } from "../../gateway/community/core/errors.ts";
-import type { SlashCommand } from "../../gateway/community/framework/commands.ts";
-import { dispatch } from "../../gateway/community/framework/dispatch.ts";
-import { Ledger } from "../../gateway/ledger.ts";
-import type { Settings } from "../../gateway/settings.ts";
-import { guildId, organizerRole } from "../../shared/access.ts";
-import { bot, pilot, usePolicyFixture } from "../policy-fixture.ts";
+import { Ledger } from "../../community/coordination.ts";
+import { DISCORD_IDS } from "../../community/core/discord/index.ts";
+import { Transient } from "../../community/core/errors.ts";
+import { dispatch } from "../../community/framework/dispatch.ts";
+import type { Settings } from "../../community/settings.ts";
+import { pilot } from "./fixture.ts";
+import { config, fixture } from "./interaction.ts";
 
-usePolicyFixture();
-const { owner, parent, thread } = pilot;
+const { owner, parent } = pilot;
 const peer = "100000000000000009";
 const admin = DISCORD_IDS.roles.ADMIN;
-const config: Settings = {
-  DISCORD_BOT_CLIENT_ID: bot,
-  DISCORD_BOT_TOKEN: "fixture",
-  DISCORD_CHANNEL_IDS: [parent],
-  ORGANIZER_CHANNEL_IDS: [parent],
-  REDIS_URL: "redis://127.0.0.1:6379",
-  AGENT_URL: "http://127.0.0.1:3000",
-  AGENT_INGRESS_SECRET: "fixture",
-  WACK_CHANNEL_POLICY: {
-    [parent]: {
-      environment: "organizer",
-      capabilities: ["organization.read", "organization.write", "public.read", "public.create"],
-      cooldownSeconds: 60,
-      dailyBudget: 1,
-      initiative: "off",
-      memory: "ephemeral",
-    },
-  },
-};
-const open: Settings = { ...config, ORGANIZER_CHANNEL_IDS: [], WACK_CHANNEL_POLICY: {} };
-
-beforeEach(() => {
-  process.env.WACK_CHANNEL_POLICY = JSON.stringify(config.WACK_CHANNEL_POLICY);
-});
-
-interface Example {
-  source?: "autocomplete" | "button";
-  target?: string;
-  parentId?: string;
-  age?: number;
-  author?: string;
-}
-
-function parse(
-  client: Client<true>,
-  replies: unknown[],
-  defer: (id: string, payload: unknown) => void,
-) {
-  return function (name: string, example: Example = {}) {
-    const id = SnowflakeUtil.generate({ timestamp: Date.now() - (example.age ?? 0) }).toString();
-    const channelId = example.parentId ? thread : parent;
-    const button = example.source === "button";
-    const auto = example.source === "autocomplete";
-    const kind = button
-      ? ButtonInteraction
-      : auto
-        ? AutocompleteInteraction
-        : ChatInputCommandInteraction;
-    const payload = {
-      type: button
-        ? InteractionType.MessageComponent
-        : auto
-          ? InteractionType.ApplicationCommandAutocomplete
-          : InteractionType.ApplicationCommand,
-      entitlements: [],
-      authorizing_integration_owners: { 0: guildId },
-      channel: { id: channelId },
-      guild_id: guildId,
-      application_id: bot,
-      id,
-      member: {
-        user: { id: owner, bot: false, username: "caller" },
-        roles: [admin, organizerRole],
-      },
-      data: {
-        type: ApplicationCommandType.ChatInput,
-        name,
-        component_type: ComponentType.Button,
-        custom_id: name + ":one",
-        options: example.target
-          ? [{ name: "user", type: ApplicationCommandOptionType.User, value: example.target }]
-          : [],
-      },
-      message: {
-        author: { id: example.author ?? bot, bot: true, username: "app" },
-        id,
-        channel_id: channelId,
-        guild_id: guildId,
-      },
-    };
-    const item = Reflect.construct(kind, [client, payload]);
-    if (!(
-      item instanceof ButtonInteraction ||
-      item instanceof ChatInputCommandInteraction ||
-      item instanceof AutocompleteInteraction
-    ))
-      return panic("Malformed interaction");
-    Object.defineProperty(item, "channel", {
-      value: {
-        id: channelId,
-        parentId: example.parentId,
-        guildId,
-        type: example.parentId ? ChannelType.PublicThread : ChannelType.GuildText,
-        isThread: () => !!example.parentId,
-        isDMBased: () => false,
-      },
-    });
-    const respond = async (message: unknown) => {
-      replies.push(message);
-    };
-    Object.assign(item, {
-      reply: respond,
-      followUp: respond,
-      respond,
-      editReply: respond,
-      async deferReply(payload: unknown) {
-        defer(id, payload);
-        Object.assign(item, { deferred: true, ephemeral: true });
-      },
-    });
-    return item;
-  };
-}
-
-function fixture() {
-  const client = new Client<true>({ intents: [] });
-  Object.assign(client, { user: { id: bot } });
-  const replies: unknown[] = [];
-  const calls: string[] = [];
-  const claims = new Set<string>();
-  const roles: string[] = [organizerRole];
-  const state = { active: true, private: true };
-  const registry = [
-    "ping",
-    "badge",
-    "privacy",
-    "commit-overflow",
-    "phack",
-    "hack-night",
-    "image-drop",
-  ].map((name): SlashCommand => ({
-    builder: new SlashCommandBuilder().setName(name),
-    async execute() {
-      calls.push(name);
-      return Result.ok();
-    },
-    async button() {
-      calls.push(name + " button");
-    },
-    async autocomplete() {
-      calls.push(name + " autocomplete");
-      return Result.ok();
-    },
-  }));
-  const ledger = {
-    async renew() {
-      return state.active;
-    },
-    async cas(key: string, before: string | undefined, _value: string, ttl: number) {
-      expect(before).toBeUndefined();
-      expect(ttl).toBe(86_400);
-      if (!state.active || claims.has(key)) return false;
-      claims.add(key);
-      return true;
-    },
-  };
-  async function read(path: string) {
-    if (path === "/users/@me") return { id: bot, bot: true };
-    if (path.endsWith("/roles"))
-      return [guildId, admin, organizerRole].map((id) => ({ id, permissions: "1024" }));
-    if (path.endsWith("/members/" + owner)) return { user: { id: owner }, roles };
-    if (path === "/channels/" + thread)
-      return { id: thread, parent_id: parent, guild_id: guildId, type: 11 };
-    return {
-      id: parent,
-      guild_id: guildId,
-      type: 0,
-      permission_overwrites: [
-        { id: guildId, type: 0, allow: "0", deny: state.private ? "1024" : "0" },
-        { id: organizerRole, type: 0, allow: "1024", deny: "0" },
-      ],
-    };
-  }
-
-  const acknowledgements: unknown[] = [];
-  const entry = parse(client, replies, (id, payload) => {
-    acknowledgements.push({ claimed: claims.has("command:" + id), payload });
-  });
-  return {
-    acknowledgements,
-    ledger,
-    roles,
-    state,
-    registry,
-    claims,
-    calls,
-    replies,
-    entry,
-    read,
-    run: (input: ReturnType<typeof entry>, settings = config) =>
-      dispatch(input, registry, settings, ledger, read),
-    [Symbol.asyncDispose]: () => client.destroy(),
-  };
-}
+const open: Settings = { ...config, ORGANIZER_CHANNEL_IDS: [], COMMUNITY_PERMISSIONS: {} };
 
 test("public commands and badge controls each run once, even on duplicate interactions", async () => {
   await using box = fixture();
@@ -240,15 +32,15 @@ test("public commands and badge controls each run once, even on duplicate intera
   expect(box.replies).toEqual([]);
 });
 
-test("the gateway ignores expired, unrelated and out-of-scope interactions", async () => {
+test("the community bot ignores expired, unrelated and out-of-scope interactions", async () => {
   await using box = fixture();
-  await box.run(box.entry("eve", { source: "button" }));
+  await box.run(box.entry("wack", { source: "button" }));
   await box.run(box.entry("badge", { source: "button", author: peer }));
   await box.run(box.entry("ping", { parentId: peer }));
   await box.run(box.entry("ping", { age: 3100 }));
   await box.run(box.entry("ping"), { ...config, DISCORD_BOT_CLIENT_ID: peer });
   for (const mode of ["off", "shadow"] as const)
-    await box.run(box.entry("ping"), { ...config, WACK_CONVERSATION: { [parent]: mode } });
+    await box.run(box.entry("ping"), { ...config, COMMUNITY_CHANNEL_MODES: { [parent]: mode } });
   box.state.active = false;
   await box.run(box.entry("phack"));
   expect(box.claims.size).toBe(0);
@@ -262,7 +54,7 @@ test("organizer operations require current role, destination, grant and writer",
   await box.run(box.entry("image-drop", { source: "autocomplete" }));
   await box.run(box.entry("phack", { parentId: parent }));
   await box.run(box.entry("phack"), open);
-  await box.run(box.entry("phack"), { ...config, WACK_CHANNEL_POLICY: {} });
+  await box.run(box.entry("phack"), { ...config, COMMUNITY_PERMISSIONS: {} });
   box.state.private = false;
   await box.run(box.entry("hack-night"));
   box.state.private = true;
@@ -330,7 +122,7 @@ test("removing a write capability while the command is running prevents dispatch
     builder: new SlashCommandBuilder().setName("phack"),
     async execute(_input, runtime) {
       expect(await runtime?.renew()).toBe(true);
-      process.env.WACK_CHANNEL_POLICY = "{}";
+      process.env.COMMUNITY_PERMISSIONS = "{}";
       expect(await runtime?.renew()).toBe(false);
       box.calls.push("checked");
       return Result.ok();

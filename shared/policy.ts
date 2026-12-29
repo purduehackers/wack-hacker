@@ -2,20 +2,9 @@
 import { Result } from "better-result";
 import { z } from "zod";
 
-export const discordId = z
-  .string()
-  .regex(/^[1-9]\d{16,19}$/u)
-  .refine((id) => id.length < 20 || id <= "18446744073709551615");
+import { discordId, channelIds } from "./discord-ids.ts";
 
-export const channelIds = z
-  .string()
-  .transform((value) =>
-    value
-      .split(",")
-      .map((id) => id.trim())
-      .filter(Boolean),
-  )
-  .pipe(z.array(discordId));
+export { discordId, channelIds };
 
 export const capability = z.enum([
   "public.read",

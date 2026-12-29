@@ -12,12 +12,13 @@ import { sourceCheck } from "../agent/lib/memory/discord.ts";
 import { stillVisible } from "../agent/lib/memory/recall.ts";
 import { discordAuth, guildId, recheckAudience } from "../shared/access.ts";
 import { recheckHistory } from "../shared/history.ts";
+import { retryable } from "../shared/nonce.ts";
 import { type Question, question, type QuestionAnswer } from "../shared/wire.ts";
 import { control } from "./controls.ts";
 import { modes } from "./features.ts";
 import type { RequestData } from "./intake.ts";
 import type { Ledger } from "./ledger.ts";
-import { paint, paintRecord, pendingCard, repaint, retryable } from "./paint.ts";
+import { paint, paintRecord, pendingCard, repaint } from "./paint.ts";
 import type { Settings } from "./settings.ts";
 import { before, command, contact, decode, type Received, type Running } from "./work.ts";
 

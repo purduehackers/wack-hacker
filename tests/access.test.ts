@@ -13,8 +13,9 @@ import {
   roles,
   sessionCapability,
 } from "../shared/access.ts";
+import { recheckMember } from "../shared/discord-members.ts";
 import { wireNull } from "../shared/wire.ts";
-import { organizer, pilot, usePolicyFixture } from "./policy-fixture.ts";
+import { bot, organizer, pilot, usePolicyFixture } from "./policy-fixture.ts";
 
 usePolicyFixture();
 
@@ -98,9 +99,32 @@ test("the project service audience exception cannot grant user access or move to
   const access = () =>
     recheckCapability(actor, "organization.read", async (path) => data.get(path));
   expect(await access()).toBe(true);
+  const target = { ...pilot, parent: channel, thread: channel };
+  const read = async (path: string) => data.get(path);
+  process.env.DISCORD_BOT_CLIENT_ID = bot;
+  expect(await recheckMember(target, read, bot)).toBe(false);
+  data.set("/users/@me", { id: bot, bot: true });
+  expect(await recheckMember(target, read)).toBe(false);
+  expect(await recheckMember(target, read, client)).toBe(false);
+  expect(await recheckMember(target, read, bot)).toBe(true);
+  expect(await access()).toBe(false);
   granted.pop();
+  expect(await recheckMember(target, read, bot)).toBe(false);
+  data.set("/users/@me", { id: client, bot: true });
+  process.env.DISCORD_BOT_CLIENT_ID = client;
   expect(await access()).toBe(false);
   granted.push(organizerRole);
   entries.push({ id: pilot.owner, type: 1, allow: "1024", deny: "0" });
   expect(await access()).toBe(false);
+});
+
+test("an invalid member or channel ID cannot trigger Discord requests", async () => {
+  const reads: string[] = [];
+  for (const key of ["owner", "parent", "thread"]) {
+    const allowed = await recheckMember({ ...pilot, [key]: "../roles" }, async (path) =>
+      reads.push(path),
+    );
+    expect(allowed).toBe(false);
+  }
+  expect(reads).toEqual([]);
 });

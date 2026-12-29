@@ -5,6 +5,7 @@
     "*.ts",
     "agent/**/*.ts",
     "gateway/**/*.ts",
+    "community/**/*.ts",
     "shared/**/*.ts",
     "evals/**/*.ts",
     "tests/**/*.ts",

@@ -6,6 +6,7 @@ import { Result } from "better-result";
 import { check, parseConfig, type CheckOptions, type CheckProgress, type CheckResult } from "tla";
 
 import * as disclosure from "../verification/disclosure.ts";
+import * as ownership from "../verification/ownership.ts";
 import * as question from "../verification/question.ts";
 import { traces } from "../verification/traces.ts";
 import * as trigger from "../verification/trigger.ts";
@@ -15,6 +16,7 @@ const contract = 'SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Progress\nCONSTAN
 
 const coverage = new Map([
   ["Question", question.coverage],
+  ["Ownership", ownership.coverage],
   ["Disclosure", disclosure.coverage],
   ["Trigger", trigger.coverage],
   [
@@ -59,6 +61,7 @@ const coverage = new Map([
 // Two paths may end in the same phase while relying on different authorization checks.
 const requiredSteps = new Map([
   ["Question", question.requiredSteps],
+  ["Ownership", ownership.requiredSteps],
   ["Disclosure", disclosure.requiredSteps],
   ["Trigger", trigger.requiredSteps],
   [
@@ -107,6 +110,7 @@ const requiredSteps = new Map([
 // A checker error or an unrelated violation cannot count as the expected counterexample.
 const witnesses = {
   Question: question.witnesses,
+  Ownership: ownership.witnesses,
   Disclosure: disclosure.witnesses,
   Trigger: trigger.witnesses,
   Community: {
@@ -331,7 +335,7 @@ async function checkFairness(source: string, config: string) {
 
 const result = await Result.tryPromise(async () => {
   const files = [...new Bun.Glob("*.{tla,cfg}").scanSync(directory)];
-  assert.equal(coverage.size, 9);
+  assert.equal(coverage.size, 10);
   assert.deepEqual([...requiredSteps.keys()].toSorted(), [...coverage.keys()].toSorted());
   assert.deepEqual(Object.keys(witnesses).toSorted(), [...coverage.keys()].toSorted());
   const expected = Object.keys(witnesses).flatMap((name) => [name + ".tla", name + ".cfg"]);

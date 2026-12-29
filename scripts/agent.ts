@@ -1,4 +1,6 @@
 /** @fileoverview Deterministic Eve conversations exercise real tools with no model credentials. */
+import assert from "node:assert/strict";
+
 import { defineAgent } from "eve";
 import { mockModel } from "eve/evals";
 
@@ -34,6 +36,7 @@ export default defineAgent({
   defaultTools: false,
   experimental: { harness: updates },
   model: mockModel(({ userMessages, lastUserMessage, tools, toolResults }) => {
+    assert.ok(!tools.some((tool) => tool.name === "list_events"), "Calendar bypassed MCP policy");
     if (lastUserMessage === "Chart the workbench inventory.") {
       const input = {
         type: "bar",

@@ -4,12 +4,13 @@ import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../shared/access.ts";
+import { retryable } from "../shared/nonce.ts";
 import { channelPolicy, organizerDestination, publicProjectReview } from "../shared/policy.ts";
 import { approval, type Approval, decision } from "../shared/wire.ts";
 import { executeEffect } from "./effects.ts";
 import { modes } from "./features.ts";
 import type { Ledger } from "./ledger.ts";
-import { closedCard, paintRecord, pendingCard, repaint, retryable, reviewCard } from "./paint.ts";
+import { closedCard, paintRecord, pendingCard, repaint, reviewCard } from "./paint.ts";
 import type { Settings } from "./settings.ts";
 import { contact, decode, type Running } from "./work.ts";
 

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 
 import { control } from "../gateway/controls.ts";
-import { addressed } from "../gateway/intake.ts";
-import { paint, retryable } from "../gateway/paint.ts";
+import { paint } from "../gateway/paint.ts";
 import { settings } from "../gateway/settings.ts";
 import { advance, command, decode, owned, type Running } from "../gateway/work.ts";
+import { addressed } from "../shared/discord-access.ts";
+import { retryable } from "../shared/nonce.ts";
 import { address } from "../shared/wire.ts";
 
 const task: Running = {

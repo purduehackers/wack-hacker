@@ -10,6 +10,8 @@
   "scripts": {
     "dev": "eve dev",
     "gateway": "bun gateway/index.ts",
+    "community": "bun community/index.ts",
+    "community:register": "bun community/register-commands.ts",
     "check:discord": "bun scripts/check-discord.ts",
     "check:models": "bun scripts/check-models.ts",
     "check:oxray": "bun scripts/check-oxray.ts",

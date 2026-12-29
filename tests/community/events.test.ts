@@ -17,10 +17,10 @@ import {
   defineEvent,
   permitted,
   type AnyEventHandler,
-} from "../../gateway/community/framework/events.ts";
-import type { Settings } from "../../gateway/settings.ts";
-import { guildId, organizerRole } from "../../shared/access.ts";
-import { bot, pilot } from "../policy-fixture.ts";
+} from "../../community/framework/events.ts";
+import type { Settings } from "../../community/settings.ts";
+import { guildId, organizerRole } from "../../shared/discord-members.ts";
+import { bot, pilot } from "./fixture.ts";
 
 const member = { id: pilot.owner, bot: false };
 const parent = { id: pilot.parent, guildId, type: ChannelType.GuildText };
@@ -46,8 +46,6 @@ function fixture() {
     DISCORD_BOT_TOKEN: "placeholder",
     DISCORD_CHANNEL_IDS: [parent.id],
     ORGANIZER_CHANNEL_IDS: [],
-    AGENT_URL: "http://127.0.0.1:3000",
-    AGENT_INGRESS_SECRET: "test".repeat(8),
     REDIS_URL: "redis://127.0.0.1",
   };
   Object.assign(client, { user: live, on: bus.on.bind(bus) });
@@ -125,7 +123,7 @@ function fixture() {
   };
 }
 
-test("a public thread inherits only its approved live parent and mentions stay marked for Eve", async () => {
+test("a public thread inherits only its approved live parent and mentions of this bot stay marked", async () => {
   await using box = fixture();
   const addressedEvents: boolean[] = [];
   box.start([
@@ -150,9 +148,9 @@ test("a public thread inherits only its approved live parent and mentions stay m
     { ...roomPost, channel: { ...thread, guildId: other } },
   ])
     await box.emit(Events.MessageCreate, item);
-  box.config.WACK_CONVERSATION = { [parent.id]: "shadow" };
+  box.config.COMMUNITY_CHANNEL_MODES = { [parent.id]: "shadow" };
   await box.emit(Events.MessageCreate, post);
-  box.config.WACK_CONVERSATION = { [parent.id]: "live" };
+  box.config.COMMUNITY_CHANNEL_MODES = { [parent.id]: "live" };
   box.live.id = other;
   await box.emit(Events.MessageCreate, post);
   box.live.id = bot;

@@ -4,9 +4,9 @@ import { defineDynamic, defineTool, type DynamicContext } from "eve/tools";
 import { z } from "zod";
 
 import { sessionCapability } from "../../shared/access.ts";
+import { publishedNight, type ReadFeed } from "../../shared/event-feed.ts";
 import { wireNull } from "../../shared/wire.ts";
 import { cmsConfigured } from "../connections/cms.ts";
-import { publishedNight, type ReadFeed } from "../lib/event-feed.ts";
 
 const request = z.strictObject({});
 const unavailable = {

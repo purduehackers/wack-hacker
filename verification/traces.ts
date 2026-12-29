@@ -10,6 +10,7 @@ import { memory } from "../tests/machines/memory.ts";
 import { routine } from "../tests/machines/routine.ts";
 import { work } from "../tests/machines/work.ts";
 import * as disclosure from "./disclosure.ts";
+import * as ownership from "./ownership.ts";
 import * as question from "./question.ts";
 import * as trigger from "./trigger.ts";
 
@@ -426,6 +427,8 @@ export function traces(name: string): { state: { phase: string }; action?: strin
       return disclosure.paths();
     case "Trigger":
       return trigger.paths();
+    case "Ownership":
+      return ownership.paths();
     case "Community":
       return communityPaths();
     default:

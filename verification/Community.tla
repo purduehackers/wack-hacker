@@ -2,9 +2,9 @@
 EXTENDS Naturals
 CONSTANT Fault
 
-\* One Eve tick, one job and one Indianapolis wall-clock minute. Eve
-\* authenticates the schedule. The gateway compares the bot identity and
-\* the revision of its own allowlisted targets before each dispatch.
+\* The community daemon generates ticks from its own local clock.
+\* Each writer compares the bot identity and the revision of its own
+\* allowlisted targets before dispatching an Indianapolis wall-clock minute.
 VARIABLES phase, reason, writer, owner, receipt, calls, bad
 vars == <<phase, reason, writer, owner, receipt, calls, bad>>
 Init ==

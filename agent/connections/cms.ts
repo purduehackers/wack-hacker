@@ -4,8 +4,8 @@ import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 import { z } from "zod";
 
 import { isConnectionUrl, sessionCapability } from "../../shared/access.ts";
+import { published } from "../../shared/event-feed.ts";
 import { wireNull } from "../../shared/wire.ts";
-import { published } from "../lib/event-feed.ts";
 
 export { published };
 

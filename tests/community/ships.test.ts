@@ -4,20 +4,13 @@ import { expect, spyOn, test } from "bun:test";
 import { panic, Result } from "better-result";
 import { ChannelType, Client, Message, type MessageCreateOptions, SnowflakeUtil } from "discord.js";
 
-import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../gateway/community/core/discord/index.ts";
-import {
-  autoThread,
-  submission,
-  submissionState,
-} from "../../gateway/community/events/auto-thread.ts";
-import { emitDashboardMessages } from "../../gateway/community/events/emit-dashboard-message.ts";
-import {
-  emitShipMessage,
-  deleteShipMessage,
-} from "../../gateway/community/events/emit-ship-message.ts";
-import { mirrorAllowed } from "../../gateway/community/events/ship-scope.ts";
-import { createShipsClient } from "../../gateway/community/integrations/ships.ts";
-import { shipChannels } from "../../gateway/community/ships.ts";
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "../../community/core/discord/index.ts";
+import { autoThread, submission, submissionState } from "../../community/events/auto-thread.ts";
+import { emitDashboardMessages } from "../../community/events/emit-dashboard-message.ts";
+import { emitShipMessage, deleteShipMessage } from "../../community/events/emit-ship-message.ts";
+import { mirrorAllowed } from "../../community/events/ship-scope.ts";
+import { createShipsClient } from "../../community/integrations/ships.ts";
+import { shipChannels } from "../../community/ships.ts";
 
 const { SHIP, CHECKPOINTS } = DISCORD_IDS.channels;
 const pilot = "100000000000000001";
@@ -95,9 +88,9 @@ function setup(channel: string, text: string) {
     },
   });
   const privacy = {
-    sismember: async () => {
+    sismember: async (key: string) => {
       if (flags.unavailable) AbortSignal.abort().throwIfAborted();
-      return Number(flags.optedOut);
+      return Number(key.includes("opted-in") || flags.optedOut);
     },
   };
   return {
@@ -143,10 +136,35 @@ test("pilot room markers cannot activate public mirroring or cross the allowlist
   ).toBe(0);
   expect(
     shipChannels(
-      { ...config, WACK_CONVERSATION: { [SHIP]: "shadow" } },
+      { ...config, COMMUNITY_CHANNEL_MODES: { [SHIP]: "shadow" } },
       { PUBLIC_MIRROR_CHANNEL_IDS: SHIP },
     ).ship,
   ).toBeUndefined();
+  const paused = shipChannels(
+    { ...config, COMMUNITY_CHANNEL_MODES: { [CHECKPOINTS]: { threading: "off" } } },
+    { PUBLIC_MIRROR_CHANNEL_IDS: CHECKPOINTS },
+  );
+  expect(paused.ship).toBe(SHIP);
+  expect(paused.checkpoint).toBeUndefined();
+  expect(paused.mirrors.size).toBe(0);
+});
+
+test("pilot checkpoints and both dedicated rooms open a single discussion with three reactions", async () => {
+  for (const [room, text] of [
+    [pilot, "#checkpoints https://example.org"],
+    [SHIP, valid],
+    [CHECKPOINTS, "https://example.org"],
+  ] as const) {
+    await using box = setup(room, text);
+    const handler = autoThread(
+      room === pilot ? rooms : { ship: SHIP, checkpoint: CHECKPOINTS },
+      react,
+    );
+    expect(Result.isOk(await handler.handle(box.message, box.context))).toBe(true);
+    expect(box.activity).toEqual(["thread"]);
+    expect(box.reactions).toEqual(await react());
+    expect(box.replies).toHaveLength(1);
+  }
 });
 
 test("a valid pilot ship starts one thread, gives three reactions and celebrates WACKY", async () => {

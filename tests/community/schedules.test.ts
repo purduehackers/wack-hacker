@@ -1,45 +1,37 @@
-/** @fileoverview Connect the Eve minute producer to a real local Redis store and the leased writer. */
+/** @fileoverview Run the standalone timer against a local Redis store without a Discord login. */
 import { expect, spyOn, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 import { Client, Events, SnowflakeUtil } from "discord.js";
 
-import schedule from "../../agent/schedules/community.ts";
-import { dispatchSchedule, slotKey } from "../../gateway/community/framework/schedules.ts";
-import * as workflows from "../../gateway/community/registry.ts";
-import { Community, hasTick } from "../../gateway/community/runtime.ts";
-import { GatewayDrain } from "../../gateway/index.ts";
-import { Ledger } from "../../gateway/ledger.ts";
-import { settings } from "../../gateway/settings.ts";
-import { minute, tickKey, tickScope } from "../../shared/community-tick.ts";
+import { minute, tickScope } from "../../community/clock.ts";
+import { Ledger } from "../../community/coordination.ts";
+import { dispatchSchedule, slotKey } from "../../community/framework/schedules.ts";
+import { identified } from "../../community/index.ts";
+import { Tasks } from "../../community/lifecycle.ts";
+import * as workflows from "../../community/registry.ts";
+import { listen } from "../../community/runtime.ts";
+import { settings } from "../../community/settings.ts";
+import { guildId } from "../../shared/discord-members.ts";
 import { fixture } from "../machines/redis.ts";
 
 const redisTest = test.skipIf(!process.env.REDIS_TEST_URL);
 const at = Date.parse("2027-01-16T04:58:00Z");
 const parent = "100000000000000002";
-const scheduled = {
-  to: () => panic("The clock cannot send to Discord"),
-  waitUntil: () => panic("The clock must finish the Redis write"),
-  appAuth: {
-    authenticator: "app",
-    principalType: "runtime",
-    principalId: "eve:app",
-    attributes: {},
-  },
-} as const;
 
 function setup(cleanup: DisposableStack) {
-  const config = {
+  const environment = {
     DISCORD_BOT_CLIENT_ID: SnowflakeUtil.generate().toString(),
+    DISCORD_BOT_TOKEN: "test-only",
     DISCORD_CHANNEL_IDS: parent,
+    COMMUNITY_CHANNEL_IDS: parent,
+    COMMUNITY_ORGANIZER_CHANNEL_IDS: "",
     ORGANIZER_CHANNEL_IDS: "",
-    WACK_GATEWAY_ENABLED: "1",
-    WACK_CHANNEL_POLICY: "{}",
-    WACK_CONVERSATION: "{}",
-    KV_REST_API_URL: "https://local-fixture.upstash.io",
-    KV_REST_API_TOKEN: "test-only",
+    COMMUNITY_PERMISSIONS: "{}",
+    COMMUNITY_CHANNEL_MODES: "{}",
+    REDIS_URL: "redis://127.0.0.1:6379",
   };
-  for (const [key, value] of Object.entries(config)) {
+  for (const [key, value] of Object.entries(environment)) {
     const previous = process.env[key];
     cleanup.defer(() => {
       if (previous === undefined) delete process.env[key];
@@ -49,80 +41,54 @@ function setup(cleanup: DisposableStack) {
   }
   const clock = spyOn(Date, "now").mockReturnValue(at + 14_000);
   cleanup.defer(() => clock.mockRestore());
-  const init = tickScope() ?? panic("Expected a configured gateway");
-  return { config, clock, tick: { ...init, at } };
+  const tick = tickScope() ?? panic("Expected a configured bot");
+  return { config: settings.parse(environment), clock, tick };
 }
 
-test.serial("only Eve can send an expiring wakeup with no user or job data", async () => {
+test.serial("a mismatched Discord application or missing guild prevents startup", async () => {
   using cleanup = new DisposableStack();
-  const { tick } = setup(cleanup);
-  const read = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ result: "OK" }));
-  cleanup.defer(() => read.mockRestore());
-  expect(schedule.timezone).toBe("America/Indiana/Indianapolis");
-  expect(schedule.cron).toBe("* * * * *");
-  await schedule.run({
-    ...scheduled,
-    appAuth: {
-      authenticator: "discord",
-      principalId: parent,
-      principalType: "user",
-      attributes: {},
+  const { config } = setup(cleanup);
+  const client = new Client({ intents: [] });
+  await using _close = {
+    async [Symbol.asyncDispose]() {
+      await client.destroy();
     },
-  });
-  expect(read).not.toHaveBeenCalled();
-  await schedule.run(scheduled);
-  expect(read).toHaveBeenCalledTimes(1);
-  expect(read.mock.calls[0]?.[1]).toMatchObject({
-    method: "POST",
-    body: JSON.stringify(["SET", tickKey(tick), JSON.stringify(tick), "EX", 180, "NX"]),
-    headers: { authorization: "Bearer test-only", "content-type": "application/json" },
-    redirect: "error",
-  });
-  for (const forbidden of [
-    "https://upstash.io.example.org/",
-    "http://other.upstash.io/",
-    "https://other.upstash.io/leak",
-    "https://user@example.upstash.io",
-  ]) {
-    process.env.KV_REST_API_URL = forbidden;
-    await schedule.run(scheduled);
-  }
-  expect(read).toHaveBeenCalledTimes(1);
-  process.env.WACK_GATEWAY_ENABLED = "0";
-  expect(tickScope()).toBeUndefined();
+  };
+  expect(identified(client, config)).toBe(false);
+  const user = { id: config.DISCORD_BOT_CLIENT_ID };
+  Object.assign(client, { user, isReady: () => true });
+  expect(identified(client, config)).toBe(false);
+  Object.assign(client.guilds.cache, { has: (id: string) => id === guildId });
+  expect(identified(client, config)).toBe(true);
+  user.id = parent;
+  expect(identified(client, config)).toBe(false);
   expect(minute(at + 59_999)).toBe(at);
 });
 
+test("shutdown stops intake and waits for admitted handlers within a bound", async () => {
+  const tasks = new Tasks();
+  const done = Promise.withResolvers<void>();
+  let calls = 0;
+  void tasks.track(async () => {
+    await done.promise;
+    calls++;
+  });
+  expect(await tasks.drain(5)).toBe(false);
+  await tasks.track(async () => {
+    calls++;
+  });
+  expect(calls).toBe(0);
+  done.resolve();
+  expect(await tasks.drain()).toBe(true);
+  expect(calls).toBe(1);
+});
+
 redisTest(
-  "a delayed minute reaches the current writer once and cannot cross a policy change",
+  "the local timer dispatches once per minute and cannot cross a policy change",
   async () => {
     using cleanup = new DisposableStack();
     const { config, clock, tick } = setup(cleanup);
     await using box = fixture();
-    const key = tickKey(tick);
-    await using _remove = {
-      async [Symbol.asyncDispose]() {
-        await box.redis.del(key);
-      },
-    };
-    for (const row of [
-      "malformed",
-      JSON.stringify({ ...tick, source: parent }),
-      JSON.stringify({ ...tick, bot: parent }),
-      JSON.stringify({ ...tick, at: tick.at + 60_000 }),
-    ]) {
-      await box.redis.set(key, row);
-      expect(await hasTick(box.redis, tick)).toBe(false);
-    }
-    await box.redis.set(key, JSON.stringify(tick));
-    expect(await hasTick(box.redis, tick)).toBe(true);
-    const gateway = settings.parse({
-      ...config,
-      DISCORD_BOT_TOKEN: "test-only",
-      REDIS_URL: box.url,
-      AGENT_URL: "http://127.0.0.1:3000",
-      AGENT_INGRESS_SECRET: crypto.randomUUID(),
-    });
     const client = new Client<true>({ intents: [] });
     await using _close = {
       async [Symbol.asyncDispose]() {
@@ -130,40 +96,43 @@ redisTest(
       },
     };
     Object.assign(client, { user: { id: tick.bot } });
-    const deliveries: string[] = [];
+    const deliveries: number[] = [];
     const registry = spyOn(workflows, "registry").mockReturnValue({
       commands: [],
       events: [],
       schedules: [
         {
           name: "photos",
-          cron: "58 23 * * 5",
+          cron: "* * * * *",
           async run({ renew }) {
-            if (await renew()) deliveries.push("Friday");
+            if (await renew()) deliveries.push(minute(Date.now()));
             return Result.ok();
           },
         },
       ],
     });
     cleanup.defer(() => registry.mockRestore());
-    const tasks = new GatewayDrain();
+    const tasks = new Tasks();
     const writer = new Ledger(box.redis, box.namespace);
     expect(await writer.acquire()).toBe(true);
-    const runtime = new Community(client, gateway, writer, box.redis, tasks);
-    runtime.listen();
-    runtime.listen();
+    const run = listen(client, config, writer, box.redis, tasks);
     expect(client.listenerCount(Events.InteractionCreate)).toBe(1);
-    clock.mockReturnValue(at + 75_000);
-    await Promise.all([runtime.tick(), runtime.tick()]);
-    const receipt = slotKey("photos", at);
-    for (let retry = 0; retry < 100 && (await writer.read(receipt)) !== "confirmed"; retry++)
-      await Bun.sleep(5);
-    expect(await writer.read(receipt)).toBe("confirmed");
-    expect(deliveries).toEqual(["Friday"]);
-    process.env.WACK_CONVERSATION = JSON.stringify({ [parent]: "off" });
+    for (const offset of [0, 60_000]) {
+      clock.mockReturnValue(at + offset + 14_000);
+      run();
+      run();
+      const receipt = slotKey("photos", at + offset);
+      for (let retry = 0; retry < 100 && (await writer.read(receipt)) !== "confirmed"; retry++)
+        await Bun.sleep(5);
+      expect(await writer.read(receipt)).toBe("confirmed");
+    }
+    process.env.COMMUNITY_CHANNEL_MODES = JSON.stringify({ [parent]: "off" });
     expect(tickScope()?.revision).not.toBe(tick.revision);
-    await runtime.tick();
-    expect(deliveries).toEqual(["Friday"]);
+    clock.mockReturnValue(at + 120_000);
+    run();
+    expect(await tasks.drain()).toBe(true);
+    expect(deliveries).toEqual([at, at + 60_000]);
+    expect(await writer.read(slotKey("photos", at + 120_000))).toBeUndefined();
     await writer.release();
   },
 );
@@ -204,3 +173,28 @@ redisTest(
     expect(allowed.slice(4)).toEqual([true, false, false, false]);
   },
 );
+
+redisTest("community leases leave other clients alone and honor pre-move receipts", async () => {
+  await using box = fixture();
+  const first = new Ledger(box.redis, box.namespace);
+  const next = new Ledger(box.redis, box.namespace);
+  const prefix = "{" + box.namespace + "}:";
+  await box.redis.set(box.lease, "other", "EX", 30);
+  const slot = slotKey("photos", at);
+  const key = prefix + "pending:done:state:" + slot;
+  await box.redis.set(key, "confirmed", "EX", 30);
+  expect(await first.acquire()).toBe(true);
+  expect(await next.acquire()).toBe(false);
+  expect(await first.cas(slot, undefined, "claimed", 30)).toBe(false);
+  expect(await first.read(slot)).toBe("confirmed");
+  await box.redis.expire(prefix + "community:writer", 0);
+  expect(await next.acquire()).toBe(true);
+  expect(await first.renew()).toBe(false);
+  expect(await first.cas("command:1", undefined, "claimed", 30)).toBe(false);
+  await first.release();
+  expect(await next.renew()).toBe(true);
+  expect(await next.cas("command:1", undefined, "claimed", 30)).toBe(true);
+  await next.release();
+  expect(await box.redis.get(box.lease)).toBe("other");
+  expect(await box.redis.get(key)).toBe("confirmed");
+});

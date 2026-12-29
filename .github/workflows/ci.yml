@@ -41,3 +41,4 @@ jobs:
       - run: bun run build
       - run: bun run check:discord
       - run: docker build -f gateway/Dockerfile .
+      - run: docker build -f community/Dockerfile .

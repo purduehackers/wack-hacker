@@ -10,8 +10,9 @@ import {
 } from "discord.js";
 
 import { guildId } from "../shared/access.ts";
+import { addressed, refreshAccess } from "../shared/discord-access.ts";
 import type { Origin } from "../shared/wire.ts";
-import { addressed, refreshAccess, type RequestData } from "./intake.ts";
+import type { RequestData } from "./intake.ts";
 import { social } from "./route.ts";
 import { before } from "./work.ts";
 
