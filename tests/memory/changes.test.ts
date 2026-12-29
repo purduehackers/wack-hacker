@@ -85,6 +85,7 @@ async function setup(cleanup: DisposableStack, request = statement) {
       id: proposed.record.id,
     };
     return {
+      refresh: () => memoryProposal(subject, entry, session.id, expiresAt),
       text: proposed.text,
       status: proposed.record.status,
       decide: (decision: Decision["decision"], actor = subject.owner) =>
@@ -102,6 +103,26 @@ async function setup(cleanup: DisposableStack, request = statement) {
     sourceCheck,
   };
 }
+
+test("an unavailable Discord source leaves the bound decision recoverable without granting access", async () => {
+  using cleanup = new DisposableStack();
+  const { card, approved, sourceCheck } = await setup(cleanup);
+  const change = await card({ ...approved, decision: "dispute" });
+  const read = spyOn(access, "discordRead").mockImplementation(async (_path, unavailable) => {
+    unavailable?.();
+    return {};
+  });
+  cleanup.defer(() => read.mockRestore());
+  sourceCheck.mockImplementationOnce((_scope, reader) => async () => {
+    await reader?.("/users/@me");
+    return false;
+  });
+  expect(await change.refresh()).toBe("unavailable");
+  expect(await change.issue()).toEqual({ status: "failed" });
+  expect(await change.refresh()).toMatchObject({ record: { status: "pending" } });
+  expect(await change.decide("approve")).toMatchObject({ value: { status: "authorized" } });
+  expect(await change.issue()).toMatchObject({ status: "confirmed" });
+});
 
 test("list requests cannot change knowledge or supply a reviewer", () => {
   const ref = { id: crypto.randomUUID(), revision: 1 };

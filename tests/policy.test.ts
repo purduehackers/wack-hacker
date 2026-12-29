@@ -370,6 +370,9 @@ test("bounded permission reads separate temporary unavailability from denial", a
   using cleanup = new DisposableStack();
   const read = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(new Response("", { status: 429, headers: { "Retry-After": "0.001" } }))
+    .mockResolvedValueOnce(
+      new Response("", { status: 429, headers: { "X-RateLimit-Reset-After": "0.001" } }),
+    )
     .mockResolvedValueOnce(Response.json({ id: bot }))
     .mockResolvedValueOnce(new Response("", { status: 403 }))
     .mockResolvedValueOnce(new Response("", { status: 429, headers: { "Retry-After": "10" } }))
@@ -381,14 +384,14 @@ test("bounded permission reads separate temporary unavailability from denial", a
     failures++;
   };
   expect(await discordRead("/users/@me", retry)).toEqual({ id: bot });
-  expect(read).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(3);
   expect(await discordRead("/users/@me", retry)).toEqual({});
   expect(failures).toBe(0);
   for (const count of [1, 2, 3]) {
     expect(await discordRead("/users/@me", retry)).toEqual({});
     expect(failures).toBe(count);
   }
-  expect(read).toHaveBeenCalledTimes(6);
+  expect(read).toHaveBeenCalledTimes(7);
 });
 
 function context(current: SessionAuthContext): DynamicContext {

@@ -74,6 +74,7 @@ export class Interactions {
   readonly #check: typeof recheckCapability;
   readonly #now: () => number;
   readonly #pollAt = new Map<string, number>();
+  readonly #submitting = new Set<string>();
 
   constructor(
     client: Client<true>,
@@ -115,6 +116,7 @@ export class Interactions {
 
   /** A fresh worker polls immediately. A visible card needs periodic source checks, not a busy loop. */
   waiting(job: Running) {
+    if (this.#submitting.has(job.source)) return true;
     return (
       !!job.progress?.blocked &&
       (this.#enabled(job) || this.#enabled(job, "organization.write")) &&
@@ -289,9 +291,18 @@ export class Interactions {
     const actor = button.user.id;
     if (
       !eligible(record, button, this.#now()) ||
-      (actor === job.owner) !== (record.review === "requester")
+      (actor === job.owner) !== (record.review === "requester") ||
+      this.#submitting.has(source)
     )
       return false;
+    // Polling during a decision can repeat authorization and cancel the same turn.
+    this.#submitting.add(source);
+    using _resume = {
+      [Symbol.dispose]: () => {
+        this.#submitting.delete(source);
+        this.#pollAt.delete(source);
+      },
+    };
     if (
       !(await this.#check(discordAuth(job), record.capability ?? "memory.review")) ||
       (actor !== job.owner &&
@@ -307,7 +318,6 @@ export class Interactions {
       !eligible(record, button, this.#now())
     )
       return false;
-    this.#pollAt.delete(source);
     const response = await contact(this.#config, {
       source,
       session,

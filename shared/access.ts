@@ -107,7 +107,7 @@ export async function discordRead(path: string, unavailable?: () => void): Promi
   )
     return {};
   const result = await Result.tryPromise(async (): Promise<unknown> => {
-    const signal = AbortSignal.timeout(4000);
+    const signal = AbortSignal.timeout(5500);
     const url = "https://discord.com/api/v10" + path;
     const options = {
       headers: { authorization: "Bot " + token },
@@ -116,10 +116,13 @@ export async function discordRead(path: string, unavailable?: () => void): Promi
       cache: "no-store",
     } as const;
     let response = await fetch(url, options);
-    const seconds = Number(response.headers.get("Retry-After"));
-    if (response.status === 429 && seconds > 0 && seconds <= 3) {
+    for (let attempt = 0; response.status === 429 && attempt < 3; attempt++) {
+      const seconds = Number(
+        response.headers.get("Retry-After") ?? response.headers.get("X-RateLimit-Reset-After"),
+      );
+      if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 4) break;
       await response.body?.cancel();
-      await setTimeout(Math.ceil(seconds * 1000), undefined, { signal });
+      await setTimeout(Math.ceil(seconds * 1000) + 50, undefined, { signal });
       response = await fetch(url, options);
     }
     if (response.status === 429 || response.status >= 500 || response.status === 408) {

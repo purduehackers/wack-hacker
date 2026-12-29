@@ -48,7 +48,7 @@ const proposal: Approval = {
 function eve() {
   const secret = crypto.randomUUID();
   const calls: Decision[] = [];
-  const state = { rejected: false };
+  const state = { rejected: false, wait: async () => {} };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -59,6 +59,7 @@ function eve() {
       const op = decision.safeParse(Result.isOk(raw) ? raw.value : {});
       if (!op.success) return new Response("Bad decision", { status: 400 });
       calls.push(op.data);
+      await state.wait();
       if (state.rejected) return Response.json({ kind: "rejected" });
       return Response.json({ kind: "pending", session: subject.session, turn: subject.turn });
     },
@@ -478,6 +479,44 @@ review("a late poll cannot publish a card for a turn that has retired", async ()
   await worker.sync(box.job, proposal, 1);
   expect(box.posts).toHaveLength(0);
 });
+
+for (const rejected of [false, true])
+  review(
+    "a pending button response pauses its source until Eve " + (rejected ? "rejects" : "accepts"),
+    async () => {
+      await using box = await fixture();
+      let now = Date.now();
+      const worker = new Interactions(
+        box.client,
+        box.settings,
+        box.ledger,
+        async () => true,
+        () => now,
+      );
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      using _resume = { [Symbol.dispose]: () => release.resolve() };
+      box.state.rejected = rejected;
+      box.state.wait = () => {
+        started.resolve();
+        return release.promise;
+      };
+      await worker.sync(box.job, { ...proposal, expiresAt: now + 60_000 }, 1);
+      const pending = worker.receive(click());
+      await started.promise;
+      now += 16_000;
+      expect(worker.waiting(box.job)).toBe(true);
+      expect(worker.waiting({ ...box.job, source: peer })).toBe(false);
+      expect(box.worker().waiting(box.job)).toBe(false);
+      await worker.receive(click(subject.owner, "deny"));
+      expect(box.calls).toHaveLength(1);
+      expect(worker.waiting(box.job)).toBe(true);
+      release.resolve();
+      await pending;
+      expect(worker.waiting(box.job)).toBe(false);
+      expect(box.edits).toHaveLength(Number(!rejected));
+    },
+  );
 
 async function operations(cleanup: DisposableStack) {
   const db = createClient({ url: "file::memory:" });

@@ -823,8 +823,8 @@ export class Discord {
       console.warn("Expired Discord delivery needs review", job.source);
       return "retire";
     }
-    if (job.phase === "received" || (job.phase === "running" && !job.organizer)) return "resume";
     if (job.phase === "running" && this.#interactions.waiting(job)) return "retry";
+    if (job.phase === "received" || (job.phase === "running" && !job.organizer)) return "resume";
     const [allowed, audience] = await Promise.all([
       this.#allowed(job),
       job.phase === "paint" && !job.artifacts ? this.#audience(job) : "allowed",

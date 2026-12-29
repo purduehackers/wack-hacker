@@ -4,7 +4,12 @@ import type { SessionInfo } from "eve/context";
 import type { Interaction } from "eve/events";
 import { z } from "zod";
 
-import { discordAuth, recheckCapability, sessionCapability } from "../../shared/access.ts";
+import {
+  discordAuth,
+  discordRead,
+  recheckCapability,
+  sessionCapability,
+} from "../../shared/access.ts";
 import type { MemoryHit } from "../../shared/memory.ts";
 import { publicProjectReview } from "../../shared/policy.ts";
 import { type Decision, subject, type Subject } from "../../shared/wire.ts";
@@ -97,8 +102,15 @@ export async function memoryProposal(
     existing.value.tool === "review_memory"
   )
     return { declined: existing.value };
-  const hit = await reviewTarget(scope, ref, restSourceCheck(scope));
+  let deferred = false;
+  const check = restSourceCheck(scope, (path) =>
+    discordRead(path, () => {
+      deferred = true;
+    }),
+  );
+  const hit = await reviewTarget(scope, ref, check);
   if (Result.isError(hit)) {
+    if (deferred) return unavailable;
     await store.invalidate(actionId(ids));
     return closed;
   }
