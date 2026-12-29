@@ -21,11 +21,11 @@ If a member gets a project and goes quiet, Wack offers one more invitation to in
 
 If someone introduces themselves before seeing a project, Wack remembers the post and skips the redundant invitation after the email decision. If they post during email setup, Wack goes straight to a conversation and still accepts the open form. After the match, further activity updates the existing DM quietly. Wack never posts on the member's behalf.
 
-A free-text answer uses Wack's configured model with the last six welcome turns and the member's current choices. The model has no organizer tools. Wack supplies project and event links. Buttons work if the model is unavailable.
+A free-text answer uses Wack's configured model with the last six welcome turns and the member's current choices. The model has no organizer tools. Wack supplies project and event links. Buttons work if the model is unavailable. After 30 free-text answers in one session, Wack stops calling the model and points to the buttons. If a turn fails, Wack asks the member to try again. A DM outside an active welcome gets at most one daily pointer to #introductions.
 
-For each recommendation, Wack reads up to 100 recent posts in the relevant channel. Eligible #ship posts come from people, have a discussion thread, link or attachment, and valid explanation, and are under 90 days old. Interest matches rank first, followed by invitations to participate and recency. A Purdue Hackers project write-up fills in when no project matches. Introductions must be under 30 days old. Both lookups skip the new member's own posts. No refresh job is necessary.
+For each recommendation, Wack reads up to 100 recent posts in the relevant channel. Each gateway shares one fetch per channel for five minutes. Eligible #ship posts come from people, have a discussion thread, link or attachment, and valid explanation, and are under 90 days old. Interest matches rank first, followed by invitations to participate and recency. A Purdue Hackers project write-up fills in when no project matches. Introductions must be under 30 days old. Both lookups skip the new member's own posts. No refresh job is necessary.
 
-Members can chat for seven days after joining. Typing `stop` or leaving the server ends the welcome conversation. Email preferences are managed separately. A welcome session has a random ID. Redis holds the active member mapping. Turso keeps the conversation and milestones after the mapping expires.
+Members can chat for seven days after joining. Typing `stop` or leaving the server ends the welcome conversation and deletes its transcript. Email preferences are managed separately. One session can request at most three setup links. A welcome session has a random ID. Redis holds the active member mapping. Turso keeps milestones indefinitely and conversation turns for 90 days. A daily job at 4 am Indiana time deletes older turns.
 
 ## Why these steps
 

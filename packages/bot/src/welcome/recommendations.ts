@@ -1,12 +1,19 @@
 /** @fileoverview Resolve current public project posts and published Hack Nights when someone asks. */
 
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@repo/shared/discord";
+import { messageOf, Transient } from "@repo/shared/errors";
 import { isOptedOut } from "@repo/shared/privacy";
 import type { RedisClient } from "@repo/shared/redis";
 import { sliceText } from "@repo/shared/text";
 import type { Choices } from "@repo/shared/welcome";
 import { Result } from "better-result";
-import { escapeMarkdown, PermissionFlagsBits, type GuildMember } from "discord.js";
+import {
+  escapeMarkdown,
+  PermissionFlagsBits,
+  type GuildMember,
+  type GuildTextBasedChannel,
+  type Message,
+} from "discord.js";
 
 import type { CmsClient, CmsSyncEvent } from "../integrations/cms.ts";
 import { websiteEvent } from "../schedules/website-event-sync.ts";
@@ -77,6 +84,29 @@ export function rankShips<T extends Ship>(
 
 type OptOut = Pick<RedisClient, "sismember">;
 
+const SNAPSHOT_MS = 5 * 60 * 1000;
+const snapshots = new Map<string, { expires: number; posts: Promise<Message[]> }>();
+
+async function snapshot(channel: GuildTextBasedChannel) {
+  const result = await Result.tryPromise({
+    try: async () => channel.messages.fetch({ limit: 100, cache: false }),
+    catch: (cause) => new Transient({ operation: "welcome.posts", detail: messageOf(cause) }),
+  });
+  if (Result.isOk(result)) return [...result.value.values()];
+  snapshots.delete(channel.id);
+  return [];
+}
+
+/** Share one fetch per channel across members so a wave of joins cannot exhaust rate limits. */
+function recentPosts(channel: GuildTextBasedChannel) {
+  const now = Date.now();
+  const cached = snapshots.get(channel.id);
+  if (cached && cached.expires > now) return cached.posts;
+  const loaded = snapshot(channel);
+  snapshots.set(channel.id, { expires: now + SNAPSHOT_MS, posts: loaded });
+  return loaded;
+}
+
 async function visiblePosts(member: GuildMember, channelId: string) {
   const channel = member.guild.channels.cache.get(channelId);
   if (
@@ -86,11 +116,8 @@ async function visiblePosts(member: GuildMember, channelId: string) {
       .has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])
   )
     return [];
-  const fetched = await Result.tryPromise(() =>
-    channel.messages.fetch({ limit: 100, cache: false }),
-  );
-  if (Result.isError(fetched)) return [];
-  return [...fetched.value.values()].filter(
+  const recent = await recentPosts(channel);
+  return recent.filter(
     (post) => !post.system && !post.webhookId && !post.author.bot && post.author.id !== member.id,
   );
 }

@@ -3,11 +3,17 @@ import { expect, test } from "bun:test";
 
 import { DISCORD_GUILD_ID } from "@repo/shared/discord";
 import { wireNull } from "@repo/shared/json";
-import { welcomeRequest, type WelcomeRecord, type WelcomeChat } from "@repo/shared/welcome";
+import {
+  milestone,
+  welcomeRequest,
+  type WelcomeRecord,
+  type WelcomeChat,
+} from "@repo/shared/welcome";
 import { panic, Result } from "better-result";
 import { DiscordAPIError, type MessageCreateOptions } from "discord.js";
 
-import { introductionActivity, participate, peerActivity } from "./activity.ts";
+import { introductionActivity, maybeCohort, participate, peerActivity } from "./activity.ts";
+import { welcomeAgent } from "./agent.ts";
 import { choose, initialChoices, nextStep, welcomeCard } from "./cards.ts";
 import { emailModal, requestEmail } from "./email.ts";
 import { nextHackNight, rankShips, rankIntroductions, evergreen } from "./recommendations.ts";
@@ -21,7 +27,13 @@ import {
   WEEK_MS,
   type WelcomeDeps,
 } from "./sessions.ts";
-import { advanceConversation, welcomeTurn, type WelcomeTurn, type SocialUpdate } from "./turn.ts";
+import {
+  advanceConversation,
+  CHAT_LIMIT,
+  welcomeTurn,
+  type WelcomeTurn,
+  type SocialUpdate,
+} from "./turn.ts";
 
 const user = "100000000000000000";
 const channel = "200000000000000000";
@@ -33,6 +45,7 @@ function fixture() {
   const sent: MessageCreateOptions[] = [];
   const calls: WelcomeChat[] = [];
   const requests: string[] = [];
+  const forgotten: string[] = [];
   const deps: WelcomeDeps = {
     async requestEmail(address) {
       requests.push(address);
@@ -53,6 +66,14 @@ function fixture() {
       async sismember() {
         return 0;
       },
+      async incrby(key, increment) {
+        const next = Number(data.get(key) ?? 0) + increment;
+        data.set(key, next);
+        return next;
+      },
+      async expire() {
+        return 1;
+      },
     },
     agent: {
       async answer(chat) {
@@ -66,6 +87,10 @@ function fixture() {
         expect(welcomeRequest.safeParse(event).success).toBe(true);
         records.push(event);
       },
+      async forget(session) {
+        forgotten.push(session);
+      },
+      async prune() {},
     },
   };
   const member = {
@@ -107,7 +132,7 @@ function fixture() {
       sent.push({ content: "finished" });
     },
   };
-  return { deps, sent, records, member, turn, calls, requests };
+  return { deps, sent, records, member, turn, calls, requests, forgotten, data };
 }
 
 test("new members see the welcome once after screening even on replay", async () => {
@@ -708,4 +733,108 @@ test("the reminder skips members who posted, stopped, left, or never answered", 
       return panic("unexpected reminder");
     });
   }
+});
+
+test("stopping deletes the transcript but keeps the anonymous milestones", async () => {
+  const { deps, member, turn, records, forgotten } = fixture();
+  await registerJoin(deps, member);
+  const session = (await readSession(deps.redis, user))?.session;
+  await welcomeTurn(deps, { ...turn, id: "stop", input: { via: "chat", text: "stop" } });
+  expect(forgotten).toHaveLength(1);
+  expect(forgotten[0]).toBe(session);
+  expect(records.at(-1)?.milestones).toEqual(["stopped"]);
+});
+
+test("one session can trigger at most three setup emails", async () => {
+  const { deps, turn, requests, data, sent } = await reachEmail();
+  deps.requestEmail = async (address) => {
+    requests.push(address);
+    return false;
+  };
+  const session = (await readSession(deps.redis, user))?.session;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    data.delete(`welcome:email:${session}`);
+    await welcomeTurn(deps, {
+      ...turn,
+      id: `email${attempt}`,
+      input: { via: "form", message, email: `person${attempt}@example.com` },
+    });
+  }
+  expect(requests).toHaveLength(3);
+  expect(sent.at(-1)?.content).toContain("a few tries already");
+});
+
+test("chat stops calling the model after the per-session limit", async () => {
+  const { deps, member, turn, calls, sent, data } = fixture();
+  await registerJoin(deps, member);
+  const session = (await readSession(deps.redis, user))?.session;
+  data.set(`welcome:chats:${session}`, CHAT_LIMIT);
+  await welcomeTurn(deps, { ...turn, id: "dm", input: { via: "chat", text: "hi" } });
+  expect(calls).toHaveLength(0);
+  expect(sent.at(-1)?.content).toContain("use the buttons below");
+});
+
+test("a failed turn tells the member to retry and releases the event", async () => {
+  const { deps, member, turn, data } = fixture();
+  await registerJoin(deps, member);
+  let failed = 0;
+  const broken: WelcomeTurn = {
+    ...turn,
+    deliver: async () => panic("discord unavailable"),
+    fail: async () => {
+      failed++;
+    },
+  };
+  await expect(welcomeTurn(deps, broken)).rejects.toBeDefined();
+  expect(failed).toBe(1);
+  expect(data.has(`welcome:event:${turn.id}`)).toBe(false);
+});
+
+test("an unexpected DM failure can retry, a blocked DM cannot", async () => {
+  const { deps, member, sent, records } = fixture();
+  await registerJoin(deps, { ...member, send: async () => panic("network") });
+  expect(records.at(-1)?.milestones).toEqual(["screened", "failed"]);
+  await sendWelcome(deps, member);
+  expect(sent).toHaveLength(1);
+});
+
+test("analytics writes retry only on transient failures", async () => {
+  const reporter = { emit: () => undefined, captureDefect: () => undefined };
+  const record: WelcomeRecord = {
+    kind: "record",
+    session: crypto.randomUUID(),
+    milestones: ["joined"],
+  };
+  for (const [status, expected] of [
+    [400, 1],
+    [503, 3],
+    [200, 1],
+  ] as const) {
+    let attempts = 0;
+    const agent = welcomeAgent("http://agent.test", "secret", reporter, {
+      backoff: [0, 0],
+      send: async () => {
+        attempts++;
+        return new Response(undefined, { status });
+      },
+    });
+    await agent.record(record);
+    expect(attempts).toBe(expected);
+  }
+});
+
+test("a record can carry every milestone", () => {
+  const all: WelcomeRecord = {
+    kind: "record",
+    session: crypto.randomUUID(),
+    milestones: [...milestone.options],
+  };
+  expect(welcomeRequest.safeParse(all).success).toBe(true);
+});
+
+test("only members who joined in the last two weeks need a Redis lookup", () => {
+  const now = Date.now();
+  expect(maybeCohort(now - WEEK_MS, now)).toBe(true);
+  expect(maybeCohort(now - WEEK_MS * 3, now)).toBe(false);
+  expect(maybeCohort(undefined, now)).toBe(true);
 });

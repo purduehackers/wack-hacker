@@ -53,7 +53,7 @@ export const milestone = z.enum([
 export const welcomeRecord = z.strictObject({
   kind: z.literal("record"),
   session,
-  milestones: z.array(milestone).max(5),
+  milestones: z.array(milestone).max(milestone.options.length),
   turn: z
     .strictObject({
       id: z.uuid(),
@@ -72,8 +72,23 @@ export const welcomeChat = z.strictObject({
   text: z.string().trim().min(1).max(4000),
 });
 
-export const welcomeRequest = z.discriminatedUnion("kind", [welcomeRecord, welcomeChat]);
+/** Delete a member's transcript after they stop or leave. Milestone counts stay anonymous. */
+export const welcomeForget = z.strictObject({ kind: z.literal("forget"), session });
+
+/** Delete transcripts older than the retention window. */
+export const welcomePrune = z.strictObject({ kind: z.literal("prune") });
+
+export const TRANSCRIPT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+export const welcomeRequest = z.discriminatedUnion("kind", [
+  welcomeRecord,
+  welcomeChat,
+  welcomeForget,
+  welcomePrune,
+]);
 export type WelcomeRecord = z.output<typeof welcomeRecord>;
 export type WelcomeChat = z.output<typeof welcomeChat>;
+export type WelcomeForget = z.output<typeof welcomeForget>;
+export type WelcomePrune = z.output<typeof welcomePrune>;
 export type WelcomeAnswer = z.output<typeof welcomeAnswer>;
 export type Milestone = z.output<typeof milestone>;

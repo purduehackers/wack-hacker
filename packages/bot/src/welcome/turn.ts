@@ -2,7 +2,7 @@
 
 import type { Transient } from "@repo/shared/errors";
 import type { Choices, Milestone, WelcomeRecord } from "@repo/shared/welcome";
-import { Result } from "better-result";
+import { panic, Result } from "better-result";
 import { escapeMarkdown } from "discord.js";
 
 import {
@@ -16,6 +16,7 @@ import {
 } from "./cards.ts";
 import { submitEmail } from "./email.ts";
 import {
+  countUp,
   endSession,
   readSession,
   saveSession,
@@ -37,7 +38,12 @@ export interface WelcomeTurn {
   recommend: (profile: Choices, step: Step) => Promise<Suggestion>;
   deliver: (card: ReturnType<typeof welcomeCard>, previous: string) => Promise<string>;
   finish?: (previous: string) => Promise<void>;
+  /** Tell the member to try again when the turn could not complete. */
+  fail?: () => Promise<void>;
 }
+
+/** Each free-text answer costs a model call, so the buttons take over after this many. */
+export const CHAT_LIMIT = 30;
 
 interface Answer {
   choices: Choices;
@@ -73,6 +79,12 @@ async function interpret(deps: WelcomeDeps, state: WelcomeSession, input: Input)
     const choices = choose(state.choices, input.key, input.values);
     return { choices, reply: "", text: input.values.join(", ") || input.key };
   }
+  if ((await countUp(deps.redis, `welcome:chats:${state.session}`, 604_800)) > CHAT_LIMIT)
+    return {
+      choices: state.choices,
+      reply: "i’ve chatted a lot this week!! use the buttons below to keep going :)",
+      text: input.text,
+    };
   const answer = await deps.agent.answer({
     kind: "chat",
     session: state.session,
@@ -119,12 +131,20 @@ function acceptsInput(state: WelcomeSession, input: Input) {
 /** Check the active card and any outstanding email form, once per Discord event. */
 export async function welcomeTurn(deps: WelcomeDeps, turn: WelcomeTurn) {
   const state = await readSession(deps.redis, turn.user);
-  if (!state || state.channel !== turn.channel) return;
+  if (!state || state.channel !== turn.channel || !acceptsInput(state, turn.input)) return;
+  const claim = `welcome:event:${turn.id}`;
+  if ((await deps.redis.set(claim, "1", { nx: true, ex: 604_800 })) !== "OK") return;
+  const outcome = await Result.tryPromise(() => completeTurn(deps, turn, state));
+  if (Result.isOk(outcome)) return;
+  // A replay of the same event may retry. The member sees a prompt instead of silence.
+  await deps.redis.del(claim);
+  await Result.tryPromise(async () => turn.fail?.());
+  panic("welcome turn failed", outcome.error);
+}
+
+async function completeTurn(deps: WelcomeDeps, turn: WelcomeTurn, state: WelcomeSession) {
   const { input } = turn;
   const before = nextStep(state.choices, state);
-  if (!acceptsInput(state, input)) return;
-  if ((await deps.redis.set(`welcome:event:${turn.id}`, "1", { nx: true, ex: 604_800 })) !== "OK")
-    return;
   if (input.via === "chat" && /^(?:stop|unsubscribe)[.!]?$/iu.test(input.text.trim())) {
     await endSession(deps, turn.user);
     await turn.finish?.(state.message);

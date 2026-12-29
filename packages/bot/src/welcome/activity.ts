@@ -125,6 +125,11 @@ export async function introductionActivity(
   }
 }
 
+/** Only members in their first two weeks can have a cohort. Unknown join times still check Redis. */
+export function maybeCohort(joined: number | null | undefined, at: number) {
+  return !joined || at - joined < WEEK_MS * 2;
+}
+
 /** Ignore bot, private and system traffic when measuring a new member's first week. */
 export async function welcomeActivity(
   deps: WelcomeDeps,
@@ -157,8 +162,15 @@ export async function welcomeActivity(
     if (parent.id === DISCORD_IDS.channels.SHIP) await peerActivity(deps, post);
     else await introductionActivity(deps, post, update);
   }
-  await participate(deps, message.author.id, message.createdTimestamp, false);
+  const at = message.createdTimestamp;
+  if (maybeCohort(message.member?.joinedTimestamp, at))
+    await participate(deps, message.author.id, at, false);
   const target = message.mentions.repliedUser;
-  if (target && !target.bot && target.id !== message.author.id)
-    await participate(deps, target.id, message.createdTimestamp, true);
+  if (
+    target &&
+    !target.bot &&
+    target.id !== message.author.id &&
+    maybeCohort(message.guild.members.cache.get(target.id)?.joinedTimestamp, at)
+  )
+    await participate(deps, target.id, at, true);
 }

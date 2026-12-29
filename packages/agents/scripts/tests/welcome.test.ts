@@ -7,7 +7,12 @@ import { buildDb, welcomeMilestones, welcomeTurns } from "@repo/shared/db";
 import type { WelcomeRecord } from "@repo/shared/welcome";
 
 import { welcomeResponse } from "../../agent/lib/welcome/chat.ts";
-import { recentWelcome, recordWelcome } from "../../agent/lib/welcome/store.ts";
+import {
+  forgetWelcome,
+  pruneWelcome,
+  recentWelcome,
+  recordWelcome,
+} from "../../agent/lib/welcome/store.ts";
 
 const clients: Client[] = [];
 afterEach(() => {
@@ -79,4 +84,29 @@ test("agent endpoint validates choices before recording or interpreting a DM", a
   );
   expect((await welcomeResponse(request(row("hey")), db)).status).toBe(200);
   expect(await db.select().from(welcomeTurns)).toHaveLength(1);
+});
+
+test("forget removes one session's transcript and prune removes old turns", async () => {
+  const db = await fixture();
+  await recordWelcome(db, row("old"), 1);
+  await recordWelcome(db, row("new"), 10);
+  const other = { ...row("someone else"), session: crypto.randomUUID() };
+  await recordWelcome(db, other, 10);
+  await pruneWelcome(db, 5);
+  expect((await db.select().from(welcomeTurns)).map((turn) => turn.input).sort()).toEqual([
+    "new",
+    "someone else",
+  ]);
+  await forgetWelcome(db, session);
+  expect((await db.select().from(welcomeTurns)).map((turn) => turn.input)).toEqual([
+    "someone else",
+  ]);
+  expect(await db.select().from(welcomeMilestones)).not.toHaveLength(0);
+  const request = (body: unknown) =>
+    new Request("http://localhost/discord/welcome", { method: "POST", body: JSON.stringify(body) });
+  expect(
+    (await welcomeResponse(request({ kind: "forget", session: other.session }), db)).status,
+  ).toBe(200);
+  expect(await db.select().from(welcomeTurns)).toHaveLength(0);
+  expect((await welcomeResponse(request({ kind: "prune" }), db)).status).toBe(200);
 });
