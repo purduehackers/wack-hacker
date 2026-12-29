@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
-import { addressed, control } from "../gateway/discord.ts";
+import { control } from "../gateway/controls.ts";
+import { addressed } from "../gateway/intake.ts";
 import { paint, retryable } from "../gateway/paint.ts";
 import { advance, command, decode, owned, type Running } from "../gateway/work.ts";
 import { address } from "../shared/wire.ts";
@@ -71,7 +72,7 @@ test("status never submits new work and cancellation requires the exact recorded
   expect(control("how’s it going?")).toBe("status");
   expect(control("please stop")).toBe("stop");
   expect(control("did Alex say stop?")).toBe("other");
-  expect(control("yes")).toBe("other");
+  expect(control("yes")).toBe("protected");
   expect(owned([task], task.thread, "another")).toHaveLength(0);
   expect(owned([task], "another", task.owner)).toHaveLength(0);
   expect(owned([task, task], task.thread, task.owner)).toHaveLength(2);
@@ -82,4 +83,26 @@ test("status never submits new work and cancellation requires the exact recorded
     turn: "turn-1",
     session: "session-a",
   });
+});
+
+test("an older projection or another turn can never replace a live progress receipt", () => {
+  const progress = { revision: 42, changes: 1, updatedAt: 1000, blocked: false, milestones: [] };
+  const live = { ...task, progress };
+  const pending = { kind: "pending", session: task.session, turn: task.turn, progress } as const;
+  expect(advance(live, { ...pending, progress: { ...progress, revision: 41 } })).toBe(live);
+  expect(advance(live, { ...pending, turn: "newer" })).toBe(live);
+  expect(advance(live, { ...pending, session: "other" })).toBe(live);
+  expect(
+    advance(live, {
+      kind: "answer",
+      text: "Stale answer",
+      progress: { ...progress, revision: 40 },
+    }),
+  ).toBe(live);
+  const final = advance(live, {
+    kind: "answer",
+    text: "One reply.",
+    progress: { ...progress, revision: 43 },
+  });
+  expect(final).toMatchObject({ phase: "paint", text: "One reply.", progress: { revision: 43 } });
 });

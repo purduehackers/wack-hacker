@@ -29,7 +29,12 @@ function fixture() {
     id: "100000000000000004",
     parentId: parent,
     guildId,
-    guild: { members: { fetch: async () => member, resolve: () => member } },
+    guild: {
+      members: {
+        fetch: async ({ user }: { user: string }) => ({ ...member, id: user }),
+        resolve: () => member,
+      },
+    },
     type: ChannelType.PublicThread,
     isThread: () => true,
     isSendable: () => true,
@@ -38,7 +43,13 @@ function fixture() {
     send: async (payload: MessageCreateOptions) => paints.push(payload),
   };
   Object.assign(client, { user: { id: bot } });
-  Object.assign(client.channels, { resolve: () => thread, fetch: async () => thread });
+  Object.assign(client.channels, {
+    resolve: () => thread,
+    fetch: async (id: string) =>
+      id === parent
+        ? { ...thread, id: parent, type: ChannelType.GuildText, isThread: () => false }
+        : thread,
+  });
   // Discord constructs messages internally. Use its runtime parser without opening a websocket.
   const message = Reflect.construct(Message, [
     client,

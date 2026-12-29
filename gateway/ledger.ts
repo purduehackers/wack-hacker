@@ -51,13 +51,40 @@ export class Ledger {
     await this.#apply("return redis.call('DEL', KEYS[1])");
   }
 
+  /** Branches and task summaries share the delivery lease and expire independently. */
+  async read(key: string): Promise<string | undefined> {
+    const result = await this.#run("return redis.call('GET', KEYS[3])", "state:" + key);
+    return z.string().safeParse(Result.isOk(result) ? result.value : false).data;
+  }
+
+  /** Compare the whole bounded record so concurrent conversations cannot lose an edge. */
+  async cas(key: string, expected: string | undefined, next: string, ttlSeconds: number) {
+    return this.#apply(
+      `local before = redis.call('GET', KEYS[3])
+       if (before or '') ~= ARGV[3] then return 0 end
+       redis.call('SET', KEYS[3], ARGV[4], 'EX', ARGV[5])
+       return 1`,
+      "state:" + key,
+      expected ?? "",
+      next,
+      String(ttlSeconds),
+    );
+  }
+
   /** A duplicate event must never replace a pending or completed reply. */
-  async admit(id: string, value: string): Promise<boolean> {
+  async admit(id: string, value: string, fragments: string[] = []): Promise<boolean> {
     return this.#apply(
       `if redis.call('EXISTS', KEYS[3]) == 1 then return 0 end
-       return redis.call('HSETNX', KEYS[2], ARGV[2], ARGV[3])`,
+       for i = 4, #ARGV do
+         if redis.call('HEXISTS', KEYS[2], ARGV[i]) == 1 or
+            redis.call('EXISTS', KEYS[2] .. ':done:' .. ARGV[i]) == 1 then return 0 end
+       end
+       if redis.call('HSETNX', KEYS[2], ARGV[2], ARGV[3]) == 0 then return 0 end
+       for i = 4, #ARGV do redis.call('SET', KEYS[2] .. ':done:' .. ARGV[i], 1, 'EX', 86400) end
+       return 1`,
       id,
       value,
+      ...fragments,
     );
   }
 

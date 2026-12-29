@@ -1,43 +1,75 @@
-/** @fileoverview Persist each boundary so daemon restarts resume the same work or final reply. */
+/** @fileoverview Persist each boundary so a restarted daemon resumes the same request or reply. */
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { progress } from "../shared/progress.ts";
 import { operation, response, subject } from "../shared/wire.ts";
+import type { Ledger } from "./ledger.ts";
 import type { Settings } from "./settings.ts";
 
-const base = subject
-  .omit({ thread: true, organizer: true })
-  .extend({ channel: z.string(), at: z.int() });
+const base = subject.omit({ thread: true, organizer: true }).extend({
+  channel: z.string(),
+  at: z.int(),
+  branch: z.string().optional(),
+});
+const request = base.extend({
+  reference: subject.shape.source.optional(),
+  fragments: z.array(subject.shape.source).max(11).optional(),
+  implicit: z.boolean().optional(),
+  ambiguous: z.boolean().optional(),
+});
+const destination = { thread: z.string(), organizer: z.boolean() };
+const snapshot = base.extend({
+  ...destination,
+  objective: z.string().max(80).optional(),
+  progress: progress.optional(),
+});
 export const work = z.discriminatedUnion("phase", [
-  base.extend({ phase: z.literal("received") }),
-  base.extend({
-    phase: z.literal("ready"),
-    thread: z.string(),
-    organizer: z.boolean(),
-    text: z.string(),
+  request.extend({
+    phase: z.literal("received"),
+    control: z.literal(["stop", "amend"]).optional(),
+    target: z
+      .strictObject({
+        source: z.string(),
+        session: z.string(),
+        turn: z.string().optional(),
+        revision: z.int(),
+      })
+      .optional(),
   }),
-  base.extend({
+  request.extend({
+    phase: z.literal("ready"),
+    ...destination,
+    objective: z.string(),
+  }),
+  snapshot.extend({
     phase: z.literal("running"),
-    thread: z.string(),
-    organizer: z.boolean(),
     session: z.string(),
+    accepted: z.int().optional(),
     turn: z.string().optional(),
   }),
-  base.extend({
+  snapshot.extend({
     phase: z.literal("paint"),
-    thread: z.string(),
-    organizer: z.boolean(),
     text: z.string(),
     attempt: z.int().optional(),
+    question: z.boolean().optional(),
   }),
 ]);
 export type Work = z.output<typeof work>;
+export type Received = Extract<Work, { phase: "received" }>;
+export type Ready = Extract<Work, { phase: "ready" }>;
 export type Running = Extract<Work, { phase: "running" }>;
+export type Final = Extract<Work, { phase: "paint" }>;
 
 /** Reject unreadable rows without substituting an identity or sending a new request. */
 export function decode(value: string) {
   const parsed = Result.try((): unknown => JSON.parse(value));
   return work.safeParse(Result.isOk(parsed) ? parsed.value : value);
+}
+
+/** Apply one ordering to pending jobs, even if Redis changes hash iteration order. */
+export function before(a: string, b: string) {
+  return a.padStart(20, "0") < b.padStart(20, "0");
 }
 
 /** Controls can target one request by its owner. Never select the last speaker in a channel. */
@@ -48,16 +80,31 @@ export function owned(records: Work[], thread: string, owner: string) {
   );
 }
 
+/** A correction must keep its original target even when a daemon restarts. */
+export function pin(job: Received, records: Work[]) {
+  const matches = owned(records, job.channel, job.owner);
+  const current = matches[0];
+  if (
+    matches.length === 1 &&
+    current &&
+    (!job.reference || job.reference === current.source) &&
+    before(current.source, job.source)
+  ) {
+    job.target = {
+      source: current.source,
+      session: current.session,
+      turn: current.turn,
+      revision: Math.max(current.accepted ?? 0, current.progress?.changes ?? 0),
+    };
+  }
+}
+
 /** Read the admitted session after a restart. A stale stop cannot reach the next turn. */
-export function command(
-  job: Extract<Work, { phase: "ready" | "running" }>,
-  stop = false,
-): z.output<typeof operation> {
-  const { source, parent, owner, thread, organizer } = job;
-  const scope = { source, parent, owner, thread, organizer };
-  if (job.phase === "ready") return { ...scope, action: "start", text: job.text };
-  if (stop && job.turn) return { ...scope, action: "stop", session: job.session, turn: job.turn };
-  return { ...scope, action: "read", session: job.session };
+export function command(job: Running, stop = false): z.output<typeof operation> {
+  const { source, parent, owner, thread, organizer, session } = job;
+  const scope = { source, parent, owner, thread, organizer, session };
+  if (stop && job.turn) return { ...scope, action: "stop", turn: job.turn };
+  return { ...scope, action: "read" };
 }
 
 /** A binding always points at the agent from the daemon's own deployment. */
@@ -80,18 +127,77 @@ export async function contact(config: Settings, body: z.output<typeof operation>
   });
 }
 
-/** Keep the owner and the destination immutable across polling and final delivery. */
-export function advance(
-  job: Extract<Work, { phase: "ready" | "running" }>,
-  result: z.output<typeof response>,
-): Work {
-  const { source, parent, owner, channel, thread, organizer, at } = job;
-  const target = { source, parent, owner, channel, thread, organizer, at };
-  if (result.kind === "pending")
-    return { ...target, phase: "running", session: result.session, turn: result.turn };
+/** Never regress a projection or replace a live turn with a late queue acknowledgement. */
+export function advance(job: Ready | Running, result: z.output<typeof response>): Work {
+  if (result.kind === "amended" || result.kind === "rejected") return job;
+  const prior = job.phase === "running" ? job.progress : undefined;
+  const state = result.kind === "lost" ? prior : (result.progress ?? prior);
+  if (prior && state && state.revision < prior.revision) return job;
+  const { source, parent, owner, channel, thread, organizer, at, branch, objective } = job;
+  const target = {
+    source,
+    parent,
+    owner,
+    channel,
+    thread,
+    organizer,
+    at,
+    branch,
+    objective,
+    progress: state,
+  };
+  if (result.kind === "pending") {
+    if (
+      job.phase === "running" &&
+      (job.session !== result.session || (job.turn && job.turn !== result.turn))
+    )
+      return job;
+    return {
+      ...target,
+      phase: "running",
+      session: result.session,
+      turn: result.turn,
+      accepted: job.phase === "running" ? job.accepted : undefined,
+    };
+  }
   const text =
     result.kind === "answer"
       ? result.text
       : "I couldn't recover the result. I won't repeat the request.";
   return { ...target, phase: "paint", text };
+}
+
+/** Keep a bounded receipt for status after delivery. Exclude answers, user text and session IDs. */
+export async function latest(ledger: Ledger, thread: string) {
+  const key = "task:" + thread;
+  const raw = await ledger.read(key);
+  const parsed = Result.try((): unknown => JSON.parse(raw ?? ""));
+  const task = snapshot.safeParse(Result.isOk(parsed) ? parsed.value : undefined).data;
+  return { key, raw, task };
+}
+
+/** A delayed acknowledgement cannot replace a newer completed task. */
+export async function remember(ledger: Ledger, job: Final) {
+  if (!job.objective) return;
+  const { key, raw, task } = await latest(ledger, job.thread);
+  if (task && !before(task.source, job.source)) return;
+  const { source, parent, owner, channel, thread, organizer, at, branch, objective, progress } =
+    job;
+  await ledger.cas(
+    key,
+    raw,
+    JSON.stringify({
+      source,
+      parent,
+      owner,
+      channel,
+      thread,
+      organizer,
+      at,
+      branch,
+      objective,
+      progress,
+    }),
+    1800,
+  );
 }

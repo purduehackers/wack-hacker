@@ -31,7 +31,7 @@ function fixture() {
     previous: new Ledger(client, namespace),
     next: new Ledger(client, namespace),
     async [Symbol.asyncDispose]() {
-      await client.del(lease, pending, receipt);
+      await client.del(lease, pending, receipt, pending + ":done:second", pending + ":done:third");
       client.close();
     },
   };
@@ -81,5 +81,23 @@ redisTest(
     expect(await client.ttl(box.receipt)).toBeGreaterThan(86_390);
     await next.release();
     expect(await next.renew()).toBe(false);
+  },
+);
+
+redisTest(
+  "a grouped delivery claims all source IDs atomically, including across restarts",
+  async () => {
+    await using box = fixture();
+    const { previous, next } = box;
+    expect(await previous.acquire()).toBe(true);
+    expect(await previous.admit("first", "group", ["second", "third"])).toBe(true);
+    await previous.release();
+    expect(await next.acquire()).toBe(true);
+    expect(await next.admit("second", "replayed")).toBe(false);
+    expect(await next.admit("fourth", "overlap", ["third"])).toBe(false);
+    expect(await next.entries()).toEqual([["first", "group"]]);
+    expect(await next.finish("first", "group")).toBe(true);
+    expect(await next.admit("third", "replayed")).toBe(false);
+    await next.release();
   },
 );

@@ -1,49 +1,55 @@
-/** @fileoverview A single daemon owns threads, typing, reactions and terminal replies. */
+/** @fileoverview One daemon owns Discord. Only the requester controls a live Eve turn. */
+import type { LanguageModel } from "ai";
 import { Result } from "better-result";
-import { ChannelType, type Client, type Message, PermissionFlagsBits } from "discord.js";
+import { DiscordAPIError, ChannelType, type Client, type Message } from "discord.js";
 
-import { guildId } from "../shared/access.ts";
+import { evidence } from "./context.ts";
+import { control, status } from "./controls.ts";
+import { modes } from "./features.ts";
+import { access, Intake, loadRequest, type RequestData } from "./intake.ts";
 import type { Ledger } from "./ledger.ts";
 import { paint, retryable } from "./paint.ts";
-import { route } from "./route.ts";
+import { Relationships, type Branch } from "./relationships.ts";
+import { inlineRequested, route, social, needsWork, type Decision } from "./route.ts";
 import type { Settings } from "./settings.ts";
-import { advance, command, contact, decode, owned, type Work } from "./work.ts";
+import {
+  advance,
+  before,
+  command,
+  contact,
+  decode,
+  latest,
+  pin,
+  remember,
+  type Work,
+  type Received,
+  type Ready,
+  type Running,
+  type Final,
+} from "./work.ts";
 
 const organizerRole = "1012751663322382438";
-type Received = Extract<Work, { phase: "received" }>;
-type Final = Extract<Work, { phase: "paint" }>;
+const separate = /^(?:new (?:task|request)|independently|also |another |separate(?:ly)?\b)/iu;
 
-/** Only an actual mention or a direct reply to this bot can activate the gateway. */
-export function addressed(content: string, bot: string, mentioned: boolean, replyAuthor?: string) {
-  if (replyAuthor === bot) return true;
-  const direct = content.trimStart();
-  return mentioned && (direct.startsWith("<@" + bot + ">") || direct.startsWith("<@!" + bot + ">"));
+function unavailable(cause: unknown) {
+  return cause instanceof DiscordAPIError && (cause.status === 403 || cause.status === 404);
 }
 
-function directedAt(message: Message, bot: string) {
-  return addressed(
-    message.content,
-    bot,
-    message.mentions.users.has(bot),
-    message.mentions.repliedUser?.id,
-  );
-}
-
-/** Never ask Eve to interpret a status check or a stop as a new task. */
-export function control(text: string) {
-  if (/^(?:please )?(?:stop|cancel|abort)(?: (?:it|this|now|please))?[.!? ]*$/iu.test(text))
-    return "stop";
-  if (
-    /^(?:status|any updates?|how(?:'s|’s| is) it going|are you (?:done|still working))[.!? ]*$/iu.test(
-      text,
-    )
-  )
-    return "status";
-  return "other";
-}
-
-function answer(job: Received, text: string): Final {
-  return { ...job, phase: "paint", organizer: false, thread: job.channel, text };
+function answer(job: Received, text: string, question = false): Final {
+  const { parent, owner, channel, at, source, branch } = job;
+  return {
+    parent,
+    owner,
+    channel,
+    at,
+    source,
+    branch,
+    phase: "paint",
+    organizer: false,
+    thread: channel,
+    text,
+    question,
+  };
 }
 
 /** Bind a thread to the original message, including when a create acknowledgement was lost. */
@@ -52,11 +58,14 @@ async function promote(message: Message<true>, name: string) {
   if (message.hasThread && message.thread) return message.thread;
   const created = await Result.tryPromise(() => message.startThread({ name }));
   if (Result.isOk(created)) return created.value;
-  const existing = await Result.tryPromise(() => message.guild.channels.fetch(message.id));
+  const existing = await Result.tryPromise(() =>
+    message.guild.channels.fetch(message.id, { force: true }),
+  );
   if (
     Result.isOk(existing) &&
-    existing.value?.isThread() &&
-    existing.value.parentId === message.channelId
+    existing.value?.type === ChannelType.PublicThread &&
+    existing.value.parentId === message.channelId &&
+    existing.value.id === message.id
   )
     return existing.value;
   return message.channel;
@@ -67,39 +76,32 @@ export class Discord {
   readonly #client: Client<true>;
   readonly #config: Settings;
   readonly #ledger: Ledger;
+  readonly #model: LanguageModel | undefined;
+  readonly #paths: Relationships;
+  readonly #intake: Intake;
+  readonly #changing = new Set<string>();
   readonly #busy = new Set<string>();
   readonly #typing = new Map<string, number>();
 
-  constructor(client: Client<true>, config: Settings, ledger: Ledger) {
+  constructor(client: Client<true>, config: Settings, ledger: Ledger, model?: LanguageModel) {
     this.#client = client;
     this.#config = config;
     this.#ledger = ledger;
+    this.#model = model;
+    this.#paths = new Relationships(ledger);
+    this.#intake = new Intake(config, this.#paths);
   }
 
   async receive(message: Message) {
-    if (
-      !message.inGuild() ||
-      message.guildId !== guildId ||
-      message.author.bot ||
-      message.webhookId
-    )
-      return;
-    const channel = message.channel;
-    if (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.PublicThread) return;
-    const parent = channel.isThread() ? channel.parentId : channel.id;
-    if (!parent || !this.#config.DISCORD_CHANNEL_IDS.includes(parent)) return;
-    const bot = this.#client.user.id;
-    if (!directedAt(message, bot)) return;
-    const job: Received = {
-      source: message.id,
-      channel: channel.id,
-      owner: message.author.id,
-      parent,
-      phase: "received",
-      at: Date.now(),
-    };
+    const job = await this.#intake.receive(message);
+    if (job === "ignore") return;
+    if (job.channel !== job.parent && job.control)
+      pin(
+        job,
+        (await this.#pending()).map((entry) => entry.job),
+      );
     const raw = JSON.stringify(job);
-    if (await this.#ledger.admit(job.source, raw)) await this.#handle(job, raw);
+    if (await this.#ledger.admit(job.source, raw, job.fragments)) await this.#handle(job, raw);
   }
 
   async #pending() {
@@ -124,127 +126,327 @@ export class Discord {
     if (Result.isError(result)) console.warn("Discord operation deferred");
   }
 
-  async #control(job: Received, stop: boolean) {
-    const matches = owned(
-      (await this.#pending()).map((entry) => entry.job),
-      job.channel,
-      job.owner,
-    );
-    const current = matches[0];
+  #flags(parent: string) {
+    return modes(this.#config.WACK_CONVERSATION, parent);
+  }
+
+  async #status(job: Received, text: string, live?: Running | Ready) {
+    const task = live ?? (await latest(this.#ledger, job.channel)).task;
     if (
-      !current ||
-      matches.length !== 1 ||
-      current.source.padStart(20, "0") >= job.source.padStart(20, "0")
+      !task ||
+      task.thread !== job.channel ||
+      task.parent !== job.parent ||
+      !before(task.source, job.source)
     )
-      return answer(job, "I couldn't identify a single active request of yours here.");
-    if (!stop)
       return answer(
         job,
-        current.turn
-          ? "Your request was still running at my last check."
-          : "I've received your request. It's waiting to run.",
+        /email|sent|send/iu.test(text)
+          ? "I can't confirm it was sent."
+          : "I can't verify a task here.",
       );
-    if (!current.turn) return answer(job, "I don't have a running turn to stop yet.");
-    const result = await contact(this.#config, command(current, true));
-    const sent =
-      Result.isOk(result) &&
-      result.value.success &&
-      result.value.data.kind === "pending" &&
-      result.value.data.turn === current.turn;
-    return answer(job, sent ? "I requested a stop." : "I couldn't confirm a stop.");
+    const allowed = await this.#allowed(task);
+    if (Result.isError(allowed) || !allowed.value)
+      return answer(job, "I can't verify a task here.");
+    const progress =
+      this.#flags(job.parent).milestones === "live" && "progress" in task
+        ? task.progress
+        : undefined;
+    return answer(job, status({ ...task, done: !live, progress }, "public", text));
+  }
+
+  async #change(job: Received, data: RequestData, stop: boolean, live?: Running) {
+    const target = job.target;
+    if (live && job.owner !== live.owner) {
+      const suggestion = data.inputs[0];
+      if (!stop && suggestion && job.branch && this.#flags(job.parent).context === "live")
+        await this.#paths.record(suggestion, job.branch, { suggestion: true });
+      return answer(
+        job,
+        stop
+          ? "Only the requester can stop this task."
+          : "I'll leave that as a suggestion. The requester can confirm the change.",
+      );
+    }
+    if (
+      !target ||
+      !live ||
+      live.source !== target.source ||
+      (target.turn && live.turn !== target.turn) ||
+      live.session !== target.session
+    )
+      return answer(job, "I couldn't identify the original running turn. I left the task alone.");
+    const allowed = await this.#allowed(live);
+    if (Result.isError(allowed) || !allowed.value)
+      return answer(job, "I can't verify access to this task.");
+    if (!stop && (live.progress?.blocked || data.files.length || data.text.length > 2000))
+      return answer(
+        job,
+        "I can't apply that change to this task. Check the current request first.",
+      );
+    if (this.#changing.has(live.source)) return "retry" as const;
+    this.#changing.add(live.source);
+    const result = await Result.tryPromise(() =>
+      this.#mutate(job, data.text, live, stop, target.revision),
+    );
+    this.#changing.delete(live.source);
+    return Result.isOk(result) ? result.value : ("retry" as const);
+  }
+
+  /** A start receipt has a session ID. A control must also obtain the turn bound to that source. */
+  async #target(live: Running) {
+    if (live.turn) return command(live, true);
+    const read = command(live);
+    const result = await contact(this.#config, read);
+    if (Result.isError(result) || !result.value.success) return read;
+    const next = advance(live, result.value.data);
+    return next.phase === "running" ? command(next, true) : read;
+  }
+
+  async #mutate(job: Received, text: string, live: Running, stop: boolean, revision: number) {
+    const op = await this.#target(live);
+    if (op.action !== "stop" || !(await this.#ledger.renew())) return "retry" as const;
+    const result = await contact(
+      this.#config,
+      stop
+        ? op
+        : {
+            ...op,
+            action: "amend",
+            actor: job.owner,
+            correction: job.source,
+            revision,
+            text,
+          },
+    );
+    if (Result.isError(result) || !result.value.success) return "retry" as const;
+    const receipt = result.value.data;
+    if (stop) {
+      const accepted =
+        receipt.kind === "pending" && receipt.turn === op.turn && receipt.session === live.session;
+      return answer(job, accepted ? "I requested a stop." : "I couldn't confirm a stop.");
+    }
+    if (receipt.kind !== "amended" || receipt.revision !== revision + 1)
+      return answer(job, "I couldn't apply that change to the original task.");
+    const row = (await this.#pending()).find((item) => item.job.source === live.source);
+    if (
+      row?.job.phase === "running" &&
+      row.job.turn === live.turn &&
+      (row.job.accepted ?? 0) < receipt.revision
+    )
+      await this.#ledger.replace(
+        live.source,
+        row.raw,
+        JSON.stringify({ ...row.job, accepted: receipt.revision }),
+      );
+    return answer(job, "I saved that change for the next step.");
+  }
+
+  async #record(job: Received, data: RequestData) {
+    let branch: Branch | undefined;
+    if (job.branch && this.#flags(job.parent).context === "live") {
+      for (const item of data.inputs) {
+        branch = await this.#paths.record(item, job.branch);
+        if (!branch) break;
+      }
+    }
+    return branch;
+  }
+
+  async #redirect(job: Received, thread: string) {
+    const allowed = await this.#allowed({ ...job, thread, organizer: false });
+    return Result.isOk(allowed) && allowed.value
+      ? answer(job, "Let's keep this in <#" + thread + ">.")
+      : ("ignore" as const);
+  }
+
+  async #decide(
+    job: Received,
+    data: RequestData,
+    branch: Branch | undefined,
+    active: boolean,
+  ): Promise<Decision> {
+    const flags = this.#flags(job.parent);
+    const inThread = job.channel !== job.parent;
+    if (flags.inline !== "live" && !data.files.length) {
+      const local = social(data.text);
+      if (local.kind !== "decide") return local;
+      if (!inThread && !needsWork(data.text)) return { kind: "silent" };
+    }
+    if (data.files.length || flags.inline !== "live" || (active && separate.test(data.text)))
+      return {
+        kind: "work",
+        title: data.files.length ? "Review attachments" : "Project discussion",
+      };
+    const context =
+      branch && (!inThread || active || inlineRequested(data.text))
+        ? await evidence(this.#client, job, branch.refs, data.text)
+        : "";
+    return route(data.text, this.#model, {
+      context,
+      speaker: job.owner,
+      thread: inThread && !active,
+      social: flags.social === "live",
+      onUsage: ({ input, output }) => console.info("Discord router tokens", { input, output }),
+    });
+  }
+
+  async #work(job: Received, data: RequestData, title: string, branch?: Branch) {
+    const { parent, source, channel, owner, at, reference, fragments, implicit } = job;
+    const request = {
+      parent,
+      source,
+      channel,
+      owner,
+      at,
+      reference,
+      fragments,
+      implicit,
+      branch: job.branch,
+      phase: "ready" as const,
+      objective: title,
+    };
+    const organizer =
+      this.#config.ORGANIZER_CHANNEL_IDS.includes(parent) &&
+      data.member.roles.cache.has(organizerRole);
+    if (job.channel !== parent) return { ...request, organizer, thread: channel };
+    if (inlineRequested(data.text))
+      return answer(
+        job,
+        "I need a thread for that. Start one on your message and mention me there.",
+      );
+    if (branch) {
+      const winner = await this.#paths.reserve(parent, branch.id, source);
+      if (winner !== source) return "retry" as const;
+    }
+    const thread = await promote(data.message, title);
+    if (
+      thread.type !== ChannelType.PublicThread ||
+      thread.parentId !== parent ||
+      thread.id !== source
+    ) {
+      if (branch) await this.#paths.release(parent, branch.id, source);
+      return answer(
+        job,
+        "I couldn't open a thread. Start one on your message and mention me there.",
+      );
+    }
+    if (branch && !(await this.#paths.promote(parent, branch.id, source, thread.id)))
+      return "retry" as const;
+    return { ...request, organizer, thread: thread.id };
   }
 
   async #prepare(job: Received) {
-    return Result.tryPromise(async () => {
-      const channel = await this.#client.channels.fetch(job.channel);
-      if (
-        !channel ||
-        !(channel.type === ChannelType.GuildText || channel.isThread()) ||
-        channel.guildId !== guildId
+    const loaded = await loadRequest(this.#client, job);
+    if (Result.isError(loaded))
+      return unavailable(loaded.error.cause) ? ("ignore" as const) : ("retry" as const);
+    const data = loaded.value;
+    if (data === "ignore") return data;
+    const { text } = data;
+    const action = control(text);
+    const flags = this.#flags(job.parent);
+    if (action !== "other" && flags.followups !== "live") return "ignore" as const;
+    if (action === "protected")
+      return answer(job, "That can't authorize or retry an action. I left the task alone.");
+    if (job.ambiguous)
+      return answer(job, "Which conversation do you mean? Reply to the message I should use.");
+    const pending = await this.#pending();
+    if (!pending.some((entry) => entry.job.source === job.source)) return "retry" as const;
+    const records = pending
+      .map((entry) => entry.job)
+      .filter((item) => before(item.source, job.source));
+    const live = records.find(
+      (item): item is Running => item.phase === "running" && item.thread === job.channel,
+    );
+    const queued = records.find(
+      (item): item is Ready => item.phase === "ready" && item.thread === job.channel,
+    );
+    if (action === "status") return this.#status(job, text, live ?? queued);
+    if (action === "stop") return this.#change(job, data, true, live);
+    if (action === "amend" && job.channel !== job.parent)
+      return this.#change(job, data, false, live);
+    if (
+      job.branch &&
+      records.some(
+        (item) =>
+          item.branch === job.branch && (item.phase === "received" || item.phase === "paint"),
       )
-        return "ignore" as const;
-      const message = await channel.messages.fetch({ message: job.source, force: true });
-      if (
-        message.author.id !== job.owner ||
-        message.author.bot ||
-        !directedAt(message, this.#client.user.id)
-      )
-        return "ignore" as const;
-      const id = this.#client.user.id;
-      const content = message.content.trimStart();
-      const mention = ["<@" + id + ">", "<@!" + id + ">"].find((token) =>
-        content.startsWith(token),
-      );
-      const text = content.slice(mention?.length ?? 0).trim();
-      if (message.attachments.size)
-        return answer(
-          job,
-          "I can't open Discord uploads here yet. Paste the relevant text and I'll work from that.",
-        );
-      if (channel.isThread() && control(text) !== "other")
-        return this.#control(job, control(text) === "stop");
-      let thread = channel;
-      if (!channel.isThread()) {
-        const decision = await route(text);
-        if (!(await this.#ledger.renew())) return "retry" as const;
-        if (decision.kind === "silent") return "ignore" as const;
-        if (decision.kind === "react") {
-          await message.react(decision.emoji);
-          return "ignore" as const;
-        }
-        if (decision.kind !== "work") return answer(job, decision.text);
-        const created = await promote(message, decision.title);
-        if (!created.isThread())
-          return answer(
-            job,
-            "I couldn't open a thread. Start one on your message and mention me there.",
-          );
-        thread = created;
-      }
-      if (!text) return answer(job, "Yep, I'm here.");
-      const member = await thread.guild.members.fetch({ user: job.owner, force: true });
-      const organizer =
-        member.roles.cache.has(organizerRole) &&
-        this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent);
-      return { ...job, phase: "ready" as const, thread: thread.id, organizer, text };
-    });
+    )
+      return "retry" as const;
+    if (text.length > 6000)
+      return answer(job, "That request is too long. Send up to 6,000 characters at a time.");
+    return this.#respond(job, data, live);
   }
 
-  async #allowed(job: Exclude<Work, Received>) {
-    return Result.tryPromise(async () => {
-      const target = await this.#client.channels.fetch(job.thread);
-      if (
-        !target ||
-        (target.type !== ChannelType.GuildText && !target.isThread()) ||
-        target.guildId !== guildId
-      )
-        return false;
-      if ((target.isThread() ? target.parentId : target.id) !== job.parent) return false;
-      const current = await target.guild.members.fetch({ user: job.owner, force: true });
-      if (!target.permissionsFor(current).has(PermissionFlagsBits.ViewChannel)) return false;
-      return (
-        !job.organizer ||
-        (this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent) &&
-          current.roles.cache.has(organizerRole))
-      );
-    });
+  async #respond(job: Received, data: RequestData, live?: Running) {
+    const flags = this.#flags(job.parent);
+    const { text, message } = data;
+    const branch = await this.#record(job, data);
+    if (job.branch && flags.context === "live" && !branch) return "retry" as const;
+    if (branch?.reservation === job.source && flags.threading === "live")
+      return this.#work(job, data, "Project discussion", branch);
+    if (branch?.thread && job.channel === job.parent) {
+      return this.#redirect(job, branch.thread);
+    }
+    const decision = await this.#decide(job, data, branch, !!live);
+    if (!(await this.#ledger.renew())) return "retry" as const;
+    if (decision.kind === "silent") return "ignore" as const;
+    if (decision.kind === "react") {
+      if (flags.social === "live") await message.react(decision.emoji);
+      return "ignore" as const;
+    }
+    if (decision.kind !== "work")
+      return flags.inline === "live"
+        ? answer(job, decision.text, decision.kind === "clarify" || decision.text.endsWith("?"))
+        : ("ignore" as const);
+    if (flags.threading !== "live") return "ignore" as const;
+    if (live && !separate.test(text))
+      return answer(job, "Is that a separate task or a change to the current one?", true);
+    return this.#work(job, data, decision.title, branch);
+  }
+  async #allowed(job: { thread: string; parent: string; owner: string; organizer: boolean }) {
+    const result = await access(this.#client, job.thread, job.parent, job.owner);
+    return result.map(
+      (value) =>
+        value !== "ignore" &&
+        (!job.organizer ||
+          (this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent) &&
+            value.member.roles.cache.has(organizerRole))),
+    );
   }
 
   async #post(job: Final, raw: string) {
-    return Result.tryPromise(async () => {
-      const target = await this.#client.channels.fetch(job.thread);
-      if (!target?.isSendable()) return;
-      const stamp = job.attempt ?? Date.now();
-      if (!retryable(stamp, Date.now())) return;
-      const saved = JSON.stringify({ ...job, attempt: stamp });
-      if (!(await this.#ledger.replace(job.source, raw, saved))) return;
-      await target.send(paint(job.text, job.source, job.channel === job.thread));
-      await this.#ledger.finish(job.source, saved);
-      this.#typing.delete(job.source);
-    });
+    const lookup = await Result.tryPromise(() => this.#client.channels.fetch(job.thread));
+    if (Result.isError(lookup)) return;
+    const target = lookup.value;
+    if (!target?.isSendable()) return;
+    const stamp = job.attempt ?? Date.now();
+    if (!retryable(stamp, Date.now())) return;
+    const saved = JSON.stringify({ ...job, attempt: stamp });
+    if (!(await this.#ledger.replace(job.source, raw, saved))) return;
+    const post = await target.send(paint(job.text, job.source, job.channel === job.thread));
+    if (post.id && job.branch && this.#flags(job.parent).context === "live") {
+      await this.#paths.record(
+        {
+          parent: job.parent,
+          channel: job.thread,
+          owner: this.#client.user.id,
+          at: Date.now(),
+          source: post.id,
+          reference: job.source,
+          direct: false,
+          text: "",
+        },
+        job.branch,
+        { bot: true, question: job.question ?? false },
+      );
+    }
+    await remember(this.#ledger, job);
+    await this.#ledger.finish(job.source, saved);
+    this.#typing.delete(job.source);
+    console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
   }
 
-  async #indicate(job: Extract<Work, { phase: "ready" | "running" }>) {
+  async #indicate(job: Ready | Running) {
     if (Date.now() - (this.#typing.get(job.source) ?? 0) > 8000) {
       this.#typing.set(job.source, Date.now());
       await Result.tryPromise(async () => {
@@ -255,9 +457,8 @@ export class Discord {
   }
 
   async #admit(job: Received, raw: string) {
-    const preparation = await this.#prepare(job);
-    if (Result.isError(preparation) || preparation.value === "retry") return;
-    const next = preparation.value;
+    const next = await this.#prepare(job);
+    if (next === "retry") return;
     if (next === "ignore") {
       await this.#ledger.finish(job.source, raw);
       return;
@@ -266,18 +467,74 @@ export class Discord {
     if (await this.#ledger.replace(job.source, raw, saved)) await this.#step(next, saved);
   }
 
-  async #step(job: Work, raw: string): Promise<void> {
-    if (!(await this.#ledger.renew())) return;
-    if (!this.#config.DISCORD_CHANNEL_IDS.includes(job.parent)) {
-      this.#typing.delete(job.source);
-      await this.#ledger.finish(job.source, raw);
-      return;
+  async #start(job: Ready, raw: string) {
+    const pending = await this.#pending();
+    if (
+      !pending.some((entry) => entry.raw === raw) ||
+      pending.some(
+        ({ job: item }) =>
+          (item.phase === "received" ? item.channel : item.thread) === job.thread &&
+          (item.phase === "running" || before(item.source, job.source)),
+      )
+    )
+      return "retry" as const;
+    const loaded = await loadRequest(this.#client, job);
+    if (Result.isError(loaded)) {
+      if (unavailable(loaded.error.cause)) await this.#ledger.finish(job.source, raw);
+      return "retry" as const;
     }
+    const data = loaded.value;
+    if (data === "ignore" || data.text.length > 6000 || (!data.text && !data.files.length)) {
+      await this.#ledger.finish(job.source, raw);
+      return "retry" as const;
+    }
+    const { source, owner, parent, thread, organizer } = job;
+    const branch =
+      job.branch && this.#flags(parent).context === "live"
+        ? await this.#paths.get(parent, job.branch)
+        : undefined;
+    const context = branch ? await evidence(this.#client, job, branch.refs, data.text) : "";
+    if (!(await this.#ledger.renew())) return "retry" as const;
+    await this.#indicate(job);
+    return contact(this.#config, {
+      action: "start",
+      source,
+      owner,
+      parent,
+      thread,
+      organizer,
+      text: data.text || "Review the attached files.",
+      evidence: context,
+      files: data.files,
+    });
+  }
+
+  async #delivery(job: Work) {
+    const flags = this.#flags(job.parent);
+    if (
+      !this.#config.DISCORD_CHANNEL_IDS.includes(job.parent) ||
+      !Object.values(flags).includes("live") ||
+      (job.phase === "ready" && flags.threading !== "live")
+    )
+      return "retire";
     if (
       Date.now() - job.at > 30 * 60_000 ||
       (job.phase === "paint" && job.attempt && !retryable(job.attempt, Date.now()))
     ) {
       console.warn("Expired Discord delivery needs review", job.source);
+      return "retire";
+    }
+    if (job.phase === "received" || job.phase === "running") return "resume";
+    const allowed = await this.#allowed(job);
+    if (Result.isError(allowed)) return unavailable(allowed.error.cause) ? "retire" : "retry";
+    return allowed.value ? "resume" : "retire";
+  }
+
+  async #step(job: Work, raw: string): Promise<void> {
+    if (!(await this.#ledger.renew())) return;
+    const delivery = await this.#delivery(job);
+    if (delivery === "retry") return;
+    if (delivery === "retire") {
       this.#typing.delete(job.source);
       await this.#ledger.finish(job.source, raw);
       return;
@@ -286,23 +543,17 @@ export class Discord {
       await this.#admit(job, raw);
       return;
     }
-    if (job.phase !== "running") {
-      const access = await this.#allowed(job);
-      if (Result.isError(access)) return;
-      if (!access.value) {
-        this.#typing.delete(job.source);
-        await this.#ledger.finish(job.source, raw);
-        return;
-      }
-    }
     if (job.phase === "paint") {
-      const output = await this.#post(job, raw);
-      if (Result.isError(output)) console.warn("Discord reply needs retry", job.source);
+      await this.#post(job, raw);
       return;
     }
-    await this.#indicate(job);
-    const result = await contact(this.#config, command(job));
-    if (Result.isError(result) || !result.value.success) return;
+    if (job.phase === "running" && this.#changing.has(job.source)) return;
+    if (job.phase === "running") await this.#indicate(job);
+    const result =
+      job.phase === "ready"
+        ? await this.#start(job, raw)
+        : await contact(this.#config, command(job));
+    if (result === "retry" || Result.isError(result) || !result.value.success) return;
     const next = advance(job, result.value.data);
     const saved = JSON.stringify(next);
     if (

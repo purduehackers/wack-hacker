@@ -1,0 +1,19 @@
+import { z } from "zod";
+
+/** Only these categories can cross the boundary. Provider text stays in the session. */
+export const progress = z.strictObject({
+  revision: z.int().nonnegative(),
+  updatedAt: z.int().nonnegative(),
+  changes: z.int().nonnegative(),
+  blocked: z.boolean(),
+  milestones: z
+    .array(
+      z.strictObject({
+        activity: z.enum(["cms", "discord", "workspace", "tool"]),
+        state: z.enum(["planned", "started", "attempted", "confirmed", "failed", "unknown"]),
+        at: z.int().nonnegative(),
+      }),
+    )
+    .max(12),
+});
+export type Progress = z.output<typeof progress>;

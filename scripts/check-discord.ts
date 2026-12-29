@@ -15,6 +15,7 @@ const result = await Result.tryPromise(async () => {
   }
   await symlink(join(root, "node_modules"), join(cwd, "node_modules"), "dir");
   await cp(join(import.meta.dir, "agent.ts"), join(cwd, "agent/agent.ts"));
+  await cp(join(import.meta.dir, "tools/probe.ts"), join(cwd, "agent/tools/probe.ts"));
   for (const file of ["discord.eval.ts", "evals.config.ts"]) {
     await cp(join(import.meta.dir, file), join(cwd, "evals", file));
   }

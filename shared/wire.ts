@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { file } from "./attachments.ts";
+import { progress } from "./progress.ts";
 import values from "./wire-values.json" with { type: "json" };
 
 /** An explicit JSON null clears a field when omission would retain the old value. */
@@ -15,18 +17,44 @@ export const subject = z.strictObject({
 });
 export type Subject = z.output<typeof subject>;
 
+const active = subject.extend({
+  session: z.string().min(1).max(256),
+  turn: z.string().min(1).max(256),
+});
+export const amendment = active.extend({
+  action: z.literal("amend"),
+  actor: snowflake,
+  correction: snowflake,
+  revision: z.int().nonnegative(),
+  text: z.string().trim().min(1).max(2000),
+});
+export type Amendment = z.output<typeof amendment>;
+
 export const operation = z.discriminatedUnion("action", [
-  subject.extend({ action: z.literal("start"), text: z.string().min(1).max(6000) }),
-  subject.extend({ action: z.literal("read"), session: z.string().min(1).max(256) }),
   subject.extend({
-    action: z.literal("stop"),
-    session: z.string().min(1).max(256),
-    turn: z.string().min(1).max(256),
+    action: z.literal("start"),
+    text: z.string().min(1).max(6000),
+    evidence: z.string().max(6000).optional(),
+    files: z.array(file).max(120).optional(),
   }),
+  subject.extend({ action: z.literal("read"), session: z.string().min(1).max(256) }),
+  active.extend({ action: z.literal("stop") }),
+  amendment,
 ]);
 export const response = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("pending"), session: z.string(), turn: z.string().optional() }),
-  z.strictObject({ kind: z.literal("answer"), text: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("pending"),
+    session: z.string(),
+    turn: z.string().optional(),
+    progress: progress.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("answer"),
+    text: z.string().min(1),
+    progress: progress.optional(),
+  }),
+  z.strictObject({ kind: z.literal("amended"), revision: z.int().positive() }),
+  z.strictObject({ kind: z.literal("rejected") }),
   z.strictObject({ kind: z.literal("lost") }),
 ]);
 
