@@ -1,8 +1,10 @@
 import { expect, mock } from "bun:test";
 import { createHash } from "node:crypto";
 
+import type { ConversationStore } from "@repo/shared/conversations";
 import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
 import { Result } from "better-result";
+import { MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { createDiscordRest } from "./discord-rest.ts";
@@ -28,14 +30,25 @@ export function chart(index: number): RenderArtifact {
   };
 }
 
-const postSchema = z.object({ content: z.string(), nonce: z.string() });
+const postSchema = z.union([
+  z.object({ content: z.string(), nonce: z.string() }),
+  z.object({
+    flags: z.literal(MessageFlags.IsComponentsV2),
+    components: z.array(z.object({ type: z.number() })).min(1),
+    nonce: z.string(),
+    content: z.undefined().optional(),
+  }),
+]);
 const patchSchema = z.object({
   content: z.string().optional(),
   attachments: z.array(z.object({ id: z.string(), filename: z.string() })).optional(),
 });
 
 /** Discord replaces the attachment list on PATCH only when the request includes that field. */
-export function fixture() {
+export function fixture(
+  latestClaim: () => ReturnType<ConversationStore["hitl"]["latest"]> = async () =>
+    Result.ok(undefined),
+) {
   const writes: Array<{ readonly method: string; readonly body: unknown; readonly id: string }> =
     [];
   const messages = new Map<string, string>();
@@ -58,7 +71,7 @@ export function fixture() {
     post: async (_endpoint, options) => {
       const parsed = postSchema.safeParse(options?.body);
       if (!parsed.success) return expect.unreachable(parsed.error);
-      const { content, nonce } = parsed.data;
+      const { content = "", nonce } = parsed.data;
       nonces.push(nonce);
       const prior = posted.get(nonce);
       if (prior !== undefined) return { id: prior, content: messages.get(prior) ?? "" };
@@ -96,6 +109,7 @@ export function fixture() {
   const state: RendererProjection = { overflow: [] };
   const deps = {
     rest: createDiscordRest(rest),
+    latestClaim,
     channelId: "1300000000000000001",
     sourceMessageId: SOURCE,
     loadArtifact: mock(async () => Result.ok(chartBytes)),

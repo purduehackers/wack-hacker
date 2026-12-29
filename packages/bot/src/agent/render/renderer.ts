@@ -5,13 +5,19 @@
 
 import { createHash } from "node:crypto";
 
-import type { RenderProjection, StoredRenderProjection } from "@repo/shared/conversations";
+import type {
+  ConversationStore,
+  RenderProjection,
+  StoredRenderProjection,
+} from "@repo/shared/conversations";
 import { Transient, UpstreamError } from "@repo/shared/errors";
 import { sliceText } from "@repo/shared/text";
 import type { RenderArtifact, RenderEmbed } from "@repo/shared/wire";
 import { Result } from "better-result";
 import type { RESTPostAPIChannelMessageJSONBody } from "discord.js";
+import { ComponentType, MessageFlags } from "discord.js";
 
+import { approvalKey, approvalReceipt } from "../hitl/components.ts";
 import { fitsReply, markdownReply, type ArtifactLoader } from "./attachments.ts";
 import type { DiscordError, DiscordRest } from "./discord-rest.ts";
 import type { renderWorkCard } from "./work-card.ts";
@@ -133,6 +139,7 @@ function requestNonce(messageId: string, key: string): string {
 type RenderWriteError = DiscordError | Transient;
 
 interface RendererDeps {
+  readonly latestClaim: () => ReturnType<ConversationStore["hitl"]["latest"]>;
   readonly loadArtifact?: ArtifactLoader | undefined;
   readonly rest: DiscordRest;
   readonly channelId: string;
@@ -320,7 +327,28 @@ async function writeOverflow(
   return removeStaleOverflow(rendering, chunks.length);
 }
 
-/** Clear stale controls but preserve the question and any decision in the thread. */
+/** Rebuild the same receipt after a restart once Eve acknowledges the decision. */
+async function closeApproval(
+  { deps }: RenderContext,
+  key: string,
+  id: string,
+): Promise<Result<undefined, RenderWriteError>> {
+  const result = await deps.latestClaim();
+  if (Result.isError(result))
+    return Result.err(
+      new Transient({ operation: "read approval", detail: "Invalid approval record" }),
+    );
+  const claim = result.value;
+  const matching = claim !== undefined && approvalKey(claim.requestId) === key ? claim : undefined;
+  if (matching?.status === "forwarding") {
+    return Result.err(
+      new Transient({ operation: "settle approval", detail: "Waiting for Eve acknowledgement" }),
+    );
+  }
+  return deps.rest.editMessage(deps.channelId, id, "", [approvalReceipt(matching?.receipt)]);
+}
+
+/** Clear stale controls but preserve the question and decision in the thread. */
 async function retireRequestMessage(
   rendering: RenderContext,
 ): Promise<Result<undefined, RenderWriteError>> {
@@ -328,7 +356,9 @@ async function retireRequestMessage(
   if (state.hitlMessageId === undefined) return Result.ok(undefined);
   const owned = await verifyLease(rendering);
   if (Result.isError(owned)) return owned;
-  const cleared = await deps.rest.clearComponents(deps.channelId, state.hitlMessageId);
+  const cleared = state.hitlRequestKey?.startsWith("approval:")
+    ? await closeApproval(rendering, state.hitlRequestKey, state.hitlMessageId)
+    : await deps.rest.clearComponents(deps.channelId, state.hitlMessageId);
   if (Result.isError(cleared) && !isMissingMessage(cleared.error)) return cleared;
   delete state.hitlMessageId;
   delete state.hitlContentHash;
@@ -386,9 +416,11 @@ async function writeHitl(
   }
 
   const created = await deps.rest.postMessage(deps.channelId, {
-    content,
+    ...(components[0]?.type === ComponentType.Container
+      ? { flags: MessageFlags.IsComponentsV2 }
+      : { content }),
     components,
-    allowed_mentions: { users: [...mentionUserIds] },
+    allowed_mentions: { parse: [], users: [...mentionUserIds] },
     nonce:
       requestKey === undefined
         ? nonce(deps.sourceMessageId, HITL_NONCE_INDEX)

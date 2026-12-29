@@ -9,6 +9,7 @@ import type {
   RESTPatchAPIChannelMessageJSONBody,
   RESTPostAPIChannelMessageJSONBody,
 } from "discord.js";
+import { ComponentType } from "discord.js";
 import { z } from "zod";
 
 import { synchronizeAttachments, type ArtifactLoader } from "./attachments.ts";
@@ -112,7 +113,11 @@ export function createDiscordRest(rest: RestClient) {
       Result.tryPromise({
         try: async () => {
           await rest.patch(`/channels/${channelId}/messages/${messageId}`, {
-            body: { content, components, allowed_mentions: { parse: [] } },
+            body: {
+              content: components[0]?.type === ComponentType.Container ? undefined : content,
+              components,
+              allowed_mentions: { parse: [] },
+            },
             signal: AbortSignal.timeout(30_000),
           });
           return undefined;

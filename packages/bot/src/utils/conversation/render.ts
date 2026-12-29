@@ -217,6 +217,7 @@ async function paint(
   const renderer = createRenderer(
     {
       rest: deps.rest,
+      latestClaim: () => deps.store.hitl.latest(dispatchId),
       loadArtifact: (artifact) =>
         deps.eve.fetchArtifact(artifact, dispatchId, work.target.continuationKey),
       channelId: work.target.channelId,

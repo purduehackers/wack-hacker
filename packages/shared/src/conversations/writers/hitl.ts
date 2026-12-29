@@ -1,8 +1,9 @@
 import { z } from "zod";
 
+import { discordSnowflake } from "../../formats.ts";
 import { encodeStored } from "../../json.ts";
 import type { RedisClient } from "../../redis/client.ts";
-import { evalFlag } from "../io.ts";
+import { decodeStored, evalFlag } from "../io.ts";
 import { hitlClaimKey, renderIntentKey, resetKey } from "../keys.ts";
 
 /**
@@ -15,9 +16,16 @@ const FORWARDING_TTL_MS = 90 * 1_000;
 /** Once answered, the claim is a record and outlives any plausible re-click. */
 const ANSWERED_TTL_SECONDS = 7 * 24 * 60 * 60;
 
+const approvalReceipt = z.object({
+  userId: discordSnowflake,
+  approved: z.boolean(),
+  prompt: z.string().min(1).max(2000),
+});
+
 const hitlClaimSchema = z.object({
   revision: z.int().positive(),
-  requestId: z.string().min(1).max(128),
+  requestId: z.string().min(1).max(512),
+  receipt: approvalReceipt.optional(),
   interactionId: z.string().min(1).max(32),
   status: z.enum(["forwarding", "accepted"]),
 });
@@ -67,6 +75,7 @@ export interface HitlClaimInput {
   readonly requestId: string;
   readonly recipientUserId: string;
   readonly interactionId: string;
+  readonly receipt?: z.output<typeof approvalReceipt> | undefined;
 }
 
 /** `taken` means another click won. `stale` means the question changed. */
@@ -77,10 +86,16 @@ export type HitlClaim = "acquired" | "taken" | "stale";
  * ask a follow-up question even if it reuses the same request ID.
  */
 export class HitlWriter {
-  private readonly redis: Pick<RedisClient, "eval">;
+  private readonly redis: Pick<RedisClient, "get" | "eval">;
 
-  constructor(redis: Pick<RedisClient, "eval">) {
+  constructor(redis: Pick<RedisClient, "get" | "eval">) {
     this.redis = redis;
+  }
+
+  /** Reconcile a card when the renderer runs before or after the click handler. */
+  async latest(dispatchId: string) {
+    const value = await this.redis.get(hitlClaimKey(dispatchId));
+    return decodeStored(hitlClaimSchema, "approval claim", value);
   }
 
   /** Take the right to answer this question, or say why not. */
@@ -101,6 +116,7 @@ export class HitlWriter {
           revision: input.revision,
           requestId: input.requestId,
           interactionId: input.interactionId,
+          receipt: input.receipt,
           status: "forwarding",
         }),
         FORWARDING_TTL_MS,

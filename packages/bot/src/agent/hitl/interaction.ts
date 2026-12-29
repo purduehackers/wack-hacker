@@ -31,7 +31,7 @@ import type { GuildMember, Interaction } from "discord.js";
 import { activeTraceparent } from "../../framework/observability.ts";
 import type { ConversationFlow } from "../../utils/conversation/index.ts";
 import { toDiscordError } from "../render/discord-error.ts";
-import { modalCustomId, parseLocator } from "./components.ts";
+import { modalCustomId, parseLocator, permissionText } from "./components.ts";
 import type { HitlLocator } from "./components.ts";
 
 const ANSWER_FIELD_ID = "answer";
@@ -332,6 +332,14 @@ async function handleInput(
       requestId: request.requestId,
       recipientUserId: request.recipientUserId,
       interactionId: interaction.id,
+      receipt:
+        request.kind === "tool-approval" && "optionId" in answer.value
+          ? {
+              prompt: permissionText(request),
+              approved: answer.value.optionId === "approve",
+              userId: interaction.user.id,
+            }
+          : undefined,
     },
     payload: {
       continuationKey: loaded.continuationKey,

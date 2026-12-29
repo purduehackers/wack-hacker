@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import type { RenderEmbed, RenderIntent } from "@repo/shared/wire";
 import { Result } from "better-result";
-import { ButtonStyle, ComponentType } from "discord.js";
+import { ButtonStyle, ComponentType, MessageFlags } from "discord.js";
 
+import { approvalKey, approvalReceipt } from "../hitl/components.ts";
 import { ANCHOR, SOURCE, card, chart, fixture } from "./renderer.fixture.ts";
 import { renderWorkCard } from "./work-card.ts";
 
@@ -239,6 +240,39 @@ function workCardFrame(text: string, revision: number, phase: RenderIntent["phas
     card: renderWorkCard({ intent, target, title: "Compare Hack Nights" }),
   };
 }
+
+test("a restarted gateway waits for Eve before replacing the approval with a receipt", async () => {
+  const receipt = {
+    userId: SOURCE,
+    prompt: "Allow Wack Hacker to publish **Demo**?",
+    approved: true,
+  };
+  let status: "forwarding" | "accepted" = "forwarding";
+  const f = fixture(async () =>
+    Result.ok({ status, revision: 1, requestId: "decision", interactionId: SOURCE, receipt }),
+  );
+  const frame = {
+    ...workCardFrame("Checking the event", 1, "streaming"),
+    components: [
+      {
+        type: ComponentType.Container as const,
+        components: [{ type: ComponentType.TextDisplay as const, content: receipt.prompt }],
+      },
+    ],
+    hitlKey: approvalKey("decision"),
+  };
+  expect(Result.isOk(await f.renderer.write(frame))).toBe(true);
+  const id = f.state.hitlMessageId;
+  expect(f.writes.at(-1)?.body).toMatchObject({ flags: MessageFlags.IsComponentsV2 });
+  expect(Result.isError(await f.restart().write(final()))).toBe(true);
+  expect(f.writes.filter((w) => w.id === id)).toHaveLength(1);
+  status = "accepted";
+  expect(Result.isOk(await f.restart().write(final()))).toBe(true);
+  expect(f.writes.filter((w) => w.id === id).at(-1)?.body).toMatchObject({
+    components: [approvalReceipt(receipt)],
+    allowed_mentions: { parse: [] },
+  });
+});
 
 describe("Discord work card recovery", () => {
   test("a deleted streaming card gets one new nonce even if the replacement acknowledgement is lost", async () => {

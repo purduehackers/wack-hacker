@@ -8,6 +8,7 @@ import type { SkillDefinition } from "eve/skills";
 import type { DynamicToolEntry } from "eve/tools";
 import { z } from "zod";
 
+import { proposalSchema } from "../../agent/lib/policy/approval-copy.ts";
 import type { Registry } from "./capability-registry.ts";
 
 const roles = {
@@ -54,7 +55,7 @@ function expectedDiscovery(registries: readonly Registry[], role: UserRole | und
     }
     for (const [operation, spec] of Object.entries(registry.tools)) {
       if (roleAtLeast(role, runtime.descriptorForTool(operation).minRole)) {
-        tools.set(`${name}__${operation}`, spec.input);
+        tools.set(`${name}__${operation}`, proposalSchema(spec));
       }
     }
   }

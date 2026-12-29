@@ -51,7 +51,19 @@ project-scoped: build/login with `VCR_PROJECT` set to the project whose
 credentials start the sandbox and use that project's repository path, or Sandbox
 creation fails with image-not-found.
 
-## Moving to Eve 1.30
+## Production layout
+
+`wack-hacker-v2` serves `eve.purduehackers.com` from `main`. This project
+owns the agent, schedules, registry image and Discord gateway supervisor.
+The project name predates Eve 1.30. Keep `AGENT_VERCEL_PROJECT`, `VCR_PROJECT`
+and the project segment of `VCR_IMAGE` together.
+
+For ordinary releases, keep both routing selectors on one verified deployment
+in this project. The [routing runbook](session-affinity.md) explains how to
+retain earlier deployments for active turns and file downloads. Changing the
+production alias alone does not update an immutable conversation route.
+
+### Historical migration to Eve 1.30
 
 Ship the database changes first. The Vercel build can start while the
 database workflow is still waiting for approval. Keep the application on its
@@ -130,11 +142,7 @@ through Vercel before writing. If the branch differs, validation still runs
 and the current gateway and commands stay in place. A failed lookup stops
 the release.
 
-During the Eve upgrade, keep `wack-hacker-v2` on `release/eve-0.31`. Follow the
-[session affinity runbook](session-affinity.md) before pointing the release
-workflows at the new project. Keep the old project on its own runtime.
-
-When production follows `main`, merging to it runs **Release bot** (`image.yml`):
+Merging bot, shared or build changes to `main` runs **Release bot** (`image.yml`):
 
 1. Builds `linux/amd64` from `packages/bot/Dockerfile` and pushes an immutable
    digest to VCR, then waits until VCR serves that exact digest.
