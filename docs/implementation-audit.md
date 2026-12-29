@@ -34,11 +34,24 @@ A requester’s organizer role never makes `#clankers` private. [Organizer web s
 - [Deployment `9b0f4c86`](https://vercel.com/purdue-hackers/wack-eve-pilot/E54GsRpVXFKHqMXGSA3ZVvrPToWJ) completed [the new review](https://discord.com/channels/772576325897945119/1587484098354618511/1587486830327111683). The action was confirmed, the decision reached verified revision 1 and the answer contained no internal receipt. [A new question in the parent](https://discord.com/channels/772576325897945119/1463772489380401310/1587486951987216435) named the correct channel in 4,496 ms. The earlier question before verification took 4,065 ms. The two project-memory questions were timed separately from casual replies. A direct recall probe with source checks returned the approved record under the private parent policy and excluded it under the public policy. All Discord test messages stayed within the private parent and its threads.
 - The release passed 1,201 tests, 408 persistence and invariant checks, 74 scripted Eve checks, strict lint, formatting, typechecking, all nine bounded models, an in-memory migration rehearsal, the Eve build and the Docker build with an isolated health check. The running daemon proved its Eve binding. The pending queue was empty after the review.
 
+### Two daemons under one Discord identity
+
+[Release `fd797b8e`](https://vercel.com/purdue-hackers/wack-eve-pilot/BFUUW3KJMxSfPmbAxJJ1SoTGAg7C) started one gateway and one community instance. Both logged in as Wack Devver in the same two channels. Each held its own Redis lease. The conversation queue was empty after testing. The community timer recorded three consecutive minutes of completed social delivery checks.
+
+| Private Discord test                                                                                    | Observed result                                                                           |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [Devver /ping](https://discord.com/channels/772576325897945119/1463772489380401310/1587495553690767470) | One pong. The handler reported an interaction age of 51 ms and a websocket ping of 18 ms. |
+| [Ship](https://discord.com/channels/772576325897945119/1463772489380401310/1587495622850773013)         | One Devver-owned thread and three distinct Devver reactions.                              |
+| [Checkpoint](https://discord.com/channels/772576325897945119/1463772489380401310/1587495667390222559)   | One Devver-owned thread and three distinct Devver reactions.                              |
+| [Greeting](https://discord.com/channels/772576325897945119/1463772489380401310/1587495793265483881)     | One inline reply in 1,543 ms. The timing stayed in the logs.                              |
+
+The release passed 1,230 tests, 424 invariant checks, 74 Eve gates, 10 bounded models, both Docker builds and both liveness probes. The live calendar MCP rejected an invalid credential, advertised only `list_events` and returned one Hack Night.
+
 ### Integration boundaries
 
 - Devver verified authenticated short-link reads, published event reads through CMS MCP and both Commit Overflow reader operations. The shortener and CMS use the existing Purdue Hackers harness credentials. No new public link was created.
 - The private Commit Overflow publisher uses a [preview](https://vercel.com/purdue-hackers/commit-overflow-website/7yQHjSdpew52cmdwZQDX7PdEVuAR) and its preview database. The signed test covered a synthetic update, stale replay, withdrawal and retirement. Public forum enrollment and publication stay with Wack Hacker.
-- The [badge preview](https://vercel.com/purdue-hackers/badges/ABTosnRSusiMSdPTzjsayLGcRSCc) accepted the Devver API credential and private parent, rejected an invalid bearer and mismatched parent, and returned the expected absent submission. Workshop sign-in and publication readiness are still unverified.
+- The [badge preview](https://vercel.com/purdue-hackers/badges/ABTosnRSusiMSdPTzjsayLGcRSCc) rejected an invalid bearer and mismatched parent. Devver submitted a [synthetic SVG](https://discord.com/channels/772576325897945119/1587495667390222559/1587496099483091055) through its API client. After applying preview migrations 0004 and 0005, the same draft issued a private link. A member still needs a configured Purdue Hackers ID client and directory grant to redeem it. The readiness endpoint returned 503. Manufacturing and publication were outside this rehearsal.
 - The main bot owns real forum enrollment, public galleries, member DMs, public announcements, event synchronization and destructive moderation. Keep the two writers assigned to separate destinations. Migration requires a handoff of the associated consent, pending jobs, sessions and receipts. Voice is excluded by the specification.
 
 ## Requirements by section
