@@ -64,4 +64,6 @@ With AI Gateway credentials, `bun run check:conversation` runs nine synthetic co
 
 A normal mention can stay inline. Work gets a public thread. Reply to a specific message to choose the topic. A correction applies at the next model step if one remains. Answer a paused question by replying directly to the question card. Use the exact action’s approval buttons for a write. A plain “yes” never authorizes an action. In a configured organizer workspace Wack can also read up to four verified Discord attachments per request, 1 MiB each and 2 MiB total.
 
-The [root configuration](vercel.ts) deploys both daemons and the Eve service together. Production currently uses a different repository root and gateway. An ordinary Vercel preview skips Daemons. Follow the [rollout plan](docs/plans/mcp-first.md#release-and-rollback) before changing the live project.
+Push to `codex/wack-eve-mcp-daemon` on GitHub to release Wack Devver. The `wack-eve-pilot` project tracks that branch as its production environment. Verify the Git SHA in Vercel and check both daemon leases after each release. The [root configuration](vercel.ts) deploys both daemons and the Eve service together. An ordinary Vercel preview skips Daemons.
+
+Wack Hacker still runs from `main` with a different repository root and gateway. Follow the [rollout plan](docs/plans/mcp-first.md#release-and-rollback) before changing the live project.
