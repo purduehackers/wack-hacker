@@ -11,6 +11,7 @@ const base = subject.omit({ thread: true, organizer: true }).extend({
   channel: z.string(),
   at: z.int(),
   branch: z.string().optional(),
+  exact: z.boolean().optional(),
 });
 const request = base.extend({
   reference: subject.shape.source.optional(),
@@ -110,7 +111,7 @@ export function command(job: Running, stop = false): z.output<typeof operation> 
 /** A binding always points at the agent from the daemon's own deployment. */
 export async function contact(config: Settings, body: z.output<typeof operation>) {
   return Result.tryPromise(async () => {
-    const endpoint = URL.parse("/discord", config.AGENT_URL);
+    const endpoint = URL.parse("discord", config.AGENT_URL);
     if (!endpoint) return response.safeParse({});
     const res = await fetch(endpoint, {
       method: "POST",
@@ -145,6 +146,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     branch,
     objective,
     progress: state,
+    exact: job.exact,
   };
   if (result.kind === "pending") {
     if (

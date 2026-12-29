@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { control } from "../gateway/controls.ts";
 import { addressed } from "../gateway/intake.ts";
 import { paint, retryable } from "../gateway/paint.ts";
+import { settings } from "../gateway/settings.ts";
 import { advance, command, decode, owned, type Running } from "../gateway/work.ts";
 import { address } from "../shared/wire.ts";
 
@@ -43,6 +44,35 @@ test("a lost Discord response has a bounded retry interval", () => {
   expect(retryable(10, 89_999)).toBe(true);
   expect(retryable(10, 90_010)).toBe(false);
   expect(retryable(10, 9)).toBe(false);
+});
+
+test("the pilot can omit organizer channels and latency is opt-in", () => {
+  const env = {
+    DISCORD_BOT_TOKEN: "fake",
+    DISCORD_BOT_CLIENT_ID: task.owner,
+    DISCORD_CHANNEL_IDS: task.parent,
+    AGENT_URL: "https://example.org",
+    AGENT_INGRESS_SECRET: "x".repeat(32),
+    REDIS_URL: "redis://127.0.0.1",
+  };
+  expect(settings.safeParse(env).data?.ORGANIZER_CHANNEL_IDS).toEqual([]);
+  expect(settings.safeParse(env).data?.WACK_SHOW_LATENCY).toBeUndefined();
+  expect(settings.safeParse({ ...env, WACK_SHOW_LATENCY: "1" }).success).toBe(true);
+});
+
+test("the pilot footer leaves nonce, code, full messages and attachments intact", () => {
+  const timing = { ms: 1234, route: "inline" } as const;
+  const result = paint("Nice.", task.source, true, timing);
+  expect(result).toEqual({
+    ...paint("Nice.", task.source, true),
+    content: "Nice.\n-# 1.2s · inline",
+  });
+  for (const exact of ["```ts\nx\n```", "a".repeat(2000)])
+    expect(paint(exact, task.source, true, timing).content).toBe(exact);
+  const full = "a".repeat(2001);
+  const attached = paint(full, task.source, false, { ms: 300, route: "work" });
+  expect(attached.content).toEndWith("\n-# 300ms · work");
+  expect(attached.files).toEqual(paint(full, task.source, false).files);
 });
 
 test("the answer fits a single send, even across a surrogate pair or long code block", () => {

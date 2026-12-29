@@ -49,6 +49,7 @@ function answer(job: Received, text: string, question = false): Final {
     thread: channel,
     text,
     question,
+    exact: job.exact,
   };
 }
 
@@ -94,14 +95,16 @@ export class Discord {
 
   async receive(message: Message) {
     const job = await this.#intake.receive(message);
-    if (job === "ignore") return;
+    if (job === "ignore") return false;
     if (job.channel !== job.parent && job.control)
       pin(
         job,
         (await this.#pending()).map((entry) => entry.job),
       );
     const raw = JSON.stringify(job);
-    if (await this.#ledger.admit(job.source, raw, job.fragments)) await this.#handle(job, raw);
+    if (!(await this.#ledger.admit(job.source, raw, job.fragments))) return false;
+    await this.#handle(job, raw);
+    return true;
   }
 
   async #pending() {
@@ -115,7 +118,9 @@ export class Discord {
 
   /** The same loop repairs lost admissions and picks up live work after a deployment. */
   async sweep() {
-    for (const { job, raw } of await this.#pending()) void this.#handle(job, raw);
+    const pending = await this.#pending();
+    for (const { job, raw } of pending) void this.#handle(job, raw);
+    return pending.length > 0;
   }
 
   async #handle(job: Work, raw: string) {
@@ -304,6 +309,7 @@ export class Discord {
       branch: job.branch,
       phase: "ready" as const,
       objective: title,
+      exact: job.exact,
     };
     const organizer =
       this.#config.ORGANIZER_CHANNEL_IDS.includes(parent) &&
@@ -374,6 +380,12 @@ export class Discord {
       return "retry" as const;
     if (text.length > 6000)
       return answer(job, "That request is too long. Send up to 6,000 characters at a time.");
+    if (
+      /\b(?:exact(?:ly)?|verbatim|no other words|nothing else|just the (?:email|text|code)|(?:answer|reply|respond|output) only)\b/iu.test(
+        text,
+      )
+    )
+      job.exact = true;
     return this.#respond(job, data, live);
   }
 
@@ -423,7 +435,18 @@ export class Discord {
     if (!retryable(stamp, Date.now())) return;
     const saved = JSON.stringify({ ...job, attempt: stamp });
     if (!(await this.#ledger.replace(job.source, raw, saved))) return;
-    const post = await target.send(paint(job.text, job.source, job.channel === job.thread));
+    const routeName = job.objective ? "work" : "inline";
+    const post = await target.send(
+      paint(
+        job.text,
+        job.source,
+        job.channel === job.thread,
+        this.#config.WACK_SHOW_LATENCY === "1" && !job.exact
+          ? { ms: Math.max(0, stamp - job.at), route: routeName }
+          : undefined,
+      ),
+    );
+    console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
     if (post.id && job.branch && this.#flags(job.parent).context === "live") {
       await this.#paths.record(
         {
@@ -443,7 +466,6 @@ export class Discord {
     await remember(this.#ledger, job);
     await this.#ledger.finish(job.source, saved);
     this.#typing.delete(job.source);
-    console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
   }
 
   async #indicate(job: Ready | Running) {

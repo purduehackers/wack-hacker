@@ -42,6 +42,8 @@ The gateway stays silent outside the allowlist. Once enabled, allowlisted channe
 
 The switches are `inline`, `threading`, `context`, `followups`, `milestones`, `social` and `grouping`. Each accepts `off`, `shadow` or `live`. Shadow logs a local classification without text. Other live features still run. Drain active work before switching off a whole channel.
 
+Set `WACK_SHOW_LATENCY=1` to add the elapsed time and route to ordinary replies. Timing starts when the gateway receives the message and ends at its first send attempt. This includes the fragment window. The gateway logs the time through Discord acknowledgement separately. Exact text requests, fenced code and replies without enough space skip the footer.
+
 A normal mention can stay inline. Work gets a public thread. Reply to a specific message to choose the topic. A correction applies at the next model step if one remains. A plain “yes” never authorizes an action. In a configured organizer workspace Wack can also read up to four verified Discord attachments per request, 1 MiB each and 2 MiB total.
 
 The [root configuration](vercel.ts) uses a Vercel Daemon for Discord and a bound Eve service. Production currently uses a different repository root and gateway. An ordinary Vercel preview skips Daemons. Follow the [rollout plan](docs/plans/mcp-first.md#release-and-rollback) before changing the live project.

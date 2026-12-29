@@ -49,17 +49,34 @@ async function run(config: Settings) {
       return;
     }
     const gateway = new Discord(client, config, ledger);
-    client.on(Events.MessageCreate, (message) => {
-      if (!shutdown.signal.aborted) void gateway.receive(message);
+    console.info("Discord ready", {
+      bot: client.user.id,
+      channels: config.DISCORD_CHANNEL_IDS.length,
+    });
+    let pending = true;
+    let heartbeat = Date.now();
+    client.on(Events.MessageCreate, async (message) => {
+      if (shutdown.signal.aborted) return;
+      const result = await Result.tryPromise(() => gateway.receive(message));
+      if (Result.isError(result)) console.warn("Discord intake failed");
+      if (result.isErr() || result.value) pending = true;
     });
     while (!shutdown.signal.aborted) {
-      if (!(await ledger.renew())) {
-        console.error("Lost the gateway lease");
-        process.exitCode = 1;
-        break;
+      // Renew the writer lease even when the bot has no work.
+      if (Date.now() >= heartbeat) {
+        if (!(await ledger.renew())) {
+          console.error("Lost the gateway lease");
+          process.exitCode = 1;
+          break;
+        }
+        heartbeat = Date.now() + 12_000;
+        pending = true;
       }
-      await gateway.sweep();
-      await Bun.sleep(1500);
+      if (pending) {
+        pending = false;
+        if (await gateway.sweep()) pending = true;
+      }
+      await Bun.sleep(750);
     }
   });
   shutdown.abort();
