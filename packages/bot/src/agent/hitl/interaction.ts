@@ -25,7 +25,7 @@ import type { GuildMember, Interaction } from "discord.js";
 
 import { activeTraceparent } from "../../framework/observability.ts";
 import type { ConversationFlow } from "../../utils/conversation/index.ts";
-import { approvalReceipt, modalCustomId, parseLocator } from "./components.ts";
+import { permissionText, approvalReceipt, modalCustomId, parseLocator } from "./components.ts";
 import type { HitlLocator } from "./components.ts";
 
 const ANSWER_FIELD_ID = "answer";
@@ -352,7 +352,7 @@ async function handleInput(
       ...(request.kind === "tool-approval"
         ? {
             receipt: {
-              prompt: request.prompt,
+              prompt: permissionText(request),
               approved: optionId === "approve",
               userId: interaction.user.id,
             },
@@ -429,7 +429,7 @@ async function settleRequestMessage(
     await source.edit({
       components: [
         approvalReceipt({
-          prompt: request.prompt,
+          prompt: permissionText(request),
           approved: optionId === "approve",
           userId: interaction.user.id,
         }),

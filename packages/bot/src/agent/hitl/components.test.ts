@@ -93,3 +93,40 @@ describe("Discord permissions", () => {
     expect(view.components[0]?.type).toBe(ComponentType.ActionRow);
   });
 });
+
+test("a pinned session supplies a scheduled action and a Discord-local date without exposing raw input", () => {
+  const legacy = {
+    ...request,
+    toolName: "schedule_task",
+    prompt: "Approve Schedule task?",
+    inputPreview: JSON.stringify({
+      description: "Send a reminder",
+      prompt: "hidden execution prompt",
+      schedule: { type: "once", runAt: "2027-01-01T00:00:00Z" },
+    }),
+  };
+  const view = renderHitl({ ...intent, inputRequests: [legacy] });
+  const card = view.components[0];
+  if (card?.type !== ComponentType.Container) throw new Error("Missing approval card");
+  expect(card.components.slice(0, 2)).toEqual([
+    { type: ComponentType.TextDisplay, content: "Allow Wack Hacker to send a **reminder** here?" },
+    { type: ComponentType.TextDisplay, content: "-# Runs once on <t:1798761600:f>." },
+  ]);
+  expect(JSON.stringify(card)).not.toContain("hidden execution prompt");
+});
+
+test("generic legacy confirmations name the target without exposing other input or changing the approved action", () => {
+  const legacy = {
+    ...request,
+    toolName: "github__delete_branch",
+    prompt: "Approve Delete branch?",
+    inputPreview: JSON.stringify({ name: "old-preview", token: "secret" }),
+  };
+  const card = renderHitl({ ...intent, inputRequests: [legacy] }).components[0];
+  if (card?.type !== ComponentType.Container) throw new Error("Missing approval card");
+  expect(card.components[0]).toEqual({
+    type: ComponentType.TextDisplay,
+    content: "Allow Wack Hacker to delete branch **old-preview**?",
+  });
+  expect(JSON.stringify(card)).not.toContain("secret");
+});
