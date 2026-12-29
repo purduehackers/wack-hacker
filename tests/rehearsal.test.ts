@@ -25,9 +25,10 @@ const ping = "<@" + bot + "> ";
 const question = "How many people are coming?";
 const title = "Synth workshop plan";
 
-function router() {
+function router(events: string[]) {
   return new MockLanguageModelV4({
     async doGenerate({ prompt }) {
+      events.push("route");
       const input = JSON.stringify(prompt.at(-1));
       let answer = { kind: "clarify", text: question };
       if (input.includes("probably 30")) answer = { kind: "reply", text: "Try a paired build." };
@@ -89,6 +90,7 @@ function chat(canRecover: boolean) {
   const client = new Client<true>({ intents: [] });
   const roles = new Set(["1012751663322382438"]);
   const posts = new Map<string, Message>();
+  const events: string[] = [];
   const paints: Message[] = [];
   const reactions: string[] = [];
   const threads: { id: string; name: string }[] = [];
@@ -165,8 +167,11 @@ function chat(canRecover: boolean) {
           AbortSignal.abort().throwIfAborted();
         },
       },
-      sendTyping: async () => {},
+      async sendTyping() {
+        events.push("typing " + id);
+      },
       async send(options: MessageCreateOptions) {
+        events.push("send " + id);
         const post = message(bot, options.content ?? "", id, options.nonce?.toString());
         paints.push(post);
         return post;
@@ -175,7 +180,7 @@ function chat(canRecover: boolean) {
   }
   Object.assign(client, { user: { id: bot } });
   Object.assign(client.channels, { resolve: room, fetch: async (id: string) => room(id) });
-  return { client, message, paints, reactions, roles, threads };
+  return { client, message, paints, reactions, roles, threads, events };
 }
 
 async function fixture(
@@ -188,7 +193,7 @@ async function fixture(
   const namespace = crypto.randomUUID();
   const eve = service();
   const box = chat(pilot !== "denied");
-  const model = router();
+  const model = router(box.events);
   const settings: Settings = {
     DISCORD_BOT_TOKEN: "test",
     DISCORD_BOT_CLIENT_ID: bot,
@@ -243,6 +248,34 @@ async function fixture(
     },
   };
 }
+
+rehearsal(
+  "typing precedes inline routing and skips ignored messages, reactions and replays",
+  async () => {
+    await using box = await fixture();
+    await box.say(guest, "howdy");
+    await box.say(ray, ping + "thanks!");
+    await box.say(ray, ping + "nvm");
+    expect(box.events).toEqual([]);
+    const greeting = await box.say(ray, ping + "meowdy");
+    await box.replay(greeting);
+    expect(box.events).toEqual(["typing " + parent, "route", "send " + parent]);
+    await box.say(ray, ping + "hey");
+    expect(box.events.slice(-2)).toEqual(["typing " + parent, "send " + parent]);
+  },
+);
+
+rehearsal("typing moves to a new thread immediately and skips rapid repeat polls", async () => {
+  await using box = await fixture();
+  const request = await box.say(ray, ping + "Research synth costs");
+  await box.finish("Done.");
+  expect(box.events).toEqual([
+    "typing " + parent,
+    "route",
+    "typing " + request.id,
+    "send " + request.id,
+  ]);
+});
 
 rehearsal("one workshop survives a lost thread acknowledgement and a gateway restart", async () => {
   await using box = await fixture();
@@ -377,6 +410,7 @@ rehearsal("an urgent stop retires the pending request before a model or thread r
   await Bun.sleep(50);
   await box.say(ray, "don't publish");
   await pending;
+  expect(box.events).toEqual([]);
   expect(box.model.doGenerateCalls).toHaveLength(0);
   expect(box.threads).toHaveLength(0);
   expect(box.calls).toHaveLength(0);
@@ -411,6 +445,7 @@ for (const pilot of ["off", "shadow"] as const) {
     expect(box.paints).toHaveLength(0);
     expect(box.threads).toHaveLength(0);
     expect(box.reactions).toHaveLength(0);
+    expect(box.events).toEqual([]);
   });
 }
 

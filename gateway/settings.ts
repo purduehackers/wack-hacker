@@ -15,7 +15,6 @@ const channels = z
 /** Explicit pilot channels keep the daemon silent everywhere else. */
 export const settings = z.object({
   WACK_CONVERSATION: features.optional(),
-  WACK_SHOW_LATENCY: z.enum(["0", "1"]).optional(),
   DISCORD_BOT_TOKEN: z.string().min(1),
   DISCORD_BOT_CLIENT_ID: z.string().regex(/^[1-9]\d{16,19}$/u),
   DISCORD_CHANNEL_IDS: channels.refine((ids) => ids.length > 0),

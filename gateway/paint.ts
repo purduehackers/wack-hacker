@@ -7,12 +7,7 @@ export function retryable(firstAttempt: number, now: number): boolean {
 }
 
 /** A long result stays complete, including any code fences and source URLs. */
-export function paint(
-  text: string,
-  source: string,
-  replyHere: boolean,
-  timing?: { ms: number; route: "inline" | "work" },
-): MessageCreateOptions {
+export function paint(text: string, source: string, replyHere: boolean): MessageCreateOptions {
   const options: MessageCreateOptions = {
     allowedMentions: { parse: [], repliedUser: false },
     nonce: source,
@@ -23,11 +18,6 @@ export function paint(
   else {
     options.content = "I put the full answer in the attached file.";
     options.files = [{ name: "wack.md", attachment: Buffer.from(text) }];
-  }
-  if (timing && !options.content.includes("```")) {
-    const duration = timing.ms < 1000 ? timing.ms + "ms" : (timing.ms / 1000).toFixed(1) + "s";
-    const footer = "\n-# " + duration + " · " + timing.route;
-    if (options.content.length + footer.length <= 2000) options.content += footer;
   }
   return options;
 }

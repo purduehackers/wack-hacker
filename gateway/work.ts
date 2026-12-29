@@ -11,7 +11,6 @@ const base = subject.omit({ thread: true, organizer: true }).extend({
   channel: z.string(),
   at: z.int(),
   branch: z.string().optional(),
-  exact: z.boolean().optional(),
 });
 const request = base.extend({
   reference: subject.shape.source.optional(),
@@ -146,7 +145,6 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     branch,
     objective,
     progress: state,
-    exact: job.exact,
   };
   if (result.kind === "pending") {
     if (

@@ -49,7 +49,6 @@ function answer(job: Received, text: string, question = false): Final {
     thread: channel,
     text,
     question,
-    exact: job.exact,
   };
 }
 
@@ -82,7 +81,7 @@ export class Discord {
   readonly #intake: Intake;
   readonly #changing = new Set<string>();
   readonly #busy = new Set<string>();
-  readonly #typing = new Map<string, number>();
+  readonly #typing = new Map<string, { channel: string; at: number }>();
 
   constructor(client: Client<true>, config: Settings, ledger: Ledger, model?: LanguageModel) {
     this.#client = client;
@@ -309,7 +308,6 @@ export class Discord {
       branch: job.branch,
       phase: "ready" as const,
       objective: title,
-      exact: job.exact,
     };
     const organizer =
       this.#config.ORGANIZER_CHANNEL_IDS.includes(parent) &&
@@ -351,6 +349,9 @@ export class Discord {
     const action = control(text);
     const flags = this.#flags(job.parent);
     if (action !== "other" && flags.followups !== "live") return "ignore" as const;
+    const response = social(text);
+    if (flags.inline === "live" && response.kind !== "silent" && response.kind !== "react")
+      void this.#indicate(job);
     if (action === "protected")
       return answer(job, "That can't authorize or retry an action. I left the task alone.");
     if (job.ambiguous)
@@ -380,12 +381,6 @@ export class Discord {
       return "retry" as const;
     if (text.length > 6000)
       return answer(job, "That request is too long. Send up to 6,000 characters at a time.");
-    if (
-      /\b(?:exact(?:ly)?|verbatim|no other words|nothing else|just the (?:email|text|code)|(?:answer|reply|respond|output) only)\b/iu.test(
-        text,
-      )
-    )
-      job.exact = true;
     return this.#respond(job, data, live);
   }
 
@@ -435,17 +430,7 @@ export class Discord {
     if (!retryable(stamp, Date.now())) return;
     const saved = JSON.stringify({ ...job, attempt: stamp });
     if (!(await this.#ledger.replace(job.source, raw, saved))) return;
-    const routeName = job.objective ? "work" : "inline";
-    const post = await target.send(
-      paint(
-        job.text,
-        job.source,
-        job.channel === job.thread,
-        this.#config.WACK_SHOW_LATENCY === "1" && !job.exact
-          ? { ms: Math.max(0, stamp - job.at), route: routeName }
-          : undefined,
-      ),
-    );
+    const post = await target.send(paint(job.text, job.source, job.channel === job.thread));
     console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
     if (post.id && job.branch && this.#flags(job.parent).context === "live") {
       await this.#paths.record(
@@ -464,25 +449,35 @@ export class Discord {
       );
     }
     await remember(this.#ledger, job);
-    await this.#ledger.finish(job.source, saved);
-    this.#typing.delete(job.source);
+    await this.#finish(job.source, saved);
   }
 
-  async #indicate(job: Ready | Running) {
-    if (Date.now() - (this.#typing.get(job.source) ?? 0) > 8000) {
-      this.#typing.set(job.source, Date.now());
-      await Result.tryPromise(async () => {
-        const target = await this.#client.channels.fetch(job.thread);
-        if (target?.isThread()) await target.sendTyping();
-      });
-    }
+  async #finish(source: string, raw: string) {
+    this.#typing.delete(source);
+    await this.#ledger.finish(source, raw);
+  }
+
+  /** A new thread needs its own indicator even if the parent just showed one. */
+  async #indicate(job: Received | Ready | Running) {
+    const channel = job.phase === "received" ? job.channel : job.thread;
+    const previous = this.#typing.get(job.source);
+    const at = Date.now();
+    if (previous?.channel === channel && at - previous.at < 8000) return;
+    const pulse = { channel, at };
+    this.#typing.set(job.source, pulse);
+    await Result.tryPromise(async () => {
+      const target = await this.#client.channels.fetch(channel);
+      if (this.#typing.get(job.source) !== pulse) return;
+      if (target?.type === ChannelType.GuildText || target?.type === ChannelType.PublicThread)
+        await target.sendTyping();
+    });
   }
 
   async #admit(job: Received, raw: string) {
     const next = await this.#prepare(job);
     if (next === "retry") return;
     if (next === "ignore") {
-      await this.#ledger.finish(job.source, raw);
+      await this.#finish(job.source, raw);
       return;
     }
     const saved = JSON.stringify(next);
@@ -502,12 +497,12 @@ export class Discord {
       return "retry" as const;
     const loaded = await loadRequest(this.#client, job);
     if (Result.isError(loaded)) {
-      if (unavailable(loaded.error.cause)) await this.#ledger.finish(job.source, raw);
+      if (unavailable(loaded.error.cause)) await this.#finish(job.source, raw);
       return "retry" as const;
     }
     const data = loaded.value;
     if (data === "ignore" || data.text.length > 6000 || (!data.text && !data.files.length)) {
-      await this.#ledger.finish(job.source, raw);
+      await this.#finish(job.source, raw);
       return "retry" as const;
     }
     const { source, owner, parent, thread, organizer } = job;
@@ -517,7 +512,7 @@ export class Discord {
         : undefined;
     const context = branch ? await evidence(this.#client, job, branch.refs, data.text) : "";
     if (!(await this.#ledger.renew())) return "retry" as const;
-    await this.#indicate(job);
+    void this.#indicate(job);
     return contact(this.#config, {
       action: "start",
       source,
@@ -557,8 +552,7 @@ export class Discord {
     const delivery = await this.#delivery(job);
     if (delivery === "retry") return;
     if (delivery === "retire") {
-      this.#typing.delete(job.source);
-      await this.#ledger.finish(job.source, raw);
+      await this.#finish(job.source, raw);
       return;
     }
     if (job.phase === "received") {
@@ -570,7 +564,7 @@ export class Discord {
       return;
     }
     if (job.phase === "running" && this.#changing.has(job.source)) return;
-    if (job.phase === "running") await this.#indicate(job);
+    if (job.phase === "running") void this.#indicate(job);
     const result =
       job.phase === "ready"
         ? await this.#start(job, raw)
