@@ -153,15 +153,16 @@ function otherReceipt({ domain, key }: Provider, body: Body) {
 }
 
 /** Inspect nested provider delivery results before accepting an outer transport success. */
-function adverse(value: z.JSONType, depth = 0): boolean {
+function adverse(value: z.JSONType, github: boolean, depth = 0): boolean {
   if (depth > 12) return true;
-  if (Array.isArray(value)) return value.some((item) => adverse(item, depth + 1));
+  if (Array.isArray(value)) return value.some((item) => adverse(item, github, depth + 1));
   if (!(value instanceof Object)) return false;
   if (value.error || value.isError || refused.safeParse(value).success) return true;
   return Object.entries(value).some(([key, child]) => {
     if (/^(?:permanent_?bounces|bounces|failures|rejected|undelivered)$/iu.test(key))
       return Array.isArray(child) ? child.length > 0 : !!child;
     if (
+      github &&
       key === "metadata" &&
       !Array.isArray(child) &&
       child instanceof Object &&
@@ -169,9 +170,9 @@ function adverse(value: z.JSONType, depth = 0): boolean {
     ) {
       const metadata = { ...child };
       delete metadata.status;
-      return adverse(metadata, depth + 1);
+      return adverse(metadata, github, depth + 1);
     }
-    return adverse(child, depth + 1);
+    return adverse(child, github, depth + 1);
   });
 }
 
@@ -239,7 +240,7 @@ export function receipt(op: Provider, output: unknown, input?: unknown) {
     (op.domain === "phack" && body.status === "exists")
   )
     return { status: "failed" } as const;
-  if (adverse(outer) || !acknowledged(op, body)) return unknown;
+  if (adverse(outer, op.domain === "github") || !acknowledged(op, body)) return unknown;
   const target = object.safeParse(input).data?.id;
   if (op.domain === "cms" && target !== undefined) {
     const expected = id.safeParse(target).data;

@@ -21,7 +21,8 @@ export const invite_user = defineTool({
       role: INVITE_ROLE[role ?? "member"],
     });
     const invite = await payload.organizationInvite;
-    if (!invite) return "Failed to send invite";
+    if (!payload.success || !invite || invite.email.toLowerCase() !== email.toLowerCase())
+      return { success: false };
     return JSON.stringify({
       id: invite.id,
       email: invite.email,

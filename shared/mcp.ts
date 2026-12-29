@@ -3,6 +3,7 @@ import { createMCPClient, type MCPClient, type MCPClientConfig } from "@ai-sdk/m
 import { Result } from "better-result";
 
 import { UpstreamError } from "./core/errors.ts";
+import { httpStatusOf } from "./core/failure-info.ts";
 
 /** Never let credentials, raw HTTP errors or signed URLs leak through an SDK exception. */
 export function mcpFailure(service: string) {
@@ -35,7 +36,11 @@ export async function withMcp<T>(
         await client.close();
       }
     },
-    catch: () => mcpFailure(service),
+    catch: (cause) => {
+      const status = httpStatusOf(cause);
+      if (status) console.warn("MCP HTTP failure", service, status);
+      return mcpFailure(service);
+    },
   });
   return Result.flatten(result);
 }

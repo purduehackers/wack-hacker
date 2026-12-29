@@ -68,7 +68,10 @@ async function read<S extends z.ZodType>(
       if (response.isError) return fail();
       // The second MCP content block reports the API quota, not another page.
       const first = content.safeParse(response.content).data?.[0];
-      const result = stored(schema).safeParse(response.structuredContent ?? first?.text);
+      const structured = schema.safeParse(response.structuredContent);
+      if (structured.success) return Result.ok(structured.data);
+      const result = stored(schema).safeParse(first?.text);
+      if (!result.success) console.warn("Buffer MCP invalid response", name);
       return result.success ? Result.ok(result.data) : fail();
     },
   );
@@ -81,11 +84,13 @@ export async function assertAccountScope(
   const allowed = allowedOrganizations();
   if (Result.isError(allowed)) return Result.err(allowed.error);
   const result = await read("get_account", {}, account, signal);
-  if (Result.isError(result)) return Result.err(result.error);
+  if (result.isErr()) return Result.err(result.error);
   const ids = result.value.organizations.map((org) => org.organizationId);
   return ids.every((id) => allowed.value.includes(id))
     ? Result.ok(ids)
-    : Result.err(mcpFailure("Buffer"));
+    : Result.err(
+        new InvalidInput({ subject: "Buffer account", issues: ["Unexpected organization"] }),
+      );
 }
 
 /** Read only published posts and their original metric values through the official Buffer MCP. */
