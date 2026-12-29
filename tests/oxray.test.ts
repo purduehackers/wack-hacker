@@ -1,88 +1,111 @@
-/** @fileoverview A disposable Git index keeps the suppression fixtures away from the working tree. */
-import { expect, test } from "bun:test";
+/** @fileoverview A clean lint run cannot detect a rule that the configuration left out. */
+import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { mkdtempDisposable } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Result } from "better-result";
+import { parseSync } from "oxc-parser";
+import { z } from "zod";
 
-import { checkOxray } from "../scripts/check-oxray.ts";
+const manifest = z.object({ scripts: z.object({ lint: z.literal("oxlint --deny-warnings") }) });
+const oxray = z.object({ name: z.literal("rayhanadev"), specifier: z.literal("@rayhanadev/ox") });
+const config = z.object({
+  jsPlugins: z.array(z.union([z.string(), z.object({ name: z.string(), specifier: z.string() })])),
+  plugins: z.array(z.string()),
+  categories: z.object({ correctness: z.literal("error") }),
+  options: z.object({
+    typeAware: z.literal(true),
+    typeCheck: z.literal(true),
+    reportUnusedDisableDirectives: z.literal("error"),
+  }),
+  rules: z
+    .object({
+      "typescript/no-explicit-any": z.literal("error"),
+      "typescript/no-non-null-assertion": z.literal("error"),
+      "typescript/no-unnecessary-type-assertion": z.literal("error"),
+      "typescript/consistent-type-assertions": z.tuple([
+        z.literal("error"),
+        z.object({ assertionStyle: z.literal("never") }),
+      ]),
+      "unicorn/no-null": z.literal("error"),
+    })
+    .catchall(z.literal(["error", "warn"])),
+  overrides: z.never().optional(),
+  ignorePatterns: z.never().optional(),
+  extends: z.never().optional(),
+});
 
-const policy = await Bun.file(join(import.meta.dir, "../.oxlintrc.json")).text();
-const manifest = await Bun.file(join(import.meta.dir, "../package.json")).text();
-
-async function fixture() {
-  const directory = await Result.tryPromise(() => mkdtempDisposable(join(tmpdir(), "wack-lint-")));
-  assert.ok(Result.isOk(directory));
-  const root = directory.value.path;
-  await Bun.$`git init --quiet`.cwd(root);
-  await Bun.write(join(root, ".oxlintrc.json"), policy);
-  await Bun.write(join(root, "package.json"), manifest);
-  await Bun.write(join(root, "tracked.ts"), 'const text = "// @ts-ignore";');
-  await Bun.$`git add tracked.ts`.cwd(root);
-  return directory.value;
+/** Neither plugin ships type declarations. Read the installed exports on every run. */
+async function installed(specifier: string) {
+  const rules = z.record(
+    z.string(),
+    z.union([z.object({ create: z.function() }), z.object({ createOnce: z.function() })]),
+  );
+  const plugin = z.object({ default: z.object({ rules }) });
+  const loaded = await Result.tryPromise(() => import(specifier));
+  assert.ok(Result.isOk(loaded), "Cannot load " + specifier);
+  const parsed = plugin.safeParse(loaded.value);
+  assert.ok(parsed.success, "Missing rule exports from " + specifier);
+  const names = Object.keys(parsed.data.default.rules);
+  assert.ok(names.length > 0, "No rules exported by " + specifier);
+  return names;
 }
 
-test("each installed rule and the type-aware lint settings must remain active", async () => {
-  await using repo = await fixture();
-  const baseline = await checkOxray(repo.path);
-  expect(baseline.oxray).toBeGreaterThan(0);
-  expect(baseline.oxclippy).toBeGreaterThan(0);
-  for (const [from, to, failure] of [
-    ['"rayhanadev/no-throw": "error"', '"rayhanadev/no-throw": "warn"', "rayhanadev/no-throw"],
-    ['"oxclippy/manual-find": "warn",', "", "oxclippy/manual-find"],
-    ['"oxclippy/manual-find": "warn"', '"oxclippy/manual-find": "off"', "oxclippy/manual-find"],
-    ['"@rayhanadev/ox"', '"wrong"', "Missing @rayhanadev/ox"],
-    ['"oxclippy"', '"wrong"', "Missing oxclippy"],
-    ['"typeAware": true', '"typeAware": false', "typeAware"],
-    ['"typeCheck": true', '"typeCheck": false', "typeCheck"],
-    [
-      '"reportUnusedDisableDirectives": "error"',
-      '"reportUnusedDisableDirectives": "off"',
-      "reportUnusedDisableDirectives",
-    ],
-    ['"rules": {', '"ignorePatterns": ["**/*.ts"], "rules": {', "ignorePatterns"],
-    ['"rules": {', '"overrides": [{}], "rules": {', "overrides"],
-  ] as const) {
-    await Bun.write(join(repo.path, ".oxlintrc.json"), policy.replace(from, to));
-    await expect(checkOxray(repo.path)).rejects.toThrow(failure);
+async function configuration(root: string) {
+  const pkg = manifest.safeParse(
+    Bun.JSONC.parse(await Bun.file(join(root, "package.json")).text()),
+  );
+  assert.ok(pkg.success, "Keep the lint script set to oxlint --deny-warnings");
+  const parsed = config.safeParse(
+    Bun.JSONC.parse(await Bun.file(join(root, ".oxlintrc.json")).text()),
+  );
+  assert.ok(parsed.success, parsed.error?.message);
+  const { rules, plugins, jsPlugins } = parsed.data;
+  for (const name of ["typescript", "unicorn", "oxc"]) assert.ok(plugins.includes(name), name);
+  assert.ok(jsPlugins.includes("oxclippy"), "Missing oxclippy plugin");
+  assert.ok(
+    jsPlugins.some((item) => oxray.safeParse(item).success),
+    "Missing @rayhanadev/ox plugin",
+  );
+  const errors = await installed("@rayhanadev/ox");
+  const warnings = await installed("oxclippy");
+  for (const name of errors) {
+    const key = "rayhanadev/" + name;
+    assert.equal(rules[key], "error", key + " must be an error");
   }
-});
-
-test("a nested configuration cannot silently exempt a subtree", async () => {
-  await using repo = await fixture();
-  await Bun.write(join(repo.path, "nested/.oxlintrc.json"), "{}");
-  await expect(checkOxray(repo.path)).rejects.toThrow("nested/.oxlintrc.json");
-});
-
-test("a shell no-op or ignored exit status cannot satisfy the lint gate", async () => {
-  await using repo = await fixture();
-  for (const script of ["oxlint", "echo --deny-warnings", "oxlint --deny-warnings || true"]) {
-    await Bun.write(
-      join(repo.path, "package.json"),
-      manifest.replace("oxlint --deny-warnings", script),
-    );
-    await expect(checkOxray(repo.path)).rejects.toThrow("--deny-warnings");
+  for (const name of warnings) {
+    const key = "oxclippy/" + name;
+    assert.ok(rules[key] === "warn" || rules[key] === "error", "Enable " + key);
   }
-});
+}
 
-test("parse comments in tracked and untracked sources without flagging quoted examples", async () => {
-  await using repo = await fixture();
-  const untracked = join(repo.path, "new source.mts");
-  await Bun.write(untracked, "const example = `\n/* oxlint-disable */\n`;");
-  expect((await checkOxray(repo.path)).files).toBe(2);
-  for (const comment of [
-    "// @ts-nocheck",
-    "/* @ts-expect-error */",
-    "// oxlint-disable-next-line rayhanadev/no-throw",
-    "/* eslint-disable */",
-    '/* eslint no-alert: "off" */',
-  ]) {
-    await Bun.write(untracked, "\n" + comment);
-    await expect(checkOxray(repo.path)).rejects.toThrow("new source.mts:2");
+const suppression =
+  /(?:oxlint|eslint)-disable|@ts-(?:ignore|nocheck|expect-error)|^\s*(?:oxlint|eslint)\s+\S+\s*:/m;
+const alternate = /(?:^|\/)(?:\.oxlintrc\.jsonc?|oxlint\.config\.[cm]?[jt]s|\.eslintignore)$/;
+
+/** Git includes new work here while keeping generated bundles and dependencies out. */
+test("all Oxray and oxclippy rules apply to every source without suppressions", async () => {
+  const root = join(import.meta.dir, "..");
+  await configuration(root);
+  const listing = await Bun.$`git ls-files --cached --others --exclude-standard -z`
+    .cwd(root)
+    .text();
+  const checked = new Set<string>();
+  for (const path of listing.split("\0")) {
+    if (!path || path === ".oxlintrc.json") continue;
+    const file = Bun.file(join(root, path));
+    if (!(await file.exists())) continue;
+    assert.ok(!alternate.test(path), "Unexpected lint configuration in " + path);
+    if (!/\.[cm]?[jt]sx?$/i.test(path)) continue;
+    const source = await file.text();
+    const parsed = parseSync(path, source);
+    assert.equal(parsed.errors.length, 0, path + " " + parsed.errors[0]?.message);
+    for (const comment of parsed.comments) {
+      if (!suppression.test(comment.value)) continue;
+      const line = source.slice(0, comment.start).split("\n").length;
+      assert.fail(path + ":" + line + " Remove the lint or type suppression");
+    }
+    checked.add(path);
   }
-  await Bun.write(untracked, "");
-  await Bun.write(join(repo.path, "tracked.ts"), "// @ts-ignore");
-  await expect(checkOxray(repo.path)).rejects.toThrow("tracked.ts:1");
-});
+  assert.ok(checked.size > 0, "No source files checked");
+}, 15_000);

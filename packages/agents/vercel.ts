@@ -14,8 +14,8 @@ const vercel = {
       root: ".",
       installCommand: "cd ../.. && bun install --frozen-lockfile",
       buildCommand:
-        "cd ../.. && bun run build && mkdir -p packages/agents/.vercel && mv .vercel/output packages/agents/.vercel/",
-      devCommand: "cd ../.. && bun run dev",
+        "cd ../.. && bun run eve build && mkdir -p packages/agents/.vercel && mv .vercel/output packages/agents/.vercel/",
+      devCommand: "cd ../.. && bun run eve dev",
     },
   },
 };

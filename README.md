@@ -17,24 +17,16 @@ Use Bun 1.5 and Node 24 for the Eve CLI.
 
 ```sh
 bun install --frozen-lockfile
-bun run check:oxray
-bun run lint
-bunx oxfmt --check .
-bun run typecheck
-bun test
-bun run check:models
-bun run check:invariants
-bun run migrate
-bun run build
-docker build -f gateway/Dockerfile -t wack-gateway .
-docker build -f community/Dockerfile -t wack-community .
+bun run verify
 ```
 
-Set `REDIS_TEST_URL` to a disposable Redis server on `127.0.0.1` to include gateway and lease tests. CI provides one. `bun run check:invariants` also runs these cases and can start its own local redis-server. `bun run dev` starts Eve. `bun run gateway` starts the gateway process with its internal liveness endpoint on port 8080. Both daemons wait for Discord credentials before logging in. `bun run community` starts the independent community client on port 8081.
+Verification checks lint, types, formatting, the TLA+ models and the test suite. Set `REDIS_TEST_URL` to a disposable Redis server on `127.0.0.1` for the integration tests. CI provides one.
+
+Use `bun run eve dev` for Eve, `bun gateway/index.ts` for the gateway and `bun community/index.ts` for the community bot. The daemons expose liveness checks on ports 8080 and 8081.
 
 ## Run the bot
 
-Use the configured bot token and application ID, Message Content intent, Redis, Turso and a shared agent ingress secret. See [.env.example](.env.example). The two daemons start with the same identity and acquire independent leases. The community daemon registers changed guild commands on login. Use `bun run community:register` for an offline preview.
+Use the configured bot token and application ID, Message Content intent, Redis, Turso and a shared agent ingress secret. See [.env.example](.env.example). The two daemons start with the same identity and acquire independent leases. The community daemon registers changed guild commands on login.
 
 Discord permissions apply across the guild when the channel lists are absent. For concurrent installations, scope the development bot with `DISCORD_CHANNEL_IDS` and `ORGANIZER_CHANNEL_IDS`. Keep the live forum, moderation, feeds and scheduled posts with one installation. The deployment variable names for production integrations are in the [feature comparison](docs/feature-parity.md).
 
@@ -44,4 +36,4 @@ Wack shows Discord's typing indicator while preparing a reply. The gateway logs 
 
 A normal mention can stay inline. Work gets a public thread. Reply to a specific message to choose the topic. A correction applies at the next model step if one remains. Answer a paused question by replying directly to the question card. Use the exact action’s approval buttons for a write. A plain “yes” never authorizes an action. In a configured organizer workspace Wack can also read up to four verified Discord attachments per request, 1 MiB each and 2 MiB total.
 
-Push to `codex/wack-eve-mcp-daemon` for the GitHub deployment of Wack Devver. Follow the [production handoff](docs/community-migration.md) before merging into main.
+Push to `codex/wack-eve-mcp-daemon` to deploy Wack Devver through GitHub to the `devver` preview environment on `wack-hacker-v2`. Follow the [production handoff](docs/community-migration.md) before merging into main.

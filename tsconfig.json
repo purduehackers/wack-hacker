@@ -8,6 +8,6 @@
     "community/**/*.ts",
     "shared/**/*.ts",
     "tests/**/*.ts",
-    "scripts/**/*.ts"
+    "packages/agents/vercel.ts"
   ]
 }

@@ -1,8 +1,9 @@
 /** @fileoverview Check finite TLA+ models and require a counterexample for each removed guard. */
+
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
-import { Result } from "better-result";
 import { check, parseConfig, type CheckOptions, type CheckProgress, type CheckResult } from "tla";
 
 import * as disclosure from "../verification/disclosure.ts";
@@ -344,7 +345,7 @@ async function checkFairness(source: string, config: string) {
   if (warning) assert.equal(warning.code, 2259);
 }
 
-const result = await Result.tryPromise(async () => {
+test("TLA-ts explores all models and checks safety, liveness and counterexamples", async () => {
   const files = [...new Bun.Glob("*.{tla,cfg}").scanSync(directory)];
   assert.equal(coverage.size, 10);
   assert.deepEqual([...requiredSteps.keys()].toSorted(), [...coverage.keys()].toSorted());
@@ -389,8 +390,4 @@ const result = await Result.tryPromise(async () => {
     counterexamples,
     "expected counterexamples",
   );
-});
-if (Result.isError(result)) {
-  console.error(result.error.cause);
-  process.exitCode = 1;
-}
+}, 90_000);

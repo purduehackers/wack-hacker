@@ -29,15 +29,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: bunx oxfmt --check .
-      - run: bun run check:oxray
-      - run: bun run lint
-      - run: bun run typecheck
-      - run: bun run check:models
-      - name: Test with isolated Redis
-        run: bun test && bun run check:invariants
+      - run: bun run verify
         env:
           REDIS_TEST_URL: redis://127.0.0.1:6379
-      - run: bun run build
+      - run: bun run eve build
       - run: docker build -f gateway/Dockerfile .
       - run: docker build -f community/Dockerfile .

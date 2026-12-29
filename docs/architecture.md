@@ -75,8 +75,7 @@ Only the gateway handles `wack:` approvals. The community client matches command
 
 ## Release and recovery
 
-- Use `bun run migrate` to exercise all migrations against an empty in-memory database. For a dedicated pilot database, set the Turso URL and token, then use `bun run migrate --remote <expected-hostname>`. The runner checks the hostname, previous schema and migration checksums. Keep the journal and receipts when rolling back.
 - Run the [repository gates](../README.md#run-locally) with disposable loopback Redis. [TLA-ts](../verification/README.md) checks finite models, their liveness assumptions and weakened guards. XState paths drive the real persistence tests.
-- Before rollout, record the active deployment and bot ID. Verify the allowlist, one writer per daemon, no pending work, and no unresolved approvals, effects or occurrences. An ordinary preview skips Daemons.
+- Before rollout, record the active deployment and bot ID. Verify the allowlist, one writer per daemon, no pending work, and no unresolved approvals, effects or occurrences. The `devver` custom preview runs both daemons on the Wack Hacker project.
 - A replacement writer acquires the lease after release or expiry. It resumes admitted work by source and turn. A Discord retry uses the original nonce for at most 90 seconds. Redis keeps delivered, retired and uncertain receipts for 24 hours. If a provider times out after dispatch, reconcile its exact receipt before considering a new attempt.
 - Drain before reverting to an older reader. Older versions may reject new progress fields or ignore source guards. Never let an old writer replay unresolved work. Restore the recorded pilot deployment, verify the bot identity, both leases and empty queue, then promote the tested deployment. The [main bot's workflows](community-migration.md) and its incompatible session history require a separate cutover.

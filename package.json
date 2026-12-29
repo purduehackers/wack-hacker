@@ -7,20 +7,10 @@
     "#*": "./agent/*"
   },
   "scripts": {
-    "dev": "eve dev",
-    "gateway": "bun gateway/index.ts",
-    "community": "bun community/index.ts",
-    "community:register": "bun community/register-commands.ts",
-    "check:commit-overflow": "bun scripts/check-commit-overflow.ts",
-    "check:models": "bun scripts/check-models.ts",
-    "check:oxray": "bun scripts/check-oxray.ts",
-    "migrate": "bun scripts/migrate.ts",
-    "check:invariants": "bun scripts/check-invariants.ts",
-    "build": "eve build",
-    "start": "eve start",
     "lint": "oxlint --deny-warnings",
     "typecheck": "tsc --noEmit",
-    "format": "oxfmt"
+    "format": "oxfmt",
+    "verify": "bun run lint && bun run typecheck && oxfmt --check . && bun test"
   },
   "dependencies": {
     "@ai-sdk/groq": "4.0.102",
