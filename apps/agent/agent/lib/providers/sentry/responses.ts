@@ -1,0 +1,35 @@
+import type { SdkResult } from "@sentry/api";
+import { UpstreamError } from "@wack/io/errors.ts";
+import { Result } from "better-result";
+
+/** Keep the status and operation without exposing headers or private response bodies. */
+export async function sentryCall<T>(
+  operation: string,
+  request: Promise<SdkResult<T>>,
+): Promise<Result<T, UpstreamError>> {
+  const response = await Result.tryPromise({
+    try: () => request,
+    catch: () =>
+      new UpstreamError({
+        service: "Sentry",
+        status: 502,
+        detail: `Invalid response for ${operation}`,
+      }),
+  });
+  if (Result.isError(response)) return Result.err(response.error);
+  const result = response.value;
+  if ("error" in result) {
+    const status = result.response?.status ?? 502;
+    return Result.err(
+      new UpstreamError({
+        service: "Sentry",
+        status,
+        detail:
+          status === 429
+            ? "Sentry API rate limited. Try again in a moment."
+            : `Sentry ${operation} failed`,
+      }),
+    );
+  }
+  return Result.ok(result.data);
+}

@@ -1,0 +1,57 @@
+{
+  "name": "@wack/agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#*": "./agent/*"
+  },
+  "scripts": {
+    "dev": "bun run --parallel dev:eve dev:gateway",
+    "dev:eve": "eve dev",
+    "dev:gateway": "bun --watch gateway/index.ts",
+    "build": "eve build && bun build --target=bun --outdir=gateway/dist gateway/index.ts",
+    "start": "bun run --parallel start:eve start:gateway",
+    "start:eve": "eve start",
+    "start:gateway": "bun gateway/dist/index.js",
+    "test": "bun test ./tests",
+    "verify": "bun test ./verification"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "2.0.122",
+    "@discordjs/rest": "^2.6.3",
+    "@libsql/client": "0.18.0",
+    "@linear/sdk": "104.3.0",
+    "@notionhq/notion-mcp-server": "2.7.0",
+    "@octokit/auth-app": "8.3.1",
+    "@purduehackers/phack-cli": "0.2.0",
+    "@sentry/api": "4.16.0",
+    "@sentry/mcp-server": "4.9.0",
+    "@vercel/blob": "^3.0.1",
+    "@vercel/global-config": "^1.5.1",
+    "@vercel/sandbox": "^5.4.1",
+    "@vercel/sdk": "1.28.82",
+    "@wack/badges": "workspace:*",
+    "@wack/buffer": "workspace:*",
+    "@wack/commit-overflow": "workspace:*",
+    "@wack/discord": "workspace:*",
+    "@wack/events": "workspace:*",
+    "@wack/io": "workspace:*",
+    "ai": "^7.1.21",
+    "better-result": "^3.0.1",
+    "croner": "^11.2.1",
+    "discord-api-types": "^0.38.65",
+    "discord.js": "^14.29.0",
+    "drizzle-orm": "0.45.4",
+    "eve": "1.30.0",
+    "just-bash": "3.6.5",
+    "octokit": "5.0.7",
+    "redis": "6.4.0",
+    "sharp": "^0.35.6",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@wack/verification": "workspace:*",
+    "xstate": "5"
+  }
+}

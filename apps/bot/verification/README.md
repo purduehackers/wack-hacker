@@ -1,0 +1,15 @@
+# Discord bot verification
+
+Run `bun run verify` from `apps/bot` to check scheduler handoff and event ownership. The [model cases](models.test.ts) and [Redis tests](../tests/machines/) use the same scheduler transitions. The [shared checker](../../../packages/verification/check.ts) requires complete exploration and a counterexample for every removed guard.
+
+| Model                      | Scope of one search                                                                       | Safety claim                                                                                                                                                                                                                           |
+| -------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Community](Community.tla) | One event or Indianapolis job minute, one legacy worker and two successive daemon writers | A legacy worker and a daemon cannot both reserve the same event or minute. Job dispatch also requires fresh policy, bot identity, cron and lease checks.                                                                               |
+| [Ownership](Ownership.tla) | One Discord identity, two clients, independent handoffs and seven event classes           | A responsibility can be claimed once by its assigned daemon. [Conformance tests](../tests/machines/ownership.test.ts) exercise both Redis leases, message intake, interaction dispatch and a simulated single Discord acknowledgement. |
+
+## Assumptions and limits
+
+- The [production ledger](../coordination.ts) and legacy worker share Redis and the same event or job key. The model assumes an atomic reservation within the retained key's lifetime. [Redis cutover tests](../tests/cutover.test.ts) exercise both claim orders and a race for each key family. The event check covers only handlers with a shared deduplication key, for five minutes. It ends at reservation.
+- The [bot scheduler](../framework/schedules.ts) accepts aligned ticks less than 120 seconds old. The midnight countdown may take ten extra seconds to finish an existing job. Admitted Commit Overflow scans have up to 30 minutes from their scheduled start. Redis retains each schedule claim for 14 days, covering both instances of a repeated local minute when daylight saving time ends. Losing the lease can leave a `claimed` marker even when the worker returns `skipped` or `unknown`. Confirmation records the job adapter's result. The model treats the job body as one call.
+
+Run `bun run test` with `REDIS_TEST_URL` set to a disposable loopback Redis instance to exercise both clients. The [agent models](../../agent/verification/README.md) cover conversation delivery, access and work recovery.

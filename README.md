@@ -1,39 +1,37 @@
 # Wack Hacker
 
-Purdue Hackers uses one Discord identity per environment. Wack Devver is for development and Wack Hacker is for production. Two Bun daemons log in independently with that environment’s bot token.
+Wack Hacker runs in production. Wack Devver runs from the `codex/wack-eve-mcp-daemon` branch in Vercel’s `devver` environment. Each environment has one Discord identity.
 
-See [architecture and operating instructions](docs/architecture.md), [multiplayer examples](docs/multiplayer.md), [verification](verification/README.md) and the [community migration inventory](docs/community-migration.md). Wack Devver serves #clankers and #p-wack-hacker. Wack Hacker owns the public feeds and scheduled posts.
+## Workspace
 
-| Process                         | Responsibilities                                                                                                                        |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| [Gateway](gateway/index.ts)     | Conversation, work threads, [agent approvals](gateway/interactions.ts) and delivery for one Eve agent                                   |
-| [Community](community/index.ts) | All seven slash commands, autocomplete, command buttons, #ship and #checkpoints threads and reactions, moderation, events and schedules |
+The agent and bot connect to Discord independently using the same bot identity. The gateway runs as a separate process inside the agent workspace. Only the gateway calls Eve.
 
-Each process opens its own discord.js session. Only the gateway has an Eve binding. Each process has its own Redis lease. Neither calls the other.
+| Workspace            | Responsibilities                                                                                                                                                                                         | Tests                      | TLA+                                 |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------ |
+| [Agent](apps/agent/) | [Eve](apps/agent/agent/) runs tools and scheduled work. The [gateway](apps/agent/gateway/) handles conversation, approvals and replies. Both use [lib](apps/agent/lib/) for context, policy and storage. | [Tests](apps/agent/tests/) | [9 models](apps/agent/verification/) |
+| [Bot](apps/bot/)     | Commands, buttons, moderation, event jobs and the daily Buffer snapshot.                                                                                                                                 | [Tests](apps/bot/tests/)   | [2 models](apps/bot/verification/)   |
+
+Keep code in the app that owns it. Use a package when both apps need the same capability. Shared integrations cover [Discord](packages/discord/), [badges](packages/badges/), [events](packages/events/), [Commit Overflow](packages/commit-overflow/) and [Buffer](packages/buffer/). Buffer imports the agent’s MCP client and database helpers directly. [I/O](packages/io/) contains Redis, JSON and error handling. [Verification](packages/verification/) supplies the test fixtures and model checker. Package tests live in the package’s own `tests/` folder.
+
+Vercel reads [the deployment configuration](packages/agents/vercel.ts) from its existing project root. It builds Eve and two independent daemons. Each daemon holds its own Redis lease.
 
 ## Run locally
 
-Use Bun 1.5 and Node 24 for the Eve CLI.
+Use Bun 1.5 and Node 24. Copy [.env.example](.env.example) to `.env` and use a development Discord token and disposable data stores. Keep a development installation out of production publication channels.
 
 ```sh
 bun install --frozen-lockfile
-bun run verify
+bun run dev
 ```
 
-Verification checks lint, types, formatting, the TLA+ models and the test suite. Set `REDIS_TEST_URL` to a disposable Redis server on `127.0.0.1` for the integration tests. CI provides one.
+`bun run build` builds all three processes. `bun run start` runs their built outputs. Run `bun run dev` inside `apps/agent` for Eve and the gateway together or inside `apps/bot` for just the bot. The gateway and bot serve health checks on ports 8080 and 8081.
 
-Use `bun run eve dev` for Eve, `bun gateway/index.ts` for the gateway and `bun community/index.ts` for the community bot. The daemons expose liveness checks on ports 8080 and 8081.
+`bun run lint` enforces Oxray with warnings denied. `bun run format` formats the workspace. `bun run typecheck` uses TypeScript 7’s native compiler. `bun run verify` checks the TLA+ models with TLA-ts. `bun run test` runs the remaining Bun tests. Both commands work from the repository root or inside either app. Set `REDIS_TEST_URL` to a disposable loopback Redis instance for integration tests.
 
-## Run the bot
+## Using Discord
 
-Use the configured bot token and application ID, Message Content intent, Redis, Turso and a shared agent ingress secret. See [.env.example](.env.example). The two daemons start with the same identity and acquire independent leases. The community daemon registers changed guild commands on login.
+The bot registers `/ping` and `/commit-overflow`. Mention Wack to check a project card, save an update, change reminders, look up an event or submit badge artwork in a workshop thread. Attach the badge SVG first and optional stamp SVG second. Workshop access needs a configured service and channel. Organizers can request Hack Night setup or reset, an image drop linked to a published CMS event, or a phack.rs short link in an authorized room.
 
-Discord permissions apply across the guild when the channel lists are absent. For concurrent installations, scope the development bot with `DISCORD_CHANNEL_IDS` and `ORGANIZER_CHANNEL_IDS`. Keep the live forum, moderation, feeds and scheduled posts with one installation. The deployment variable names for production integrations are in the [feature comparison](docs/feature-parity.md).
+Reply to an earlier message to select a conversation. A task can move into a thread. Use the approval buttons for a specific write. A plain “yes” never authorizes one.
 
-## Conversations
-
-Wack shows Discord's typing indicator while preparing a reply. The gateway logs reply time through Discord acknowledgement and whether a request went to Eve. These details stay out of messages.
-
-A normal mention can stay inline. Work gets a public thread. Reply to a specific message to choose the topic. A correction applies at the next model step if one remains. Answer a paused question by replying directly to the question card. Use the exact action’s approval buttons for a write. A plain “yes” never authorizes an action. In a configured organizer workspace Wack can also read up to four verified Discord attachments per request, 1 MiB each and 2 MiB total.
-
-Push to `codex/wack-eve-mcp-daemon` to deploy Wack Devver through GitHub to the `devver` preview environment on `wack-hacker-v2`. Follow the [production handoff](docs/community-migration.md) before merging into main.
+See [architecture](docs/architecture.md), [conversation examples](docs/multiplayer.md), [agent verification](apps/agent/verification/README.md), [bot verification](apps/bot/verification/README.md) and [deployment](docs/community-migration.md).

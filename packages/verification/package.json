@@ -1,0 +1,17 @@
+{
+  "name": "@wack/verification",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./*"
+  },
+  "dependencies": {
+    "better-result": "^3.0.1",
+    "tla": "0.0.34",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "oxc-parser": "0.123.0"
+  }
+}

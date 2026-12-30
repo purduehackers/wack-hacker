@@ -20,7 +20,7 @@ The older [Discord gateway](https://github.com/purduehackers/wack-hacker/blob/cc
 | What is underway?            | The requester can see the current objective and phase, completed activity categories, pending approval and names and sizes of staged files. Another speaker cannot borrow that work context.                                          |
 | What happened?               | Task receipts determine status. Discord delivery completes after a successful send. A bot’s earlier promise is never proof that it happened.                                                                                          |
 
-The 75-second window for an expected answer governs attention. A later direct mention can still use history. The [gateway](../gateway/context.ts) checks history permissions, bounds the read and separates the current request from quotations. The [Eve hook](../agent/lib/updates.ts) adds the origin and quotes for that turn only. The pilot keeps one Discord writer and one Eve agent. It creates no global profile of a member.
+The 75-second window for an expected answer governs attention. A later direct mention can still use history. The [gateway](../apps/agent/gateway/context.ts) checks history permissions, bounds the read and separates the current request from quotations. The [Eve hook](../apps/agent/agent/lib/updates.ts) adds the origin and quotes for that turn only. The pilot keeps one Discord writer and one Eve agent. It creates no global profile of a member.
 
 ## Design references
 

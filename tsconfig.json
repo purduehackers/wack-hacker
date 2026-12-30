@@ -1,13 +1,9 @@
 {
   "extends": "./tsconfig.base.json",
-  "compilerOptions": { "types": ["bun", "node"], "module": "esnext", "esModuleInterop": true },
-  "include": [
-    "*.ts",
-    "agent/**/*.ts",
-    "gateway/**/*.ts",
-    "community/**/*.ts",
-    "shared/**/*.ts",
-    "tests/**/*.ts",
-    "packages/agents/vercel.ts"
-  ]
+  "compilerOptions": {
+    "types": ["bun", "node"],
+    "module": "esnext",
+    "esModuleInterop": true
+  },
+  "include": ["apps/**/*.ts", "packages/**/*.ts"]
 }

@@ -19,3 +19,7 @@ coverage
 **/.env.*
 !.env.example
 !**/.env.example
+
+**/dist
+**/tests
+apps/*/verification

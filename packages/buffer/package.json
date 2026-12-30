@@ -1,0 +1,17 @@
+{
+  "name": "@wack/buffer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./*"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "2.0.122",
+    "@libsql/client": "0.18.0",
+    "@wack/io": "workspace:*",
+    "better-result": "^3.0.1",
+    "drizzle-orm": "0.45.4",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,236 @@
+/** @fileoverview Bridge one bound Eve approval at a time to the authenticated gateway. */
+
+import { Result } from "better-result";
+import {
+  activeTurn,
+  foldEvents,
+  openInteractions,
+  position,
+  type Interaction,
+  type ReceivedEvent,
+  type SessionView,
+} from "eve/events";
+import type { Session } from "eve/sessions";
+import { z } from "zod";
+
+import { discordAuth } from "../../lib/access.ts";
+import {
+  actionStore,
+  actionId,
+  staleDiscordClaimMs,
+  type ActionRecord,
+} from "../../lib/actions.ts";
+import { mayDecide, type Recheck } from "../../lib/approvals.ts";
+import type { Effect } from "../../lib/effects.ts";
+import type { Approval, Decision, Subject } from "../../lib/wire.ts";
+import { effectProposal } from "./effect-interaction.ts";
+import { canResumeWithAccess, type PendingProposal } from "./interaction-policy.ts";
+import { memoryCheck, memoryProposal, decideMemory } from "./memory-interaction.ts";
+import { providerProposal } from "./providers/authorization.ts";
+import { operations } from "./providers/catalog.ts";
+import { mediaTools } from "./providers/discord.ts";
+import { remote } from "./providers/policy.ts";
+import { reminderProposal } from "./reminder-interaction.ts";
+const closed = "closed";
+const unavailable = "unavailable";
+
+function reviewCall(view: SessionView, turn: string) {
+  return openInteractions(view).find(
+    (item) =>
+      item.turnId === turn &&
+      item.request.kind === "approval" &&
+      !!item.call &&
+      (["review_memory", "organizer_action", "reminder"].includes(item.call.name) ||
+        operations.has(item.call.name) ||
+        remote.has(item.call.name) ||
+        (item.call.name.startsWith("discord_") && mediaTools.has(item.call.name.slice(8)))),
+  );
+}
+
+/** Only the committed interaction's timestamp determines its lifetime, even after a restart. */
+export function interactionExpiry(events: readonly ReceivedEvent[], id: string) {
+  const opened = events.find(
+    (line) =>
+      line.type === "interaction.opened" &&
+      z.object({ interactionId: z.string() }).safeParse(line.data).data?.interactionId === id,
+  );
+  return (Date.parse(opened?.meta.at ?? "") || 0) + 10 * 60_000;
+}
+
+type Proposal = PendingProposal & {
+  ref?: Parameters<typeof decideMemory>[3];
+  payload?: Effect;
+};
+
+async function proposal(
+  scope: Subject,
+  entry: Interaction,
+  sessionId: string,
+  expiresAt: number,
+): Promise<Proposal | { declined: ActionRecord } | "closed" | "unavailable"> {
+  switch (entry.call?.name) {
+    case "review_memory":
+      return memoryProposal(scope, entry, sessionId, expiresAt);
+    case "organizer_action":
+      return effectProposal(scope, entry, sessionId, expiresAt);
+    case "reminder":
+      return reminderProposal(scope, entry, sessionId, expiresAt);
+    default:
+      return providerProposal(scope, entry, sessionId, expiresAt);
+  }
+}
+
+/** The actual reviewer is the responder. The original requester's session and tool scope stay fixed. */
+async function settle(session: Session, scope: Subject, record: ActionRecord, check: Recheck) {
+  if (
+    !record.approverId ||
+    record.principalId !== scope.owner ||
+    !(await canResumeWithAccess(record, check))
+  )
+    return false;
+  const auth = discordAuth({ ...scope, owner: record.approverId });
+  const { interactionId } = record;
+  const optionId = record.status === "denied" ? "deny" : "approve";
+  await session.respond([{ interactionId, optionId }], {
+    idempotencyKey: "review:" + record.id,
+    auth: {
+      ...auth,
+      attributes: {
+        ...auth.attributes,
+        approvalInteraction: interactionId,
+        approvalAction: record.id,
+      },
+    },
+  });
+  return true;
+}
+
+/** Another request can settle this card during the evidence check. */
+async function closeIfOpen(session: Session, view: SessionView, waiting: Interaction) {
+  const tail = await Array.fromAsync(session.stream({ follow: false, startIndex: position(view) }));
+  const current = reviewCall(foldEvents(view, tail), waiting.turnId);
+  if (current?.interactionId === waiting.interactionId) {
+    await session.cancel({ turnId: waiting.turnId });
+    await cancelApprovals(session.id, waiting.turnId);
+  }
+}
+
+/** Recover if the gateway retires a job before it cancels the Eve interaction. */
+export async function expireReview(
+  session: Session,
+  view: SessionView,
+  events: readonly ReceivedEvent[],
+) {
+  const turn = activeTurn(view);
+  const pending = turn && reviewCall(view, turn.turnId);
+  if (pending && interactionExpiry(events, pending.interactionId) <= Date.now())
+    await closeIfOpen(session, view, pending);
+}
+
+/** The replacement writer reconstructs the immutable payload to look for provider evidence. */
+function pendingCard({
+  record,
+  payload,
+  text,
+  input,
+}: Proposal): Approval | "unavailable" | "closed" {
+  const { status, expiresAt, id } = record;
+  const local = operations.get(
+    z.object({ operation: z.string() }).safeParse(input.args).data?.operation ?? "",
+  );
+  const capability =
+    local?.domain === "commit-overflow"
+      ? ("public.create" as const)
+      : ("organization.write" as const);
+  const now = Date.now();
+  if (
+    status === "executing" &&
+    (!payload || now - record.updatedAt < staleDiscordClaimMs || expiresAt <= now)
+  )
+    return unavailable;
+  const deliver = status === "authorized" || status === "executing";
+  if (status !== "pending" && !(deliver && payload)) return closed;
+  return {
+    id,
+    text,
+    expiresAt,
+    review: record.risk === "high-impact" ? "second-party" : "requester",
+    ...(record.provider !== "memory" && { capability }),
+    ...(deliver && { dispatch: payload }),
+  };
+}
+
+/** Recover an approved call from Eve. The fresh Discord writer alone may claim and execute it. */
+export async function pendingApproval(
+  session: Session,
+  view: SessionView,
+  scope: Subject,
+  events: readonly ReceivedEvent[],
+): Promise<Approval | "closed" | "unavailable"> {
+  const task = activeTurn(view);
+  if (!task || task.metadata?.source !== scope.source) return closed;
+  const waiting = reviewCall(view, task.turnId);
+  if (!waiting) return closed;
+  const result = await proposal(
+    scope,
+    waiting,
+    session.id,
+    interactionExpiry(events, waiting.interactionId),
+  );
+  if (result === unavailable) return unavailable;
+  if (result !== closed && "declined" in result) {
+    if (await settle(session, scope, result.declined, memoryCheck(scope))) return closed;
+  } else if (result !== closed) {
+    const card = pendingCard(result);
+    if (card !== closed) return card;
+    if (await settle(session, scope, result.record, result.check)) return closed;
+  }
+  await closeIfOpen(session, view, waiting);
+  return closed;
+}
+
+/** Rebuild the entire request from the Eve call and SQL record before recording the click. */
+export async function respond(session: Session, view: SessionView, op: Decision) {
+  const rejected = Response.json({ kind: "rejected" });
+  const task = activeTurn(view);
+  const waiting = reviewCall(view, op.turn);
+  const store = actionStore();
+  if (
+    !store ||
+    task?.turnId !== op.turn ||
+    task.metadata?.source !== op.source ||
+    !waiting?.call ||
+    op.id !== actionId({ sessionId: session.id, turnId: task.turnId, callId: waiting.call.callId })
+  )
+    return rejected;
+  const bound = await store.read(op.id);
+  if (
+    Result.isError(bound) ||
+    bound.value.interactionId !== waiting.interactionId ||
+    !mayDecide(bound.value, op.actor)
+  )
+    return rejected;
+  const result = await proposal(op, waiting, session.id, bound.value.expiresAt);
+  if (
+    result === closed ||
+    result === unavailable ||
+    "declined" in result ||
+    result.record.status !== "pending"
+  )
+    return rejected;
+  const saved = result.ref
+    ? await decideMemory(store, op, result.input, result.ref)
+    : await store.decide(result.input, op.actor, op.decision === "approve", result.check);
+  if (Result.isError(saved) || saved.value.approverId !== op.actor) return rejected;
+  if (
+    !(saved.value.provider === "discord" && saved.value.status === "authorized") &&
+    !(await settle(session, op, saved.value, result.check))
+  )
+    return rejected;
+  return Response.json({ kind: "pending", session: session.id, turn: op.turn });
+}
+
+/** Cancellation invalidates unfinished decisions. In-flight writes retain their receipts. */
+export async function cancelApprovals(sessionId: string, turnId: string) {
+  await actionStore()?.invalidateTurn(sessionId, turnId);
+}

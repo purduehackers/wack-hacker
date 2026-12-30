@@ -1,0 +1,14 @@
+{
+  "name": "@wack/discord",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./*"
+  },
+  "dependencies": {
+    "better-result": "^3.0.1",
+    "discord.js": "^14.29.0",
+    "zod": "4.6.7"
+  }
+}

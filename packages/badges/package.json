@@ -1,0 +1,17 @@
+{
+  "name": "@wack/badges",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./*"
+  },
+  "dependencies": {
+    "@wack/discord": "workspace:*",
+    "@wack/io": "workspace:*",
+    "better-result": "^3.0.1",
+    "discord-api-types": "^0.38.65",
+    "discord.js": "^14.29.0",
+    "zod": "4.6.7"
+  }
+}

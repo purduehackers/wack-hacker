@@ -1,24 +1,45 @@
-import project from "../../vercel.ts";
+/** The Vercel project root is packages/agents. Both images use the repository build context. */
+import { resolve } from "node:path";
 
-// The shared Vercel project builds from packages/agents while main uses the monorepo.
-const root = "../..";
+import { withEve } from "eve/vercel";
+
+/** The gateway calls the Eve service from the same release. No public bot listener. */
+const project = await withEve(
+  {
+    daemons: {
+      bot: {
+        root: "../..",
+        entrypoint: "apps/bot/Dockerfile",
+        instances: { iad1: 1 },
+        resources: { requests: { memory: "1Gi" } },
+        terminationGracePeriodSeconds: 30,
+        livenessProbe: { httpGet: { port: 8081, path: "/live" }, initialDelaySeconds: 20 },
+      },
+      gateway: {
+        root: "../..",
+        entrypoint: "apps/agent/gateway/Dockerfile",
+        instances: { iad1: 1 },
+        resources: { requests: { memory: "1Gi" } },
+        terminationGracePeriodSeconds: 30,
+        livenessProbe: { httpGet: { port: 8080, path: "/live" }, initialDelaySeconds: 20 },
+        bindings: [{ type: "service", service: "eve", format: "url", env: "EVE_SERVICE_URL" }],
+      },
+    },
+  },
+  { root: resolve(import.meta.dir, "../../apps/agent") },
+);
 const vercel = {
   ...project,
-  daemons: {
-    community: { ...project.daemons.community, root },
-    gateway: { ...project.daemons.gateway, root },
-  },
   services: {
     eve: {
       ...project.services.eve,
       root: ".",
       installCommand: "cd ../.. && bun install --frozen-lockfile",
       buildCommand:
-        "cd ../.. && bun run eve build && mkdir -p packages/agents/.vercel && mv .vercel/output packages/agents/.vercel/",
-      devCommand: "cd ../.. && bun run eve dev",
+        "cd ../../apps/agent && bun run eve build && mkdir -p ../../packages/agents/.vercel && mv .vercel/output ../../packages/agents/.vercel/",
+      devCommand: "cd ../../apps/agent && bun run dev:eve",
     },
   },
 };
-
 export const config = vercel;
 export default vercel;

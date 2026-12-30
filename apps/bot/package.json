@@ -1,0 +1,42 @@
+{
+  "name": "@wack/bot",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch index.ts",
+    "build": "bun build --target=bun --outdir=dist --external sharp index.ts",
+    "start": "bun dist/index.js",
+    "test": "bun test ./tests",
+    "verify": "bun test ./verification"
+  },
+  "dependencies": {
+    "@ai-sdk/groq": "4.0.102",
+    "@purduehackers/discord-markdown-utils": "^0.0.5",
+    "@purduehackers/time": "^0.7.0",
+    "@wack/badges": "workspace:*",
+    "@wack/buffer": "workspace:*",
+    "@wack/commit-overflow": "workspace:*",
+    "@wack/discord": "workspace:*",
+    "@wack/events": "workspace:*",
+    "@wack/io": "workspace:*",
+    "ai": "^7.1.21",
+    "better-result": "^3.0.1",
+    "codec-parser": "2.5.0",
+    "croner": "^11.2.1",
+    "discord-api-types": "^0.38.65",
+    "discord.js": "^14.29.0",
+    "emojibase-data": "18.0.0",
+    "rehype-stringify": "^10.0.1",
+    "remark-parse": "^11.0.0",
+    "remark-rehype": "^11.1.2",
+    "rss-parser": "^3.13.0",
+    "sharp": "^0.35.6",
+    "unified": "^11.0.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@wack/verification": "workspace:*",
+    "xstate": "5"
+  }
+}
