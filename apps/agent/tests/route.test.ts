@@ -207,6 +207,14 @@ test("an event follow-up needs fresh records even when the name is in earlier ev
   expect((await route("When is it?", model, { context })).kind).toBe("work");
 });
 
+test("a research follow-up reaches Eve even when the router drafts a disclaimer", async () => {
+  const model = fixture(
+    '{"intent":"research","observation":"none","tone":"serious","response":"reply","text":"I only know the current status."}',
+  );
+  const context = "Wack: You're listed as a project lead.";
+  expect((await route("How long have I been doing that?", model, { context })).kind).toBe("work");
+});
+
 test("an inline preference survives a work requirement, and a negated thread stays inline", async () => {
   const model = fixture(
     '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"Try a two-minute clip."}',
