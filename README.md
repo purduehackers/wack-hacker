@@ -1,47 +1,85 @@
 # Wack Hacker
 
-## Environments
+Wack Hacker is the **Discord-native multiplayer AI agent** we built to run [Purdue Hackers](https://www.purduehackers.com). Tell it a workshop changed rooms and it can update our website, fix the Discord event and edit the Instagram post we scheduled in Buffer, all from one thread.
 
-| Stage       | Git source                   | Vercel                                | Discord                                     |
-| ----------- | ---------------------------- | ------------------------------------- | ------------------------------------------- |
-| Development | Feature branches from `main` | Local Development and branch previews | No live bot credentials                     |
-| Staging     | `staging`                    | Custom `staging` environment          | Wack Devver in #clankers and #p-wack-hacker |
-| Production  | `main`                       | Production                            | Wack Hacker                                 |
+![Wack Hacker opens a pull request for a blog bug and pings Ray when the preview is ready. Ray reacts with 👍 and Wack Hacker adds ✅.](docs/assets/discord-thread.png)
 
-Start each change from the latest `main`. Open a pull request against `main` and merge the candidate into `staging` to test it with Devver. Once verified, merge the reviewed pull request into `main`. GitHub triggers both deployments.
+[Multiplayer](docs/README.md#what-is-a-multiplayer-agent) means you can ask Wack Hacker to act on a teammate’s report, add a screenshot to their investigation or start your own task in the same thread. Everyone can follow the work in Discord. Each request runs with the permissions of the person who made it.
 
-Production and staging use separate Discord tokens, ingress secrets, Redis, Turso and organizer computers. Some provider accounts are shared, so changes made through Devver can affect real services. Only production can publish to Commit Overflow.
+## MCP integrations
 
-## Workspace
-
-The agent and bot connect to Discord independently using the same bot identity. The gateway runs as a separate process inside the agent workspace. Only the gateway calls Eve.
-
-| Workspace            | Responsibilities                                                                                                                                                                                         | Tests                      | TLA+                                 |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------ |
-| [Agent](apps/agent/) | [Eve](apps/agent/agent/) runs tools and scheduled work. The [gateway](apps/agent/gateway/) handles conversation, approvals and replies. Both use [lib](apps/agent/lib/) for context, policy and storage. | [Tests](apps/agent/tests/) | [9 models](apps/agent/verification/) |
-| [Bot](apps/bot/)     | Commands, buttons, moderation, event jobs and the daily Buffer snapshot.                                                                                                                                 | [Tests](apps/bot/tests/)   | [2 models](apps/bot/verification/)   |
-
-Keep code in the app that owns it. Use a package when both apps need the same capability. Shared integrations cover [Discord](packages/discord/), [badges](packages/badges/), [events](packages/events/), [Commit Overflow](packages/commit-overflow/) and [Buffer](packages/buffer/). Buffer imports the agent’s MCP client and database helpers directly. [I/O](packages/io/) contains Redis, JSON and error handling. [Verification](packages/verification/) supplies the test fixtures and model checker. Package tests live in the package’s own `tests/` folder.
-
-Vercel reads [the deployment configuration](packages/agents/vercel.ts) from its existing project root. It builds Eve and two independent daemons. Each daemon holds its own Redis lease.
+<table>
+  <tr>
+    <td align="center" colspan="4"><img src="docs/assets/integrations/discord.png" alt="" width="32" height="32"><br>Discord</td>
+  </tr>
+  <tr>
+    <td align="center" width="220"><img src="docs/assets/integrations/github.png" alt="" width="32" height="32"><br>GitHub</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/linear.png" alt="" width="32" height="32"><br>Linear</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/notion.png" alt="" width="32" height="32"><br>Notion</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/figma.png" alt="" width="32" height="32"><br>Figma</td>
+  </tr>
+  <tr>
+    <td align="center" width="220"><img src="docs/assets/integrations/vercel.png" alt="" width="32" height="32"><br>Vercel</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/cloudflare.png" alt="" width="32" height="32"><br>Cloudflare</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/sentry.png" alt="" width="32" height="32"><br>Sentry</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/cms.png" alt="" width="32" height="32"><br>Payload CMS</td>
+  </tr>
+  <tr>
+    <td align="center" width="220"><img src="docs/assets/integrations/buffer.png" alt="" width="32" height="32"><br>Buffer</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/resend.png" alt="" width="32" height="32"><br>Resend</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/hunter.png" alt="" width="32" height="32"><br>Hunter</td>
+    <td align="center" width="220"><img src="docs/assets/integrations/exa.png" alt="" width="32" height="32"><br>Exa</td>
+  </tr>
+</table>
 
 ## Run locally
 
-Use Bun 1.5 and Node 24. Copy [.env.example](.env.example) to `.env` and use a development Discord token and disposable data stores. Keep a development installation out of production publication channels.
+Install Bun 1.5.0 and Node.js 24.
 
 ```sh
+git clone https://github.com/purduehackers/wack-hacker.git
+cd wack-hacker
 bun install --frozen-lockfile
 bun run dev
 ```
 
-`bun run build` builds all three processes. `bun run start` runs their built outputs. Run `bun run dev` inside `apps/agent` for Eve and the gateway together or inside `apps/bot` for just the bot. The gateway and bot serve health checks on ports 8080 and 8081.
+The [Eve development server](http://127.0.0.1:2000) runs on port `2000`. Both Discord clients stay offline until you configure a bot.
 
-`bun run lint` enforces Oxray with warnings denied. `bun run format` formats the workspace. `bun run typecheck` uses TypeScript 7’s native compiler. `bun run verify` checks the TLA+ models with TLA-ts. `bun run test` runs the remaining Bun tests. Both commands work from the repository root or inside either app. Set `REDIS_TEST_URL` to a disposable loopback Redis instance for integration tests.
+### Test in Discord
 
-## Using Discord
+Purdue Hackers maintainers can [test a branch with Wack Devver on staging](docs/operations/deployment.md#environments). Local development and branch previews have no Discord credentials by default.
 
-The bot registers `/ping` and `/commit-overflow`. Mention Wack to check a project card, save an update, change reminders, look up an event or submit badge artwork in a workshop thread. Attach the badge SVG first and optional stamp SVG second. Workshop access needs a configured service and channel. Organizers can request Hack Night setup or reset, an image drop linked to a published CMS event, or a phack.rs short link in an authorized room.
+Wack Hacker uses [Purdue Hackers’ server, channel and role IDs](packages/discord/constants.ts). Use a separate development bot installed in that server. **Startup syncs the bot’s slash commands across the server**, even when you limit it to a test channel.
 
-Reply to an earlier message to select a conversation. A task can move into a thread. Use the approval buttons for a specific write. A plain “yes” never authorizes one.
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), open your development application. Copy the application ID from **General Information**. Under **Bot**, enable **Message Content Intent** and get the bot token.
+2. Give the bot permission to view the test channel, read its history, send messages, create public threads and send messages in threads. In Discord, enable Developer Mode and right-click the channel to copy its ID.
+3. Start Redis locally with `redis-server --bind 127.0.0.1` in a separate terminal.
+4. Create `.env` in the repository root. Replace the placeholders below with your settings. Generate the shared secret with `openssl rand -hex 32`.
 
-See [architecture](docs/architecture.md), [conversation examples](docs/multiplayer.md), [agent verification](apps/agent/verification/README.md), [bot verification](apps/bot/verification/README.md) and [deployment](docs/community-migration.md).
+```dotenv
+DISCORD_BOT_CLIENT_ID=<application ID>
+DISCORD_BOT_TOKEN=<bot token>
+DISCORD_CHANNEL_IDS=<test channel ID>
+REDIS_URL=redis://127.0.0.1:6379
+EVE_SERVICE_URL=http://127.0.0.1:2000
+AGENT_INGRESS_SECRET=<generated secret>
+AI_GATEWAY_API_KEY=<Vercel AI Gateway key>
+```
+
+Stop the previous process with Ctrl+C and restart with the shared environment file.
+
+```sh
+bun --env-file=.env run dev
+```
+
+Mention the development bot in your test channel and ask what it can do. Add [credentials for individual services](docs/integrations/providers.md) as you need them.
+
+## Contributing
+
+To report a bug, [open an issue](https://github.com/purduehackers/wack-hacker/issues) with steps to reproduce it, what you expected and what happened.
+
+To contribute code, fork the repository and create a branch for your change.
+
+1. Add a test for the behavior you’re changing. Run the relevant tests by name. For example, `bun test relationships` checks how Wack Hacker follows replies.
+2. Run `bun run lint`, `bunx oxfmt --check .` and `bun run typecheck`. The [full test suite](docs/operations/development.md#run-the-suite-without-provider-credentials) also needs FFmpeg and a disposable Redis instance.
+3. Open a pull request explaining what changed and how you tested it.
