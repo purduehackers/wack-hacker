@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, codex/wack-eve-mcp-daemon]
+    branches: [main, staging]
 
 permissions:
   contents: read

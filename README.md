@@ -47,6 +47,8 @@ The [Eve development server](http://127.0.0.1:2000) runs on port `2000`. Both Di
 
 ### Test in Discord
 
+Purdue Hackers maintainers can [test a branch with Wack Devver on staging](docs/operations/deployment.md#environments). Local development and branch previews have no Discord credentials by default.
+
 Wack Hacker uses [Purdue Hackers’ server, channel and role IDs](packages/discord/constants.ts). Use a separate development bot installed in that server. **Startup syncs the bot’s slash commands across the server**, even when you limit it to a test channel.
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), open your development application. Copy the application ID from **General Information**. Under **Bot**, enable **Message Content Intent** and get the bot token.

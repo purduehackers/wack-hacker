@@ -2,6 +2,18 @@
 
 One Vercel project defines the Eve service and two persistent Discord clients.
 
+## Environments
+
+| Git source                 | Vercel environment                  | Discord                                     |
+| -------------------------- | ----------------------------------- | ------------------------------------------- |
+| Feature branch from `main` | Local Development or branch Preview | No bot credentials by default               |
+| `staging`                  | Custom `staging` environment        | Wack Devver in #clankers and #p-wack-hacker |
+| `main`                     | Production                          | Wack Hacker                                 |
+
+Open a pull request against `main`. Merge the candidate into `staging` to test it with Devver. After verification, merge the reviewed pull request into `main`. GitHub triggers both deployments.
+
+Production and staging use separate Discord identities, ingress secrets, Redis databases, Turso databases and organizer computers. Vercel Development uses staging data. Devver shares some provider accounts with production, so its actions can affect real services. Only production can publish to Commit Overflow.
+
 ## Build and runtime topology
 
 ```mermaid
@@ -33,7 +45,7 @@ flowchart TD
 
 The daemon configuration requests one instance of each in `iad1`, 1 GiB each, a 20-second initial probe delay and 30 seconds of termination grace. Their independent Redis leases handle overlap during replacement. Both may see the same Discord message.
 
-[CI](../../.github/workflows/ci.yml) checks pull requests and pushes to the listed branches. After formatting, lint, types, model checks, application tests and workspace build, CI builds both images with the repository root as the context. Reproduce the image builds locally with a running Docker engine.
+[CI](../../.github/workflows/ci.yml) checks pull requests and pushes to `main` and `staging`. After formatting, lint, types, model checks, application tests and workspace build, CI builds both images with the repository root as the context. Reproduce the image builds locally with a running Docker engine.
 
 ```sh
 docker build -f apps/agent/gateway/Dockerfile .
