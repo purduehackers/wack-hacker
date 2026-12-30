@@ -301,7 +301,7 @@ test("a promoted follow-up gets the same attributed exchanges as inline routing 
   box.add(entry(22, sam), ping + "Draw an airplane");
   box.add(entry(23, job.owner, thread), ping + "Another branch");
   box.add(entry(24, job.owner), "Side chat");
-  box.add({ ...entry(25, job.owner), at: 0 }, ping + "Expired");
+  box.add({ ...entry(25, sam), at: 0 }, "Expired peer remark");
   box.add(entry(100, job.owner), ping + text);
   const inline = await conversation(box.client, fresh, [], { text });
   const handoff = await conversation(box.client, promoted, [], { text });
@@ -315,6 +315,41 @@ test("a promoted follow-up gets the same attributed exchanges as inline routing 
   box.denied.add(job.owner);
   expect(await conversation(box.client, promoted, [], { text })).toBe("");
   expect(box.pages).toHaveLength(3);
+});
+
+test("a retry can reach past a clarification loop after the relationship expires", async () => {
+  await using box = fixture();
+  const at = Date.now() - 96 * 60_000;
+  const ping = "<@" + bot + "> ";
+  const question = box.add(
+    { ...entry(10, job.owner), at },
+    ping + "How long have I been leading the project?",
+  );
+  box.add({ ...entry(11, bot), at: at + 1500 }, "I don't have a start date.", {
+    reference: replyTo(question),
+  });
+  box.add({ ...entry(12, sam), at: at + 2000 }, "unrelated comment");
+  const retry = box.add(entry(16, job.owner), ping + "Try again");
+  const clarification = box.add(entry(17, bot), "Try what?", { reference: replyTo(retry) });
+  const history = [retry, clarification];
+  for (const branch of [job.source, retry.source]) {
+    const request = { ...job, branch };
+    const context = await conversation(box.client, request, history, { text: "Read above" });
+    expect(context).toMatch(/leading the project.*start date.*Try again.*Try what/u);
+    expect(context.match(/Try again/gu)).toHaveLength(1);
+    const promoted = { ...request, thread: job.source, phase: "ready" };
+    expect(await conversation(box.client, promoted, history, { text: "Read above" })).toEqual(
+      context,
+    );
+  }
+  const group = await conversation(box.client, job, history, { text: "What did everyone say?" });
+  expect(group).not.toContain("unrelated comment");
+  box.messages.delete(question.source);
+  expect(
+    await conversation(box.client, { ...job, branch: retry.source }, history, {
+      text: "Read above",
+    }),
+  ).not.toContain("start date");
 });
 
 test("recent history and branch messages share one UTF-8 budget", async () => {

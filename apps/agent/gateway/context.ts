@@ -103,7 +103,6 @@ function recentChat(page: Page, job: Request, bot: string, group: boolean) {
     const cutoff = Date.now() - 30 * 60_000;
     const recent = [...page.values()].filter(
       (post) =>
-        post.createdTimestamp >= cutoff &&
         !post.webhookId &&
         !post.system &&
         post.reference?.type !== MessageReferenceType.Forward &&
@@ -121,7 +120,9 @@ function recentChat(page: Page, job: Request, bot: string, group: boolean) {
                 post.mentions.users.has(bot),
                 post.mentions.repliedUser?.id,
               )) ||
-              (group && !/^(?:[>!/`]|<@|@everyone|@here)/iu.test(post.content.trimStart()))),
+              (group &&
+                post.createdTimestamp >= cutoff &&
+                !/^(?:[>!/`]|<@|@everyone|@here)/iu.test(post.content.trimStart()))),
         )
         .map((post) => post.id),
     );
@@ -297,7 +298,8 @@ export async function evidence(
   const target = job.reference ?? unique.get(job.source)?.reference;
   const anchor = target && before(target, job.source) ? target : undefined;
   const group = groupRequest(text);
-  const scan = !target && (group || (!job.implicit && job.branch === job.source));
+  // Direct mentions can refer to an exchange on this page even after its branch expires.
+  const scan = !target && (group || (!job.implicit && !!job.branch));
   const includePeers = group || discussion.test(text);
   const limit = includePeers ? 20 : 12;
   const recent = [...unique.values()]
