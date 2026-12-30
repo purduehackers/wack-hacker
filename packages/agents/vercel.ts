@@ -1,9 +1,6 @@
-/** The Vercel project root is packages/agents. Both images use the repository build context. */
-import { resolve } from "node:path";
-
 import { withEve } from "eve/vercel";
 
-/** The gateway calls the Eve service from the same release. No public bot listener. */
+/** Vercel runs the config from packages/agents and compiles it into a temporary directory. */
 const project = await withEve(
   {
     daemons: {
@@ -26,7 +23,7 @@ const project = await withEve(
       },
     },
   },
-  { root: resolve(import.meta.dir, "../../apps/agent") },
+  { root: "../../apps/agent" },
 );
 const vercel = {
   ...project,
