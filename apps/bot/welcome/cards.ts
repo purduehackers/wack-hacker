@@ -52,15 +52,15 @@ function row(...items: ButtonBuilder[]) {
 export function opening(state: Session) {
   return {
     content:
-      "hey, welcome to purdue hackers! i’m wack 👋\n\nwant to see what people are making here? pick a button or tell me what you’re into and i’ll show you around.\n\n-# i’m a bot. type `stop` anytime to end the welcome.",
+      "hey!! welcome to purdue hackers :)\n\nwe’re a community of purdue students building ambitious projects across software, hardware, design, music, and more. let me show you around!!\n\nwhat brings you here?\n\n-# i’m a robot. you can also just chat with me or type stop to end this welcome.",
     components: [
       row(
-        button(state, "browse", "Show me a project", "👀").setStyle(ButtonStyle.Primary),
-        button(state, "people", "Meet people", "👋"),
+        button(state, "browse", "Just Looking Around", "👀"),
+        button(state, "people", "Meet People", "👋"),
       ),
       row(
         button(state, "night", "Hack Night", "🌙"),
-        button(state, "build", "Start a project", "🛠️"),
+        button(state, "build", "Work on a Project", "🛠️"),
       ),
     ],
   };

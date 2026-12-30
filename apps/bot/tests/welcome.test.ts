@@ -64,13 +64,14 @@ test("screening enrols only first-time human joins on the full-guild bot", async
   await Promise.all([true, false, false].map((add) => screen(box.journey, member, add, now, send)));
   expect(send).toHaveBeenCalledTimes(1);
   const first = opening(await box.current());
-  expect(first.content).toContain("welcome to purdue hackers");
+  expect(first.content).toContain("we’re a community of purdue students");
+  expect(first.content).toContain("what brings you here?");
   expect(first.content).not.toContain("**");
   expect(
     first.components.flatMap((row) =>
       row.components.map((item) => ("label" in item.data ? item.data.label : "")),
     ),
-  ).toEqual(["Show me a project", "Meet people", "Hack Night", "Start a project"]);
+  ).toEqual(["Just Looking Around", "Meet People", "Hack Night", "Work on a Project"]);
 });
 
 test("a replay retries failed greetings inside the nonce window but leaves blocked DMs alone", async () => {
@@ -140,6 +141,7 @@ test("one click forwards the original post, another advances and a rejected forw
   const state = await box.enter();
   const second = { ...ship, id: "1587190133088591984", text: "", media: true, url: ship.url + "4" };
   const unavailable = mock(async () => {}).mockRejectedValue(new Error("unavailable"));
+  const interpret = mock(async () => ({ profile: state, reply: "" }));
   const outbox: Delivery[] = [];
   const run = async (action: string) =>
     answer(
@@ -154,6 +156,8 @@ test("one click forwards the original post, another advances and a rejected forw
           if ("forward" in message && message.forward.message === second.id) return unavailable();
         },
       },
+      undefined,
+      interpret,
     );
   await run("0:browse");
   expect(outbox[0]).toMatchObject({ forward: { message: ship.id } });
@@ -162,6 +166,7 @@ test("one click forwards the original post, another advances and a rejected forw
   await run(next);
   expect(outbox[2]).toMatchObject({ forward: { message: second.id } });
   expect(outbox[3]?.content).toContain(second.url);
+  expect(interpret).not.toHaveBeenCalled();
   expect(accepts(await box.current(), `welcome:${state.id}:${next}`)).toBe(false);
 });
 
