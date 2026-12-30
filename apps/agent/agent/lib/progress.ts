@@ -17,7 +17,7 @@ import { discordHistory } from "../../lib/history.ts";
 import { memoryKind, memoryLimits, memoryRef } from "../../lib/memory.ts";
 import { discordId } from "../../lib/policy.ts";
 import type { Progress } from "../../lib/progress.ts";
-import { searchEvidence } from "../../lib/search.ts";
+import { publicUrl, searchEvidence } from "../../lib/search.ts";
 import { publicEvent, published } from "../connections/cms.ts";
 import { archiveTools, historyReceipt, projectedSources } from "./alexandria.ts";
 import { stagedFiles } from "./artifacts.ts";
@@ -100,11 +100,19 @@ function memory(call: CallObservation): Milestone["state"] {
   return refused.safeParse(call.output).success ? "failed" : "unknown";
 }
 
+/** Exa MCP supplies a page heading or a search result title followed by its URL. */
+function webEvidence(output: unknown) {
+  const text = z.string().safeParse(output);
+  if (!text.success) return searchEvidence(output).length > 0;
+  const header = /^(?:Title: |# )\S[^\n]*\r?\nURL: (\S+)\r?\n\s*\S/u.exec(text.data);
+  return !!header && publicUrl.safeParse(header[1]).success;
+}
+
 /** Only the corresponding adapter can vouch for the output of a completed call. */
 function result(call: CallObservation, activity: Milestone["activity"]): Milestone["state"] {
   if (activity === "web") {
     if (failedRead.safeParse(call.output).success) return "failed";
-    return searchEvidence(call.output).length ? "confirmed" : "attempted";
+    return webEvidence(call.output) ? "confirmed" : "attempted";
   }
   if (activity === "action") return settlement.safeParse(call.output).data?.status ?? "unknown";
   if (activity === "memory") return memory(call);
@@ -144,7 +152,12 @@ export function milestone(call: CallObservation, view?: SessionView): Milestone 
     !call.error
   ) {
     const sources = projectedSources(view, call.callId);
-    if (sources) entry.state = sources.length ? "confirmed" : "failed";
+    if (sources)
+      entry.state = sources.length
+        ? "confirmed"
+        : failedRead.safeParse(call.output).success
+          ? "failed"
+          : "attempted";
   }
   if (activity === "memory" && call.name === "review_memory") entry.lookup = true;
   return entry;

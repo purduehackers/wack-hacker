@@ -244,6 +244,28 @@ export function modelMessages(history: HarnessRequest["messages"]) {
   return messages;
 }
 
+/**
+ * Allow for tool discovery, a thread page and a public comparison before the final reply.
+ * @see ../../../../AGENTS.md#discord-thread-recaps
+ */
+export function recapRequest(request: HarnessRequest, view: SessionView, turnId: string) {
+  const finished = runs(view, { turnId }).filter((run) => run.outcome === "completed").length;
+  const final = finished >= 5;
+  const instructions = [
+    ...request.instructions,
+    {
+      text:
+        "Give a short recap in one Discord message under 1,800 characters, including links. Cite the opener and relevant updates. Distinguish claims from verified differences. " +
+        (final
+          ? "Answer now from the available evidence. State any gaps and do not promise more research."
+          : "Use discord__fetch_messages on environment.thread with limit 100. When threadStartIncluded is true, stop paging. Only check public sources for missing comparison facts. Answer promptly."),
+    },
+  ];
+  return final
+    ? { ...request, instructions, tools: {}, toolChoice: "none" as const }
+    : { ...request, instructions };
+}
+
 /** Project the owner's current instructions once into each model context without editing history. */
 export const updates = defineHarness({
   /** MCP failures can include provider data even when the normal projection never runs. */
@@ -347,7 +369,10 @@ export const updates = defineHarness({
             environment: { capabilities: capabilities(auth), knowledge: relevant, ...work },
           }),
       });
-    if (!revisions.length) return { ...request, messages };
+    if (!revisions.length) {
+      const prepared = { ...request, messages };
+      return turn.metadata?.recap === "true" ? recapRequest(prepared, ctx.view, turn.id) : prepared;
+    }
     const content =
       "Apply my accepted corrections in environment.work.corrections, oldest first. Keep completed work. Check uncertain results before retrying." +
       (work && current >= 0 ? "" : JSON.stringify(revisions).replaceAll("<", "\\u003c"));

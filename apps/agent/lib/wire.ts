@@ -105,6 +105,7 @@ export type Audited = z.output<typeof audited>;
 export const operation = z.discriminatedUnion("action", [
   subject.extend({
     action: z.literal("start"),
+    recap: z.literal(true).optional(),
     origin: origin.optional(),
     text: z.string().min(1).max(6000),
     singleSource: z.boolean().optional(),
