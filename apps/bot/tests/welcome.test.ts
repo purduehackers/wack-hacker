@@ -10,7 +10,7 @@ import { Client, DiscordAPIError, Events } from "discord.js";
 
 import { Ledger } from "../coordination.ts";
 import { Tasks } from "../lifecycle.ts";
-import { welcomes } from "../settings.ts";
+import { welcomeMode } from "../settings.ts";
 import { activity } from "../welcome/activity.ts";
 import { emailModal, opening } from "../welcome/cards.ts";
 import { chat, requestEmail } from "../welcome/chat.ts";
@@ -44,8 +44,11 @@ const read = async () => [ship];
 test("screening enrols only first-time human joins on the full-guild bot", async () => {
   using box = await welcomeFixture();
   const send = mock(async () => {});
-  expect(welcomes({ ...config, WELCOME_ENABLED: "true" })).toBe(false);
-  expect(welcomes({ ...config, DISCORD_CHANNEL_IDS: ["*"], WELCOME_ENABLED: "true" })).toBe(true);
+  expect(welcomeMode(config)).toBe("off");
+  expect(welcomeMode({ ...config, WELCOME_ENABLED: "true" })).toBe("direct");
+  expect(welcomeMode({ ...config, DISCORD_CHANNEL_IDS: ["*"], WELCOME_ENABLED: "true" })).toBe(
+    "guild",
+  );
   await screen(box.journey, member, false, now, send);
   for (const invalid of [
     { guild: { id: "foreign" } },
@@ -233,13 +236,23 @@ test.skipIf(!process.env.REDIS_TEST_URL)(
     const send = async (message: Delivery) => {
       outbox.push(message);
     };
-    const binding = attachWelcome(client, ledger, tasks, sql.store);
+    const binding = attachWelcome(client, ledger, tasks, sql.store, "guild");
     expect(binding.schedules.map((s) => s.name)).toContain("welcome-reminder");
     const entry = { ...member, joinedTimestamp: Date.now(), send };
     bus.emit(Events.GuildMemberAdd, entry);
     bus.emit(Events.GuildMemberAdd, entry);
     await waitFor(() => outbox.length === 1);
     const state = await sql.current();
+    bus.removeAllListeners();
+    const direct = attachWelcome(client, ledger, tasks, sql.store, "direct");
+    expect(bus.listenerCount(Events.GuildMemberAdd)).toBe(0);
+    expect(direct.event).toBeUndefined();
+    expect(direct.schedules.map((s) => s.name)).toEqual(["welcome-retention"]);
+    bus.emit(Events.MessageCreate, {
+      id: crypto.randomUUID(),
+      author: { id: "other", send },
+      content: "hi",
+    });
     const item = {
       id: crypto.randomUUID(),
       applicationId: bot,

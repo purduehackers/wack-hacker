@@ -47,16 +47,22 @@ export async function screen(
   if (!member.pending) await greet(journey, member.id, joined, now, send);
 }
 
-function scheduler(client: Client<true>, store: WelcomeStore): Schedule[] {
-  return [
-    {
-      name: "welcome-retention",
-      cron: "0 4 * * *",
-      async run({ renew }) {
-        if (await renew()) await store.prune(Date.now());
-        return Result.ok();
-      },
+function scheduler(
+  client: Client<true>,
+  store: WelcomeStore,
+  mode: "direct" | "guild",
+): Schedule[] {
+  const retention: Schedule = {
+    name: "welcome-retention",
+    cron: "0 4 * * *",
+    async run({ renew }) {
+      if (await renew()) await store.prune(Date.now());
+      return Result.ok();
     },
+  };
+  if (mode === "direct") return [retention];
+  return [
+    retention,
     {
       name: "welcome-reminder",
       cron: "*/15 11-19 * * *",
@@ -176,6 +182,7 @@ export function attachWelcome(
   ledger: Ledger,
   tasks: Tasks,
   store: WelcomeStore,
+  mode: "direct" | "guild",
 ) {
   const renew = async () => !tasks.draining && (await ledger.renew());
   const read = publicPosts(client);
@@ -199,20 +206,23 @@ export function attachWelcome(
       ),
     );
   }
-  client.on(Events.GuildMemberAdd, (member) => join(member, true));
-  client.on(Events.GuildMemberUpdate, (before, member) => {
-    if ((before.pending || before.partial) && !member.pending) void join(member, false);
-  });
-  client.on(Events.GuildMemberRemove, (member) => {
-    if (member.guild.id === DISCORD_GUILD_ID)
-      void tasks.track(async () => {
-        if (await renew()) await store.stop(member.id);
-      });
-  });
+  if (mode === "guild") {
+    client.on(Events.GuildMemberAdd, (member) => join(member, true));
+    client.on(Events.GuildMemberUpdate, (before, member) => {
+      if ((before.pending || before.partial) && !member.pending) void join(member, false);
+    });
+    client.on(Events.GuildMemberRemove, (member) => {
+      if (member.guild.id === DISCORD_GUILD_ID)
+        void tasks.track(async () => {
+          if (await renew()) await store.stop(member.id);
+        });
+    });
+  }
   client.on(Events.MessageCreate, (message) => {
     if (message.guildId || message.author.bot || !message.content) return;
-    if (message.content.trim().toLowerCase() === "stop") {
-      void tasks.track(async () => {
+    void tasks.track(async () => {
+      if (mode === "direct" && !(await store.find(message.author.id))) return;
+      if (message.content.trim().toLowerCase() === "stop") {
         if (!(await ledger.cas("welcome:event:" + message.id, undefined, "stop", 604_800))) return;
         await store.stop(message.author.id);
         if (await renew())
@@ -222,12 +232,12 @@ export function attachWelcome(
             nonce: message.id,
             enforceNonce: true,
           });
-      });
-      return;
-    }
-    void turn(message.author.id, message.id, { text: message.content }, (response) =>
-      message.author.send({ ...response, nonce: message.id, enforceNonce: true }),
-    );
+        return;
+      }
+      await turn(message.author.id, message.id, { text: message.content }, (response) =>
+        message.author.send({ ...response, nonce: message.id, enforceNonce: true }),
+      );
+    });
   });
   client.on(Events.InteractionCreate, (item) => tasks.track(() => interact(journey, item, turn)));
   async function notify(state: Session, content: string, event: string) {
@@ -245,5 +255,8 @@ export function attachWelcome(
     if (Result.isOk(sent))
       await store.record(state, sent.value.id, "activity", content, Date.now());
   }
-  return { event: participation(store, read, notify), schedules: scheduler(client, store) };
+  return {
+    event: mode === "guild" ? participation(store, read, notify) : undefined,
+    schedules: scheduler(client, store, mode),
+  };
 }

@@ -27,7 +27,7 @@ The daily 4 am job removes member mappings after 14 days and transcript turns af
 
 1. Apply [0015_welcome.sql](../../migrations/0015_welcome.sql) to its Turso database. The [local migration check](../architecture/storage.md#check-migrations-locally) runs against an empty database.
 2. Check **Server Members Intent** and **Message Content Intent** on the Discord application. Confirm access to public `#ship` and `#introductions`.
-3. Set `WELCOME_ENABLED=true` for that bot and deploy through GitHub. The default is off. A channel-scoped installation such as Devver does not welcome the entire server.
+3. Set `WELCOME_ENABLED=true` for that bot and deploy through GitHub. The default is off. On a channel-scoped installation such as Devver, this enables replies to existing welcome sessions and data retention only. Server joins, public participation tracking and reminders stay off.
 4. Verify bot login and check the first eligible join. To stop new welcome DMs, set the flag to `false` and redeploy. This also stops the welcome jobs. Purge any retained turns when retiring the feature.
 
 Run `bun test apps/bot/tests/welcome.test.ts apps/bot/verification` with [disposable Redis](../operations/development.md#run-the-suite-without-provider-credentials) to exercise Discord listeners and delivery claims without contacting members.

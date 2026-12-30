@@ -9,7 +9,7 @@ import { Ledger } from "./coordination.ts";
 import { Tasks } from "./lifecycle.ts";
 import { registerCommands } from "./register-commands.ts";
 import { listen } from "./runtime.ts";
-import { settings, welcomes, type Settings } from "./settings.ts";
+import { settings, welcomeMode, type Settings } from "./settings.ts";
 
 /** The guild and token must match the configured application before listeners attach. */
 export function identified(client: Client, config: Settings): client is Client<true> {
@@ -23,20 +23,20 @@ export function identified(client: Client, config: Settings): client is Client<t
 async function run(config: Settings, tasks: Tasks) {
   const redis = new RedisClient(config.REDIS_URL);
   const ledger = new Ledger(redis, "wack:" + config.DISCORD_BOT_CLIENT_ID);
+  const welcome = welcomeMode(config);
   const client = new Client({
     partials: [
       Partials.Message,
       Partials.Channel,
       Partials.Reaction,
       Partials.User,
-      ...(welcomes(config) ? [Partials.GuildMember] : []),
+      ...(welcome === "guild" ? [Partials.GuildMember] : []),
     ],
     rest: { retries: 0 },
     intents: [
       GatewayIntentBits.Guilds,
-      ...(welcomes(config)
-        ? [GatewayIntentBits.GuildMembers, GatewayIntentBits.DirectMessages]
-        : []),
+      ...(welcome === "guild" ? [GatewayIntentBits.GuildMembers] : []),
+      ...(welcome === "off" ? [] : [GatewayIntentBits.DirectMessages]),
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.GuildMessageReactions,
       GatewayIntentBits.GuildScheduledEvents,

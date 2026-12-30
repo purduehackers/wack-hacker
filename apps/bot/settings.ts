@@ -19,6 +19,7 @@ export const settings = z
 export type Settings = z.output<typeof settings>;
 
 /** Only the installation responsible for the full guild can welcome new arrivals. */
-export function welcomes(config: Settings) {
-  return config.WELCOME_ENABLED === "true" && config.DISCORD_CHANNEL_IDS.includes("*");
+export function welcomeMode(config: Settings) {
+  if (config.WELCOME_ENABLED !== "true") return "off";
+  return config.DISCORD_CHANNEL_IDS.includes("*") ? "guild" : "direct";
 }

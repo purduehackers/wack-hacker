@@ -15,7 +15,7 @@ import { attachEventRouter } from "./framework/events.ts";
 import { dispatchSchedule, type Schedule } from "./framework/schedules.ts";
 import type { Tasks } from "./lifecycle.ts";
 import { registry } from "./registry.ts";
-import { welcomes, type Settings } from "./settings.ts";
+import { welcomeMode, type Settings } from "./settings.ts";
 import type { Reporter } from "./utils/result/observe.ts";
 import { attachWelcome } from "./welcome/index.ts";
 import { WelcomeStore } from "./welcome/store.ts";
@@ -44,12 +44,19 @@ export function listen(
     reporter,
     () => ledger.renew(),
   );
-  const db = welcomes(config) && database();
+  const mode = welcomeMode(config);
+  const db = mode !== "off" && database();
   if (db) {
-    const welcome = attachWelcome(client, ledger, tasks, new WelcomeStore(db, client.user.id));
-    events.push(welcome.event);
+    const welcome = attachWelcome(
+      client,
+      ledger,
+      tasks,
+      new WelcomeStore(db, client.user.id),
+      mode,
+    );
+    if (welcome.event) events.push(welcome.event);
     schedules.push(...welcome.schedules);
-  } else if (welcomes(config)) console.warn("Welcome requires Turso");
+  } else if (mode !== "off") console.warn("Welcome requires Turso");
   client.on(Events.InteractionCreate, (interaction) =>
     tasks.track(() =>
       interaction.isButton() && badges.enabled
