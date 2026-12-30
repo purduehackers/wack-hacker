@@ -1,37 +1,87 @@
-# Bounded checks for multiplayer work
+# Agent verification
 
-Run `bun run verify` from `apps/agent` to check the agent models with the [TLA-ts runner](../../../packages/verification/check.ts). Running it from the repository root includes the [bot models](../../bot/verification/README.md). Neither suite needs provider credentials.
+A model asks which outcomes are reachable when actions race. For example, can a replacement gateway dispatch an already accepted write after the first gateway crashes? Each TLA+ module selects a small set of actors, transitions and failure cases. TypeScript traces connect selected transitions to the implementation.
 
-| Model                        | Scope of one search                                                                                                               | Safety claim                                                                                                                                                                                                                                            |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Control](Control.tla)       | Two gateways, one lease handoff, one source within its deduplication window, two tasks, speakers, branches and revisions          | Only the lease holder admits each source once. Controls bind to task, requester and branch. Only the requester sees pinned corrections. The gateway can announce a confirmed lookup once on an active, unblocked turn.                                  |
-| [Question](Question.tla)     | One delivered prompt, two competing answers, a current turn, an approval conflict and an acknowledgement loss                     | A direct reply must match the requester, thread and prompt. The first answer holds the reservation. Expiry, lost access, supersession and pending approvals prevent submission.                                                                         |
-| [Effect](Effect.tla)         | One operation, three risk classes, two actors, two approval policies, two revisions, an expiration and a crash before Eve resumes | Dispatch requires current grants, an eligible approver and unchanged arguments. The worker resumes Eve from the recorded outcome after checking access again. Only reconciliation can settle an unknown outcome.                                        |
-| [Paint](Paint.tla)           | One message, two writers, one lease handoff, an optional closing edit, one crash and one lost acknowledgement                     | A retry preserves the nonce. An older snapshot cannot claim a newer revision. Only the current writer can record acknowledgement and advance the applied revision.                                                                                      |
-| [Memory](Memory.tla)         | One claim, up to two source identities, four destination classes, one deadline and one queued disclosure                          | Every read and delivery requires live, verified evidence visible to that destination. Merging deduplicates sources and cannot grant authority.                                                                                                          |
-| [Disclosure](Disclosure.tla) | One sibling or cross-room lookup, two revocable sources, a role change, a sharing policy change and a disputed revision           | Sibling projects need an approved parent. Cross-room procedures and decisions require equivalent organizer audiences. Personal and thread-only records stay local. Delivery requires the original verified revision and current access to both sources. |
-| [Native](Native.tla)         | Two callers, one shared computer, one write and a possible role change or lost snapshot                                           | Only one caller holds the workspace. Dispatch requires the matching computer and current access. A successful operation needs a snapshot. A retry cannot repeat an uncertain or completed write.                                                        |
-| [Routine](Routine.tla)       | One occurrence, two workers, one crash, two policy revisions and a shared budget of two posts                                     | An occurrence reserves budget at most once. The send requires the routine's own grant and current relevance, policy, opt-out, cooldown and expiry checks.                                                                                               |
-| [Trigger](Trigger.tla)       | One provider event with or without a calendar question, commitment or reminder and up to two changes before dispatch              | The writer rechecks plan, source, destination, time and owner. A question grants no authority. Its author must still be an organizer and allow replies. Changes to the question or a human response can cancel the post.                                |
+Run `bun run verify` here for the agent or from the repository root for both suites. Run `bun test` from the root with a [disposable Redis instance](../../../docs/operations/development.md) to exercise the runtime alongside the models.
 
-## What a passing run means
+## How each model runs
 
-Each search starts from all configured initial states. The runner checks for a clean parse, a successful result, an empty queue and one expansion per distinct state. It requires the checker to start liveness analysis over the complete graph for every temporal branch and finish that analysis. Warnings, skipped checks and trace mismatches fail the run.
+```mermaid
+flowchart TD
+    A[Model registry] --> F[Check modules, configs and fault lists]
+    F --> E[Explore graph with faults disabled]
+    E --> S[Check Safe at every state]
+    E --> P[Check Progress on the full graph]
+    S --> R[Replay labeled conformance traces]
+    P --> R
+    R --> M[Enable one fault at a time]
+    M --> W[Require the expected Safe violation]
+    W --> U[Remove weak fairness]
+    U --> L[Require a loop violating Progress]
+```
 
-Each model has required [conformance traces](traces.ts) covering at least three distinct outcomes. The [XState specifications](../tests/machines) supply application phases. Each step after the initial state names its TLA+ action. This distinguishes revoking the requester's role from cancelling the turn even though both invalidate an approval. The [Discord renderer](../gateway/paint.ts) supplies actual card revisions across retries, closure and lost acknowledgements. A trace constrains only the actions and fields it records.
+[The registry](models.test.ts) maps modules to traces, expected outcomes, required action sequences and counterexample suffixes. [The shared runner](../../../packages/verification/check.ts) executes one search at a time with one worker and a fixed seed.
 
-The gateway can retire a running task directly when it loses access. Consolidation can retire the source of a merge while the derived record still awaits review. Routine checks cover both a worker losing its lease after reserving budget and a person answering between SQL submission and the Discord send. A slow permission check can also exhaust the retry window on a claimed card before a second send.
+```text
+SPECIFICATION Spec
+INVARIANT Safe
+PROPERTY Progress
+CONSTANT Fault = "none"
+```
 
-The runner checks that every modeled fault has a registered counterexample, including each value of a parameterized guard. It weakens one guard at a time in memory. Each change must violate `Safe` along the expected sequence of actions. For each model, removing worker fairness must produce a loop that violates `Progress`. TLC's expected warning about stuttering without fairness is allowed only for these negative checks. The repository configurations always use `Fault = "none"`.
+- **Safety** checks what must hold at each reachable state. A clean baseline needs a successful parse, an empty search queue and one expansion per distinct state. The checker must finish temporal analysis.
+- **Progress** specifies what must eventually happen given the model's fairness assumptions. A worker that always remains eligible eventually runs. Some models permit a terminal unknown result. Progress does not require a human to approve or a provider to deliver.
+- **Conformance** checks each observed phase and selected fields against an allowed transition. The path must name every action after the initial state. Coverage lists specify ordered final phases with at least three distinct outcomes. Required suffixes distinguish different causes of the same outcome.
+- **Fault cases** change one guard in memory and demand the corresponding safety violation along the expected actions. A second negative check selects `Unfair` and requires a loop violating `Progress`. The only allowed warning for that case concerns indefinite stuttering.
 
-## Assumptions and limits
+## Conversation and authorization
 
-- Redis admission, compare-and-swap and SQL reservations are atomic. A surviving gateway keeps its lease and sweeps pending work. The control model treats source, session and turn as a single task identity.
-- [Question retries](../tests/machines/question.test.ts) assume Eve honors the interaction's idempotency key across a gateway restart. The model counts accepted answers. A retry can call the provider again with the original key.
-- The provider eventually replies or times out. An approval deadline sweep eventually runs even when nobody clicks. A stop that wins before reservation prevents dispatch. Once dispatch wins, cancelling the turn cannot erase the receipt. A surviving worker eventually resumes Eve or closes the interaction if access was revoked. Unknown outcomes can remain unresolved indefinitely.
-- [Native traces](native.ts) exercise real SQL reservations, generation checks, receipt recovery and attachment delivery. Lost access and modified bytes each prevent attachment. The model assumes eventual completion or loss of a snapshot. It covers one operation and excludes the contents of arbitrary programs.
-- The writer serializes dispatch per target. Discord honors a stable nonce throughout the 90-second retry window. A clock step represents crossing that boundary. The model does not simulate packet reordering inside Discord.
-- A surviving worker eventually recovers an abandoned claim or records why it cannot continue. Redis preserves the routine's budget reservation across one handoff. SQL records submission before the Discord call. A final relevance check can cancel a submitted occurrence. A missing acknowledgement leaves it unknown whether the worker reached Discord.
-- The clock eventually crosses finite memory deadlines. The [scheduled worker](../agent/schedules/dream.ts) eventually completes its [expiry sweep](../lib/memory/dream.ts) even if the planner returns no changes. A candidate leaves the queue through consolidation, review or expiry. An unanswered review expires. Verified observations and commitments retain their deadlines. Other approved records may remain verified indefinitely. Disclosures check deadlines independently of cleanup.
+| Module                   | Bounded scenario                                                                           | Property checked                                                                                                                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Control](Control.tla)   | Two writers, one handoff, one source, competing tasks, speakers, branches and revisions    | Admission belongs to the live lease. A pinned correction needs the right owner and turn. A lookup report can appear once for a confirmed [active task](../../../docs/agent/multiplayer.md).          |
+| [Question](Question.tla) | One delivered prompt, competing replies, a possible approval and loss of acknowledgement   | [Trace the reservation](question.ts) from requester, prompt and destination through expiry, supersession or accepted answer. A retry relies on Eve honoring the original idempotency key.            |
+| [Access](Access.tla)     | Public or internal evidence, requester role, room widening and revocation                  | [Access traces](access.ts) exercise investigation and disclosure separately. The current organizer role governs internal evidence in this model. A room label cannot grant or remove that role.      |
+| [Resource](Resource.tla) | Four roles and four resource types, owner mismatch, channel movement and role loss         | [Resource traces](resource.ts) check target eligibility, admin review and current team access at dispatch. Moving the conversation cannot erase a provider success.                                  |
+| [Effect](Effect.tla)     | One operation, two reviewers, three risk classes, two revisions, expiry and one crash      | [Approval and receipt traces](traces.ts) bind the decision to exact arguments. A competing cancellation can win before reservation. After settlement the worker resumes Eve using the stored result. |
+| [Paint](Paint.tla)       | One card, a possible closing edit, two writers, lost acknowledgement and deadline crossing | [Card rendering](../gateway/paint.ts) preserves nonce and revision. A stale writer cannot acknowledge a new revision. A delayed retry may exhaust the send window.                                   |
 
-These bounds cover the modeled interleavings. Set `REDIS_TEST_URL` to a disposable loopback Redis and run `bun run test` to check the application transitions against Redis and local SQL. Real provider permissions, latency and availability require separate rollout checks.
+### Walkthrough of a crash after settlement
+
+```mermaid
+sequenceDiagram
+    participant H as Reviewer
+    participant W as Worker
+    participant S as SQL
+    participant P as Provider
+    participant E as Eve
+    H->>W: Approve current revision
+    W->>S: Dispatch reservation
+    W->>P: Perform one write
+    P-->>W: Acknowledgement
+    W->>S: Settle confirmed receipt
+    Note over W,S: Crash before Eve receives result
+    W->>S: Replacement reads settled operation
+    W->>W: Recheck requester, reviewer and destination
+    W->>E: Resume with stored outcome if eligible
+```
+
+The registry requires the suffix `Approve Dispatch Settle Crash Resume`. Its `retry` fault must instead expose an unsafe second `Dispatch` after the crash. Losing access during recovery can prevent resumption while preserving the receipt. An ambiguous acknowledgement takes the unknown path and needs [reconciliation](../../../docs/agent/actions.md).
+
+## Retained state and scheduled work
+
+| Module                       | Bounded scenario                                                                                  | Property checked                                                                                                                                                                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Memory](Memory.tla)         | A claim, two evidence identities, four destinations, a deadline and queued disclosure             | Merging deduplicates evidence. Expiry and revocation can stop a queued disclosure. The [memory worker](../lib/memory/dream.ts) can expire unreviewed candidates even without a useful plan.                |
+| [Disclosure](Disclosure.tla) | Two revocable sources, sibling project or cross-room lookup, changed sharing or disputed revision | [Trace source checks](disclosure.ts) for the exact verified revision at delivery. Sibling sharing needs parent scope. Cross-room sharing needs equivalent organizer audiences and an eligible record type. |
+| [Native](Native.tla)         | Two callers, one computer, one write and a lost snapshot or role change                           | [Native traces](native.ts) exercise SQL reservations, computer generation, receipt recovery and file checks. A successful write requires its snapshot. An uncertain write blocks repetition.               |
+| [Routine](Routine.tla)       | One occurrence, two workers, two revisions, one crash and a two-post budget                       | A replacement inherits a budget reservation. SQL submission precedes the Discord call. A human reply can cancel the post in between. An uncertain submission cannot replay.                                |
+| [Trigger](Trigger.tla)       | A calendar signal or question, commitment or reminder with up to two intervening changes          | [Trigger traces](trigger.ts) recheck plan, owner, destination, source and schedule. A question never grants the routine the speaker's authority.                                                           |
+
+## Reviewing a change
+
+1. Find the owning model and its [runtime state machine](../tests/machines/) or dedicated trace file. Identify the exact decision being changed.
+2. Add or update a labeled path that reaches the relevant branch. Include the race that changes the outcome. Update the coverage list and required action suffixes where appropriate.
+3. For a new guard, add its modeled fault and a witness showing how the invariant fails when the guard is absent. Run the baseline, fault cases and associated application tests.
+4. Read the first failing action sequence. A trace mismatch can indicate stale projections, changed runtime behavior or a missing transition. Confirm which one changed before altering the model.
+
+The searches assume atomic Redis and SQL operations, finite deadlines, eventual recovery by an eligible worker and the modeled provider responses. A successful search covers the bounded graph and the fields projected by its traces. Unbounded workloads, arbitrary native programs, provider authorization, network behavior and real Discord nonce handling require separate evidence.
