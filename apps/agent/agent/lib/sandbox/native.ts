@@ -3,11 +3,11 @@
 import type { Client } from "@libsql/client";
 import { Result } from "better-result";
 import type { ToolContext } from "eve/tools";
-import { z } from "zod";
+import type { z } from "zod";
 
 import { recheckCapability, sessionCapability } from "../../../lib/access.ts";
+import { projectComputer } from "../../../lib/connections.ts";
 import { database } from "../../../lib/database.ts";
-import { channelPolicy, discordId } from "../../../lib/policy.ts";
 import { nativeExport, nativeProgram, nativeRequest, type NativeTask } from "./native-program.ts";
 import { openNative, type NativeTarget } from "./native-provider.ts";
 import { bindComputer, reserveNative, settleNative, type NativeOperation } from "./native-store.ts";
@@ -23,24 +23,11 @@ interface Services {
   sdk?: Parameters<typeof openNative>[2];
 }
 
-const targetSchema = z.strictObject({
-  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}[a-z0-9]$/u),
-  audience: discordId,
-});
-
 /** A project with a narrower audience must never share the organizer filesystem. */
 export function organizerComputer(auth: Auth) {
-  const audience = process.env.WACK_ORGANIZER_SANDBOX_CHANNEL_ID;
   const allowed =
-    audience &&
-    audience === auth.current?.attributes.channelId &&
-    channelPolicy(audience).environment === "organizer" &&
-    sessionCapability(auth, "organization.read") &&
-    sessionCapability(auth, "workspace.native");
-  return targetSchema.safeParse({
-    name: process.env.WACK_ORGANIZER_SANDBOX_NAME,
-    audience: allowed && audience,
-  }).data;
+    sessionCapability(auth, "organization.read") && sessionCapability(auth, "workspace.native");
+  return projectComputer(allowed && auth.current?.attributes.channelId);
 }
 
 function permitted(task: NativeTask, auth: Auth, target?: NativeTarget) {

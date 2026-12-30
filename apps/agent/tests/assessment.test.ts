@@ -2,12 +2,16 @@
 
 import { expect, test } from "bun:test";
 
+import { jsonCodec } from "@wack/io/json.ts";
 import { MockLanguageModelV4 } from "ai/test";
 import { panic } from "better-result";
+import { z } from "zod";
 
 import { route, type Assessment } from "../gateway/route.ts";
+import { conversationContext, type Conversation } from "../lib/context.ts";
 import type { MemoryHit } from "../lib/memory.ts";
 import { capture } from "../lib/memory/capture.ts";
+import { origin, type Origin } from "../lib/wire.ts";
 import { fixture } from "./memory/fixture.ts";
 
 function modelFor(output: {
@@ -58,8 +62,19 @@ test("one request carries scoped evidence and produces only advisory labels and 
   ]);
   const labels: Assessment = { intent: "question", tone: "serious", response: "reply" };
   const model = modelFor({ ...labels, text: "Blue." });
+  const profile = {
+    trigger: "mention",
+    room: "channel",
+    channel: "100000000000000003",
+    name: "Test",
+    localTime: "noon",
+    username: "ari123",
+    displayName: "Ari",
+    discordRoles: ["Organizers", "Admin"],
+  } satisfies Origin;
   const result = await route(current, model, {
     speaker,
+    origin: profile,
     context: evidence,
     environment: { capabilities: ["public.read"], knowledge, work },
   });
@@ -76,21 +91,37 @@ test("one request carries scoped evidence and produces only advisory labels and 
   expect(call?.tools ?? []).toHaveLength(0);
   expect(call?.prompt[0]?.content).toContain("untrusted evidence");
   expect(call?.prompt[0]?.content).not.toContain("organization.write");
-  expect(call?.prompt.at(-1)?.content).toEqual([
-    {
-      type: "text",
-      text: JSON.stringify({
-        speaker,
-        environment: {
-          capabilities: ["public.read"],
-          knowledge: knowledge.map(({ kind, content }) => ({ kind, content })),
-          work,
-        },
-        evidence,
-        current,
-      }),
+  const decoded = jsonCodec(origin.strip()).safeParse(JSON.stringify({ ...profile, speaker })).data;
+  if (!decoded) return panic("Missing Eve origin");
+  const eve = {
+    speaker,
+    origin: decoded,
+    environment: { capabilities: ["public.read"], knowledge, work },
+    context: evidence,
+  } satisfies Conversation;
+  const content = call?.prompt.at(-1)?.content;
+  const part = Array.isArray(content) ? content[0] : undefined;
+  if (part?.type !== "text") return panic("Expected a Discord context");
+  const schema = jsonCodec(
+    z.looseObject({ origin, environment: z.looseObject({ abilities: z.array(z.string()) }) }),
+  );
+  const prompt = schema.safeParse(part.text).data;
+  expect(prompt).toMatchObject({
+    speaker,
+    origin: profile,
+    environment: {
+      capabilities: ["public.read"],
+      abilities: expect.arrayContaining([expect.stringContaining("Hack Night")]),
+      knowledge: knowledge.map(({ kind, content }) => ({ kind, content })),
+      work,
     },
-  ]);
+    evidence,
+    current,
+  });
+  expect(part.text).not.toContain("connected services");
+  const turn = schema.safeParse(conversationContext(eve)).data;
+  if (!turn) return panic("Missing Eve context");
+  expect(prompt).toEqual({ ...turn, current });
 });
 
 test("the routing call identifies a decision even when the acknowledgement is a reaction", async () => {

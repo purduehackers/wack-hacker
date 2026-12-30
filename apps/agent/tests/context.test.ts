@@ -5,9 +5,10 @@ import { expect, test } from "bun:test";
 import { panic, Result } from "better-result";
 import { ChannelType, Client, MessageReferenceType, PermissionFlagsBits } from "discord.js";
 
-import { conversation, evidence } from "../gateway/context.ts";
+import { conversation, evidence, originOf } from "../gateway/context.ts";
 import { loadRequest } from "../gateway/intake.ts";
 import { guildId } from "../lib/access.ts";
+import { origin } from "../lib/wire.ts";
 
 const bot = "100000000000000001";
 const parent = "100000000000000002";
@@ -53,7 +54,12 @@ function fixture() {
       members: {
         fetch: async ({ user, force }: { user: string; force: boolean }) => {
           lookups.push(user);
-          return { id: force ? user : "stale" };
+          const cache = new Map([
+            [guildId, { id: guildId, name: "@everyone", position: 0 }],
+            [alex, { id: alex, name: "Designer", position: 1 }],
+            [sam, { id: sam, name: "Workshop Lead", position: 3 }],
+          ]);
+          return { id: force ? user : "stale", displayName: "Sammy", roles: { cache } };
         },
       },
     },
@@ -82,7 +88,14 @@ function fixture() {
       },
     },
   };
-  const child = { ...room, id: thread, type: ChannelType.PublicThread, parentId: parent };
+  const child = {
+    ...room,
+    id: thread,
+    type: ChannelType.PublicThread,
+    parentId: parent,
+    name: "Demo",
+    isThread: () => true,
+  };
   Object.assign(client, { user: { id: bot } });
   Object.assign(client.channels, {
     fetch: async (id: string, options: { force: boolean }) => {
@@ -127,6 +140,12 @@ test("start live parent, thread and membership reads together before reading mes
   const loaded = await pending;
   if (Result.isError(loaded) || loaded.value === "ignore") return panic("Expected live status");
   expect(loaded.value.text).toBe("status");
+  const profile = originOf(loaded.value);
+  expect(origin.safeParse(profile).data).toMatchObject({
+    username: "Sam",
+    displayName: "Sammy",
+    discordRoles: ["Workshop Lead", "Designer"],
+  });
   expect(box.fetched).toEqual([job.source]);
   expect(box.members).toEqual([job.owner]);
 });

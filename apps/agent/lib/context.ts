@@ -1,6 +1,8 @@
 /** @fileoverview One Discord context projection. Authority comes from the caller, never from quotes. */
 
 import { guildId } from "./access.ts";
+import { archiveToken, credentials, hasCredentials, projectComputer } from "./connections.ts";
+import { workspaceConfig } from "./database.ts";
 import type { MemoryHit } from "./memory.ts";
 import type { Capability } from "./policy.ts";
 import type { Progress } from "./progress.ts";
@@ -22,6 +24,54 @@ export interface Conversation {
   destination?: { parent: string; thread: string };
   environment?: { capabilities: Capability[]; knowledge?: MemoryHit[]; work?: CurrentWork };
   context?: string;
+}
+
+/** Describe work available here without loading tool implementations or consulting profile labels. */
+function abilities(grants: Capability[], channel?: string) {
+  const storage = workspaceConfig().success;
+  const examples = {
+    "public.read": "Look up Hack Night, research public sources and help debug projects",
+    "public.create":
+      storage && "Create charts, CSVs and Commit Overflow avatars as Discord attachments",
+    "history.search":
+      hasCredentials(["DISCORD_BOT_TOKEN"]) &&
+      !!archiveToken() &&
+      "Search this channel's Discord history and cite messages",
+    "organization.read": "Investigate project issues and check records in connected services",
+    "organization.draft": "Prepare project plans, announcements and drafts",
+    "organization.write":
+      storage &&
+      "Request approval to post announcements, change roles or update connected services",
+    "workspace.virtual":
+      storage && "Run Python, JavaScript or shell commands and keep files for this session",
+    "workspace.native": storage && "Run native programs in a disposable offline Linux sandbox",
+    "memory.propose": storage && "Propose decisions and procedures for review",
+    "memory.review": storage && "Review and correct shared knowledge",
+  } satisfies Record<Capability, string | false>;
+  const available = [];
+  for (const key of grants) {
+    const description = examples[key];
+    if (description) available.push(description);
+  }
+  if (
+    grants.includes("public.read") &&
+    hasCredentials(["COMMIT_OVERFLOW_SECRET", "DISCORD_BOT_TOKEN"])
+  )
+    available.push("Look up Commit Overflow project cards, updates and community progress");
+  if (grants.includes("organization.read")) {
+    const providers = [...credentials]
+      .filter(([, keys]) => hasCredentials(keys))
+      .map(([name]) => name);
+    if (providers.length) available.push("Configured services include " + providers.join(", "));
+    if (
+      storage &&
+      grants.includes("workspace.native") &&
+      grants.includes("organization.draft") &&
+      projectComputer(channel)
+    )
+      available.push("Resume projects and install dependencies on the shared organizer computer");
+  }
+  return available;
 }
 
 /** Only provider-confirmed milestones and staged artifacts describe work. */
@@ -62,6 +112,7 @@ export function conversationContext(options: Conversation, current?: string) {
         thread: destination.thread,
       }),
       capabilities: environment.capabilities,
+      abilities: speaker ? abilities(environment.capabilities, destination?.parent) : undefined,
       knowledge: environment.knowledge?.map(({ kind, content }) => ({ kind, content })),
       work: environment.work,
     },

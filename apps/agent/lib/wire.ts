@@ -21,6 +21,8 @@ export const origin = z.strictObject({
   channel: snowflake,
   name: z.string().max(200),
   username: z.string().max(100),
+  displayName: z.string().max(100).optional(),
+  discordRoles: z.array(z.string().max(200)).max(64).optional(),
   localTime: z.string().max(100),
   replyTo: snowflake.optional(),
 });

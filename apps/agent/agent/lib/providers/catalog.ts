@@ -3,6 +3,7 @@
 import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { channelIds, includesChannel } from "@wack/discord/ids.ts";
 
+import { credentials, hasCredentials } from "../../../lib/connections.ts";
 import { submitBadge } from "./badge.ts";
 import * as buffer from "./buffer/index.ts";
 import * as cms from "./cms/index.ts";
@@ -28,23 +29,6 @@ const registry = {
   sentry,
   vercel,
 } satisfies Record<string, DomainToolRegistry>;
-
-const credentials = new Map(
-  Object.entries({
-    cloudflare: ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
-    hunter: ["HUNTER_API_KEY"],
-    resend: ["RESEND_API_KEY"],
-    exa: ["EXA_API_KEY"],
-    buffer: ["BUFFER_API_KEY", "BUFFER_ORGANIZATION_IDS"],
-    cms: ["PAYLOAD_CMS_API_KEY"],
-    discord: ["DISCORD_BOT_TOKEN"],
-    github: ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_INSTALLATION_ID", "GITHUB_ORG"],
-    linear: ["LINEAR_API_KEY"],
-    notion: ["NOTION_TOKEN"],
-    sentry: ["SENTRY_API_TOKEN", "SENTRY_ORG"],
-    vercel: ["VERCEL_API_TOKEN"],
-  }),
-);
 
 export interface OperationInfo {
   domain: string;
@@ -99,11 +83,7 @@ export function configured(
   }
   const required = spec.requires;
   const keys = required === undefined ? (credentials.get(domain) ?? []) : [required].flat();
-  return keys.every(
-    (name) =>
-      !!env[name]?.trim() ||
-      (name === "COMMIT_OVERFLOW_SECRET" && !!env.COMMIT_OVERFLOW_READER_SECRET?.trim()),
-  );
+  return hasCredentials(keys, env);
 }
 
 /** Commit Overflow checks the project and post owner for each member operation. */

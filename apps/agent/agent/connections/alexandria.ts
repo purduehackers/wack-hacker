@@ -3,10 +3,10 @@
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 import { sessions } from "eve/server";
 
+import { archiveToken } from "../../lib/connections.ts";
 import { wireNull } from "../../lib/wire.ts";
 import {
   archiveEvent,
-  archiveToken,
   archiveTool,
   authorized,
   canSearchHistory,

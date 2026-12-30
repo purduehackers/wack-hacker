@@ -22,17 +22,11 @@ function allow(provider: string, permissions: Partial<Record<keyof typeof rules,
     const list = entries.get(name);
     for (const method of list?.split(/\s+/u) ?? []) {
       const key = provider + "__" + method;
-      const requires =
-        provider === "cms"
-          ? ["CMS_MCP_URL", "CMS_MCP_TOKEN"]
-          : provider === "figma"
-            ? ["FIGMA_MCP_TOKEN"]
-            : undefined;
       remote.set(key, {
         domain: provider,
         name: method,
         key,
-        spec: { access, input: args, ...(requires && { requires }) },
+        spec: { access, input: args },
       });
     }
   }

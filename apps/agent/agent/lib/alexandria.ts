@@ -6,6 +6,7 @@ import type { HarnessRequest, HarnessRequestContext } from "eve/experimental/har
 import { z } from "zod";
 
 import { discordRead, guildId, recheckCapability, sessionCapability } from "../../lib/access.ts";
+import { archiveToken } from "../../lib/connections.ts";
 import {
   historyChannels,
   historyEvidence,
@@ -72,15 +73,6 @@ export const historyReceipt = z.strictObject({
 const unavailable = {
   error: "I couldn't verify that history in this channel and thread.",
 } as const;
-
-/** The MCP server requires its dedicated archive bearer. */
-export function archiveToken() {
-  return z
-    .string()
-    .trim()
-    .regex(/^[!-~]{32,1024}$/u)
-    .safeParse(process.env.ALEXANDRIA_MCP_TOKEN).data;
-}
 
 /** Missing Discord credentials also prevent citation verification. */
 export function canSearchHistory(auth: SessionAuth) {

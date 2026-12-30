@@ -43,13 +43,19 @@ const local = new Intl.DateTimeFormat("en-US", {
 });
 
 /** Derive the original surface before promotion changes the destination. */
-export function originOf({ message, room, inputs }: RequestData): Origin {
+export function originOf({ message, member, room, inputs }: RequestData): Origin {
+  const labels = [...member.roles.cache.values()]
+    .filter((role) => role.id !== guildId)
+    .sort((a, b) => b.position - a.position)
+    .map((role) => role.name);
   return {
     trigger: message.reference?.messageId ? "reply" : inputs[0]?.direct ? "mention" : "follow-up",
     room: room.isThread() ? "thread" : "channel",
     channel: room.id,
     name: room.name,
     username: message.author.username,
+    displayName: member.displayName,
+    discordRoles: [...new Set(labels)].slice(0, 64),
     localTime: local.format(message.createdAt),
     replyTo: message.reference?.messageId,
   };
@@ -183,7 +189,7 @@ async function quote(
     source: message.id,
     speaker: message.author.username,
     id: message.author.id,
-    role: message.author.id === bot ? "Wack" : "member",
+    author: message.author.id === bot ? "Wack" : "human",
     at: message.createdAt.toISOString(),
     replyTo: previous,
     link: `https://discord.com/channels/${guildId}/${message.channelId}/${message.id}`,
