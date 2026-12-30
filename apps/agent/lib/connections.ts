@@ -1,8 +1,9 @@
 /** @fileoverview Shared configuration checks for Discord context and Eve tool discovery. */
 
+import { guildId } from "@wack/discord/members.ts";
 import { z } from "zod";
 
-import { channelPolicy, discordId } from "./policy.ts";
+import { discordId } from "./policy.ts";
 
 export const credentials = new Map(
   Object.entries({
@@ -48,13 +49,10 @@ const targetSchema = z.strictObject({
   audience: discordId,
 });
 
-/** Only the configured organizer room can host the shared computer. */
-export function projectComputer(channel: unknown) {
-  const audience = process.env.WACK_ORGANIZER_SANDBOX_CHANNEL_ID;
-  const matches =
-    audience && audience === channel && channelPolicy(audience).environment === "organizer";
+/** Preserve the original disk tag across upgrades. The source channel is never an access check. */
+export function projectComputer(authorized = true) {
   return targetSchema.safeParse({
-    name: process.env.WACK_ORGANIZER_SANDBOX_NAME,
-    audience: matches && audience,
+    name: authorized && process.env.WACK_ORGANIZER_SANDBOX_NAME,
+    audience: process.env.WACK_ORGANIZER_SANDBOX_CHANNEL_ID ?? guildId,
   }).data;
 }

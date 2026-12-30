@@ -272,9 +272,9 @@ review("a second-party decision requires two currently authorized organizers", a
 });
 
 review("out-of-scope, expired and public reviews cannot post a card", async () => {
-  for (const overrides of [{ ORGANIZER_CHANNEL_IDS: [] }, { DISCORD_CHANNEL_IDS: [] }]) {
+  {
     await using box = await fixture();
-    Object.assign(box.settings, overrides);
+    Object.assign(box.settings, { DISCORD_CHANNEL_IDS: [] });
     await box.worker().sync(box.job, proposal, 1);
     expect(box.posts).toHaveLength(0);
   }
@@ -415,37 +415,12 @@ review(
   },
 );
 
-review(
-  "only an authorized organizer in an opted-in public project can confirm its memory",
-  async () => {
-    await using box = await fixture(false);
-    box.settings.ORGANIZER_CHANNEL_IDS = [];
-    box.settings.WACK_CHANNEL_POLICY = {
-      [subject.parent]: {
-        environment: "project",
-        initiative: "off",
-        memory: "project",
-        capabilities: ["memory.propose", "memory.review"],
-        cooldownSeconds: 0,
-        dailyBudget: 0,
-      },
-    };
-    const worker = box.worker();
-    box.denied.add(subject.owner);
-    await worker.sync(box.job, proposal, 1);
-    expect(box.posts).toHaveLength(0);
-    box.denied.clear();
-    await worker.sync(box.job, proposal, 1);
-    expect(box.posts).toHaveLength(1);
-    await worker.receive(click(peer));
-    box.denied.add(subject.owner);
-    await worker.receive(click());
-    expect(box.calls).toHaveLength(0);
-    box.denied.clear();
-    await worker.receive(click());
-    expect(box.calls).toMatchObject([{ organizer: false, actor: subject.owner, id: proposal.id }]);
-  },
-);
+review("a member does not acquire review access through channel configuration", async () => {
+  await using box = await fixture(false);
+  box.settings.ORGANIZER_CHANNEL_IDS = [subject.parent];
+  await box.worker().sync(box.job, proposal, 1);
+  expect(box.posts).toHaveLength(0);
+});
 
 review("only a live blocked turn backs off, and a decision wakes it immediately", async () => {
   await using box = await fixture();

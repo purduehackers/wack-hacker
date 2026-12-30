@@ -17,18 +17,11 @@ import {
   recheckCapability,
   roles,
 } from "../access.ts";
+import { historyAccess } from "../history.ts";
 import type { SourceCheck } from "../memory.ts";
 import { channelIds, discordId, channelPolicy } from "../policy.ts";
 import type { Subject } from "../wire.ts";
-import { organizerKnowledge, parentProject } from "./store.ts";
-
-/** An organizer role alone cannot widen a room with extra readers or individual denials. */
-async function sameOrganizers(subject: Subject, parent: string, read: DiscordReader) {
-  const source = { ...subject, parent, thread: parent };
-  if (!organizerKnowledge(subject) || !organizerKnowledge(source)) return false;
-  if (!(await recheckCapability(discordAuth(source), "memory.propose", read))) return false;
-  return equivalent(subject.parent, parent, read);
-}
+import { parentProject } from "./store.ts";
 
 async function equivalent(destination: string, parent: string, read: DiscordReader) {
   if (parent === destination) return true;
@@ -82,9 +75,14 @@ function checked(subject: Subject, read: DiscordReader, fetchMessage: SourceChec
     permission ??= recheckCapability(discordAuth(subject), "memory.propose", read);
     if (!(await permission)) return false;
     if (ref.parent && ref.parent !== subject.parent) {
-      if (ref.channel !== ref.parent) return false;
-      const check = parents.get(ref.parent) ?? sameOrganizers(subject, ref.parent, read);
-      parents.set(ref.parent, check);
+      if (
+        ref.channel === ref.parent &&
+        !parentChannel.safeParse(await read("/channels/" + ref.parent)).success
+      )
+        return false;
+      const check =
+        parents.get(ref.channel) ?? historyAccess(discordAuth(subject), ref.channel, read);
+      parents.set(ref.channel, check);
       return (await check) && originalMessage(ref, read);
     }
     if (

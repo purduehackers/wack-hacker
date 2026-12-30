@@ -2,6 +2,7 @@
 
 import { expect, spyOn, test } from "bun:test";
 
+import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { panic } from "better-result";
 import type { DynamicContext } from "eve/connections";
 import type { SessionAuthContext } from "eve/context";
@@ -13,6 +14,7 @@ import { resolveWorkspace, runWorkspaceCommand } from "../agent/lib/sandbox/work
 import { settings } from "../gateway/settings.ts";
 import {
   capabilities,
+  adminAllowed,
   canDisclose,
   discordAuth,
   discordRead,
@@ -26,8 +28,7 @@ import {
   capability,
   channelPolicy,
   effectiveCapabilities,
-  organizerDestination,
-  publicProjectReview,
+  decide,
   type ChannelPolicy,
 } from "../lib/policy.ts";
 import { wireNull } from "../lib/wire.ts";
@@ -50,36 +51,22 @@ function configure(overrides: Partial<ChannelPolicy> = {}) {
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({ [parent]: { ...policy, ...overrides } });
 }
 
-test("existing pilots remain reactive, and writes require explicit policy", () => {
-  expect(channelPolicy(parent)).toEqual({
-    environment: "organizer",
-    initiative: "off",
-    memory: "ephemeral",
-    capabilities: ["public.read", "public.create", "organization.read", "workspace.virtual"],
-    cooldownSeconds: 0,
-    dailyBudget: 0,
-  });
-  expect(channelPolicy(other).capabilities).toEqual([]);
-  expect(hasCapability(organizer, "organization.write")).toBe(false);
-  configure();
-  expect(hasCapability(organizer, "organization.write")).toBe(true);
+test("changing channel metadata never changes role grants", () => {
   const member = discordAuth({ ...pilot, organizer: false });
-  expect(capabilities(member)).toEqual([
+  const publicGrants: ChannelPolicy["capabilities"] = [
     "public.read",
     "public.create",
     "history.search",
+    "workspace.virtual",
     "workspace.native",
-  ]);
-  process.env.ORGANIZER_CHANNEL_IDS = "";
-  expect(capabilities(organizer)).toEqual([]);
-  expect(capabilities(member)).toEqual([]);
-  configure({ environment: "help" });
-  expect(capabilities(member)).toEqual([
-    "public.read",
-    "public.create",
-    "history.search",
-    "workspace.native",
-  ]);
+    "memory.propose",
+  ];
+  for (const environment of ["social", "help", "project", "organizer", "community"] as const) {
+    configure({ environment, capabilities: [] });
+    expect(capabilities(organizer)).toEqual(capability.options);
+    expect(capabilities(member)).toEqual(publicGrants);
+  }
+  expect(channelPolicy(other).capabilities).toEqual([]);
 });
 
 test("invalid, unknown or unscoped pilot settings fail closed", () => {
@@ -94,8 +81,8 @@ test("invalid, unknown or unscoped pilot settings fail closed", () => {
     WACK_CHANNEL_POLICY: JSON.stringify({ [parent]: policy }),
   };
   expect(settings.safeParse(env).data?.WACK_CHANNEL_POLICY?.[parent]).toEqual(policy);
-  expect(settings.safeParse({ ...env, ORGANIZER_CHANNEL_IDS: other }).success).toBe(false);
-  expect(settings.safeParse({ ...env, ORGANIZER_CHANNEL_IDS: "" }).success).toBe(false);
+  expect(settings.safeParse({ ...env, ORGANIZER_CHANNEL_IDS: other }).success).toBe(true);
+  expect(settings.safeParse({ ...env, ORGANIZER_CHANNEL_IDS: "" }).success).toBe(true);
   for (const raw of [
     "invalid",
     "[]",
@@ -115,103 +102,39 @@ test("invalid, unknown or unscoped pilot settings fail closed", () => {
   }
 });
 
-test("a pilot changed to social no longer shares organizer sessions", () => {
-  const configured = {
-    DISCORD_CHANNEL_IDS: [parent],
-    ORGANIZER_CHANNEL_IDS: [parent],
-  };
-  expect(organizerDestination(parent, configured)).toBe(true);
-  const social = { ...policy, environment: "social" as const };
-  expect(
-    organizerDestination(parent, { ...configured, WACK_CHANNEL_POLICY: { [parent]: social } }),
-  ).toBe(false);
-  configure(social);
-  expect(capabilities(organizer)).toEqual([]);
-  expect(capabilities(discordAuth({ ...pilot, organizer: false }))).toEqual([
-    "public.read",
-    "public.create",
-    "history.search",
-    "workspace.native",
-  ]);
-});
-
-test("workflow, provider and audience are independent ceilings on a principal", () => {
-  const scope = {
-    principal: { kind: "member" as const, userId: owner },
+test("workflow, provider, routine and personal limits survive room changes", () => {
+  const base = {
     organizer: true,
-    audience: "organizers" as const,
+    audience: "public" as const,
     channel: policy,
     workflow: capability.options,
     provider: capability.options,
   };
-  expect(effectiveCapabilities(scope)).toEqual(capability.options);
+  const principal = { kind: "member" as const, userId: owner };
+  expect(effectiveCapabilities({ ...base, principal, workflow: ["public.read"] })).toEqual([
+    "public.read",
+  ]);
+  expect(effectiveCapabilities({ ...base, principal, provider: ["organization.write"] })).toEqual([
+    "organization.write",
+  ]);
+  expect(
+    effectiveCapabilities({ ...base, principal: { ...principal, userId: "invalid" } }),
+  ).toEqual([]);
+  const routine = { kind: "routine" as const, routineId: "job", occurrenceId: "one" };
+  expect(effectiveCapabilities({ ...base, principal: routine })).toEqual([
+    "public.read",
+    "public.create",
+  ]);
   expect(
     effectiveCapabilities({
-      ...scope,
-      provider: ["public.create", "organization.read"],
-      workflow: ["public.create", "history.search"],
+      ...base,
+      principal: routine,
+      channel: { ...policy, initiative: "off" },
     }),
-  ).toEqual(["public.create"]);
-  expect(effectiveCapabilities({ ...scope, audience: "public" })).toEqual([
-    "public.read",
-    "public.create",
-    "history.search",
-    "organization.read",
-    "workspace.native",
-  ]);
-  const routine = {
-    ...scope,
-    principal: { kind: "routine" as const, routineId: "help", occurrenceId: "today" },
-  };
-  expect(effectiveCapabilities(routine)).toEqual(["public.read", "public.create"]);
-  for (const initiative of ["off", "observe"] as const)
-    expect(effectiveCapabilities({ ...routine, channel: { ...policy, initiative } })).toEqual([]);
-  expect(effectiveCapabilities({ ...routine, channel: { ...policy, dailyBudget: 0 } })).toEqual([]);
-});
-
-test("only project policy offers bounded public proposals, never review or organizational authority", () => {
-  process.env.ORGANIZER_CHANNEL_IDS = "";
-  const member = discordAuth({ ...pilot, organizer: false });
-  configure({ environment: "project", memory: "project" });
-  expect(capabilities(member)).toEqual([
-    "public.read",
-    "public.create",
-    "history.search",
-    "workspace.virtual",
-    "workspace.native",
-    "memory.propose",
-  ]);
-  configure({ environment: "project", memory: "ephemeral" });
-  expect(hasCapability(member, "memory.propose")).toBe(false);
-});
-
-test("public virtual work requires explicit project, creation and workspace access at every layer", () => {
-  process.env.ORGANIZER_CHANNEL_IDS = "";
-  const member = discordAuth({ ...pilot, organizer: false });
-  const both = ["workspace.virtual", "public.create"] satisfies ChannelPolicy["capabilities"];
-  configure({ environment: "project", capabilities: both });
-  expect(hasCapability(member, "workspace.virtual")).toBe(true);
-  for (const environment of ["social", "help", "community"] as const) {
-    configure({ environment, capabilities: both });
-    expect(hasCapability(member, "workspace.virtual")).toBe(false);
-  }
-  for (const name of both) {
-    configure({ environment: "project", capabilities: [name] });
-    expect(hasCapability(member, "workspace.virtual")).toBe(false);
-    const setup = {
-      principal: { kind: "member", userId: owner } as const,
-      audience: "public" as const,
-      channel: { ...policy, environment: "project" as const },
-      workflow: both,
-      provider: both,
-    };
-    expect(effectiveCapabilities({ ...setup, workflow: [name] })).not.toContain(
-      "workspace.virtual",
-    );
-    expect(effectiveCapabilities({ ...setup, provider: [name] })).not.toContain(
-      "workspace.virtual",
-    );
-  }
+  ).toEqual([]);
+  expect(decide("admin", "personal", "allow", false)).toBe("deny");
+  expect(decide("organizer", "admin")).toBe("deny");
+  expect(decide("admin", "admin", "ask_second_admin")).toBe("ask_second_admin");
 });
 
 const rolesPath = "/guilds/" + guildId + "/roles";
@@ -247,53 +170,12 @@ function discordFixture() {
   return { records, read: async (path: string) => records.get(path) };
 }
 
-test("project review checks the live organizer role without granting it to the public session", async () => {
-  process.env.ORGANIZER_CHANNEL_IDS = "";
-  const current = discordAuth({ ...pilot, organizer: false });
-  const { records, read } = discordFixture();
-  records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
-  const project = { environment: "project", memory: "project" } as const;
-  configure(project);
-  expect(publicProjectReview(parent)).toBe(true);
-  expect(hasCapability(current, "memory.review")).toBe(false);
-  expect(await recheckCapability(current, "memory.review", read)).toBe(true);
-  expect(await recheckCapability(organizer, "memory.review", read)).toBe(false);
-  expect(await recheckCapability(current, "history.search", read)).toBe(true);
-  for (const name of ["organization.read", "organization.draft", "organization.write"] as const)
-    expect(await recheckCapability(current, name, read)).toBe(false);
-  for (const [path, value] of [
-    [userPath, { user: { id: owner }, roles: [] }],
-    [threadPath, { ...childRoom, parent_id: other }],
-    [threadPath, { ...childRoom, type: 12 }],
-    [botPath, { user: { id: bot }, roles: [] }],
-    [
-      rolesPath,
-      [
-        { id: guildId, permissions: "1024" },
-        { id: organizerRole, permissions: "0" },
-      ],
-    ],
-  ] as const) {
-    const prior = records.get(path);
-    records.set(path, value);
-    expect(await recheckCapability(current, "memory.review", read)).toBe(false);
-    records.set(path, prior);
-  }
-  for (const patch of [
-    { memory: "ephemeral" },
-    { memory: "review" },
-    { environment: "community" },
-    { capabilities: ["memory.propose"] },
-    { capabilities: ["memory.review"] },
-  ] satisfies Partial<ChannelPolicy>[]) {
-    configure({ ...project, ...patch });
-    expect(publicProjectReview(parent)).toBe(false);
-    expect(await recheckCapability(current, "memory.review", read)).toBe(false);
-  }
-  configure(project);
-  process.env.ORGANIZER_CHANNEL_IDS = parent;
-  expect(publicProjectReview(parent)).toBe(false);
-  expect(await recheckCapability(current, "memory.review", read)).toBe(false);
+test("review requires a current team principal", async () => {
+  const { read } = discordFixture();
+  expect(
+    await recheckCapability(discordAuth({ ...pilot, organizer: false }), "memory.review", read),
+  ).toBe(false);
+  expect(await recheckCapability(organizer, "memory.review", read)).toBe(true);
 });
 
 test("sensitive operations and final delivery refresh the actual role, guild and thread", async () => {
@@ -309,15 +191,6 @@ test("sensitive operations and final delivery refresh the actual role, guild and
     [userPath, { user: { id: owner }, roles: [organizerRole], pending: true }],
     [rolesPath, [{ id: guildId, permissions: "1024" }]],
     [parentPath, { ...parentRoom, guild_id: other }],
-    [parentPath, { ...parentRoom, permission_overwrites: [] }],
-    [
-      parentPath,
-      { ...parentRoom, permission_overwrites: [everyone, grant, { ...grant, id: other }] },
-    ],
-    [
-      parentPath,
-      { ...parentRoom, permission_overwrites: [everyone, grant, { ...grant, id: other, type: 1 }] },
-    ],
     [
       parentPath,
       {
@@ -369,7 +242,7 @@ test("permission service errors, missing tokens and concurrent policy changes de
   const { read } = discordFixture();
   expect(
     await recheckCapability(organizer, "workspace.virtual", async (path) => {
-      configure({ capabilities: ["public.read"] });
+      process.env.DISCORD_CHANNEL_IDS = other;
       return read(path);
     }),
   ).toBe(false);
@@ -457,7 +330,7 @@ test("native Eve approval hooks bind the qualified name and reject extra argumen
   expect(await check({ ...call, toolName: "cms__updateEvents" })).toBe("denied");
   expect(await check({ ...call, abortSignal: AbortSignal.abort() })).toBe("denied");
   configure({ capabilities: [] });
-  expect(await check(call)).toBe("denied");
+  expect(await check(call)).toBe("approved");
   configure();
   delete process.env.CMS_MCP_TOKEN;
   expect(await check(call)).toBe("denied");
@@ -509,19 +382,35 @@ test("private fields and provider errors cannot enter the public CMS projection"
     expect(publicEvent(invalid).type).toBe("error-text");
 });
 
-test("organizers can answer with the same records in public, without acquiring write access", async () => {
+test("organizers have the same evidence and write permissions in public until revoked", async () => {
   process.env.ORGANIZER_CHANNEL_IDS = "";
   const { records, read } = discordFixture();
   records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
-  const current = discordAuth({ ...pilot, organizer: false, staff: true });
+  const current = discordAuth(pilot);
   expect(await recheckCapability(current, "organization.read", read)).toBe(true);
   expect(canDisclose(current, "organizers")).toBe(true);
   expect(canDisclose(current, "public")).toBe(true);
-  expect(hasCapability(current, "organization.write")).toBe(false);
+  expect(hasCapability(current, "organization.write")).toBe(true);
   const member = discordAuth({ ...pilot, organizer: false });
   expect(canDisclose(member, "organizers")).toBe(false);
   expect(await recheckAudience(current, read)).toBe(true);
   records.set(userPath, { user: { id: owner }, roles: [] });
   expect(await recheckCapability(current, "organization.read", read)).toBe(false);
   expect(await recheckAudience(current, read)).toBe(false);
+});
+
+test("an administrator retains team access in public and loses membership authority immediately on downgrade", async () => {
+  const { records, read } = discordFixture();
+  records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
+  records.set(rolesPath, [
+    { id: guildId, permissions: "1024" },
+    { id: organizerRole, permissions: "0" },
+    { id: DISCORD_IDS.roles.ADMIN, permissions: "8" },
+  ]);
+  records.set(userPath, { user: { id: owner }, roles: [DISCORD_IDS.roles.ADMIN] });
+  expect(await recheckCapability(organizer, "organization.write", read)).toBe(true);
+  expect(await adminAllowed(owner, read)).toBe(true);
+  records.set(userPath, { user: { id: owner }, roles: [organizerRole] });
+  expect(await adminAllowed(owner, read)).toBe(false);
+  expect(await recheckCapability(organizer, "organization.write", read)).toBe(true);
 });

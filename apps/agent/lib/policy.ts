@@ -27,7 +27,10 @@ const policy = z.strictObject({
   initiative: z.enum(["off", "observe", "suggest", "assist"]),
   memory: z.enum(["ephemeral", "review", "project"]),
   projectScope: z.enum(["thread", "parent"]).optional(),
-  capabilities: z.array(capability).refine((values) => values.length === new Set(values).size),
+  capabilities: z
+    .array(capability)
+    .refine((values) => values.length === new Set(values).size)
+    .default(["public.read", "public.create"]),
   cooldownSeconds: z.int().nonnegative(),
   dailyBudget: z.int().nonnegative(),
 });
@@ -38,16 +41,46 @@ export type Principal =
 const audience = z.enum(["public", "organizers"]);
 export type Audience = z.output<typeof audience>;
 
+const role = z.enum(["member", "organizer", "admin"]);
+const resource = z.enum(["public", "personal", "team", "admin"]);
+const approval = z.enum(["allow", "ask_requester", "ask_second_organizer", "ask_second_admin"]);
+const input = z.strictObject({ role, resource, approval, target: z.boolean() });
+type Role = z.output<typeof role>;
+type Resource = z.output<typeof resource>;
+type Approval = z.output<typeof approval>;
+const grants = {
+  member: ["public", "personal"],
+  organizer: ["public", "personal", "team"],
+  admin: ["public", "personal", "team", "admin"],
+} satisfies Record<Role, Resource[]>;
 const access = new Engine().add(
-  rules("access", { input: z.object({ organizer: z.boolean(), source: audience }) })
-    .default("read", false)
-    .when("read", ({ input }) => input.source === "public" || input.organizer),
+  rules("access", { input })
+    .default("decision", "deny")
+    .complete("decision", ({ input: request }) => {
+      return request.target && grants[request.role].some((value) => value === request.resource)
+        ? request.approval
+        : "deny";
+    }),
 );
 
-/** Discovery and replies use the same rule, re-evaluated with the current requester. */
+/** The caller supplies a verified role and the adapter supplies ownership and effect. */
+export function decide(
+  actor: Role,
+  scope: Resource,
+  approvalRule: Approval = "allow",
+  target = true,
+) {
+  const result = access.evaluate("access.decision", {
+    input: { role: actor, resource: scope, approval: approvalRule, target },
+  });
+  return result.ok && result.decision.defined ? result.decision.result : "deny";
+}
+
+/** Discovery and replies follow the same role. */
 export function permits(organizer: boolean, source: Audience) {
-  const result = access.evaluate("access.read", { input: { organizer, source } });
-  return result.ok && result.decision.defined && result.decision.result;
+  return (
+    decide(organizer ? "organizer" : "member", source === "public" ? "public" : "team") === "allow"
+  );
 }
 
 export const channelPolicies = z
@@ -66,18 +99,8 @@ export const policySettings = z
   })
   .refine(
     (value) =>
-      value.ORGANIZER_CHANNEL_IDS.every((id) => includesChannel(value.DISCORD_CHANNEL_IDS, id)),
-    {
-      path: ["ORGANIZER_CHANNEL_IDS"],
-      message: "Organizer channels must be within the configured scope.",
-    },
-  )
-  .refine(
-    (value) =>
-      Object.entries(value.WACK_CHANNEL_POLICY ?? {}).every(
-        ([id, policy]) =>
-          includesChannel(value.DISCORD_CHANNEL_IDS, id) &&
-          (policy.environment !== "organizer" || value.ORGANIZER_CHANNEL_IDS.includes(id)),
+      Object.keys(value.WACK_CHANNEL_POLICY ?? {}).every((id) =>
+        includesChannel(value.DISCORD_CHANNEL_IDS, id),
       ),
     {
       path: ["WACK_CHANNEL_POLICY"],
@@ -91,13 +114,13 @@ interface PolicySettings {
   WACK_CHANNEL_POLICY?: z.output<typeof channelPolicies> | undefined;
 }
 
-/** An explicit channel policy overrides the defaults for its audience. */
+/** Channel settings govern participation and retention. Legacy capability lists do not grant access. */
 export function channelPolicy(
   parent: string,
   settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
-  verifiedOrganizer = false,
+  _legacy = false,
 ): ChannelPolicy {
-  const disabled: ChannelPolicy = {
+  const defaults: ChannelPolicy = {
     environment: "community",
     initiative: "off",
     memory: "ephemeral",
@@ -105,63 +128,28 @@ export function channelPolicy(
     cooldownSeconds: 0,
     dailyBudget: 0,
   };
-  if (!settings || !includesChannel(settings.DISCORD_CHANNEL_IDS, parent)) return disabled;
-  const organizer =
-    settings.ORGANIZER_CHANNEL_IDS.includes(parent) ||
-    (verifiedOrganizer && settings.DISCORD_CHANNEL_IDS.includes("*"));
-  const custom = settings.WACK_CHANNEL_POLICY?.[parent];
-  if (custom?.environment === "organizer" && !organizer) return disabled;
-  if (custom) return custom;
-  const defaults: Capability[] = ["public.read", "public.create"];
-  if (organizer && !settings.DISCORD_CHANNEL_IDS.includes("*"))
-    defaults.push("organization.read", "workspace.virtual");
-  else if (organizer)
-    defaults.push(
-      "organization.read",
-      "organization.draft",
-      "organization.write",
-      "history.search",
-      "workspace.virtual",
-      "workspace.native",
-    );
-  else if (settings.DISCORD_CHANNEL_IDS.includes("*")) defaults.push("workspace.virtual");
+  if (!settings || !includesChannel(settings.DISCORD_CHANNEL_IDS, parent)) return defaults;
   return {
-    ...disabled,
-    environment: organizer
-      ? "organizer"
-      : defaults.includes("workspace.virtual")
-        ? "project"
-        : "community",
-    capabilities: defaults,
+    ...defaults,
+    capabilities: ["public.read", "public.create"],
+    ...settings.WACK_CHANNEL_POLICY?.[parent],
   };
 }
 
-/** A channel moved to a social environment cannot retain its organizer sessions. */
-export function organizerDestination(
+/** The rollout selects the channels where the gateway participates. */
+export function participates(
   parent: string,
   settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
-): boolean {
-  if (!settings || !includesChannel(settings.DISCORD_CHANNEL_IDS, parent)) return false;
-  if (settings.DISCORD_CHANNEL_IDS.includes("*") && !settings.WACK_CHANNEL_POLICY?.[parent])
-    return true;
-  if (!settings.ORGANIZER_CHANNEL_IDS.includes(parent)) return false;
-  const { environment } = channelPolicy(parent, settings);
-  return environment === "organizer" || environment === "project";
+) {
+  return !!settings && includesChannel(settings.DISCORD_CHANNEL_IDS, parent);
 }
 
-/** A public review can target project proposals only. Discord must authenticate the reviewer. */
+/** Public projects can collect proposals for team review. */
 export function publicProjectReview(
   parent: string,
   settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
-): boolean {
-  if (!settings || settings.ORGANIZER_CHANNEL_IDS.includes(parent)) return false;
-  const channel = channelPolicy(parent, settings);
-  return (
-    channel.environment === "project" &&
-    channel.memory === "project" &&
-    channel.capabilities.includes("memory.propose") &&
-    channel.capabilities.includes("memory.review")
-  );
+) {
+  return channelPolicy(parent, settings).memory === "project";
 }
 
 interface Scope {
@@ -173,58 +161,40 @@ interface Scope {
   provider: readonly Capability[];
 }
 
-function allowedByPrincipal(scope: Scope, name: Capability) {
-  const { principal, channel } = scope;
-  const open = name === "public.read" || name === "public.create";
-  if (principal.kind === "routine")
-    return (
-      open &&
-      !!principal.routineId &&
-      !!principal.occurrenceId &&
-      ["suggest", "assist"].includes(channel.initiative) &&
-      channel.dailyBudget > 0
-    );
-  if (!discordId.safeParse(principal.userId).success) return false;
-  if (name === "public.read" || name === "history.search" || name === "organization.read")
-    return permits(!!scope.organizer, name === "organization.read" ? "organizers" : "public");
-  return canAct(scope, name);
-}
+const resources = {
+  "public.read": "public",
+  "public.create": "public",
+  "history.search": "public",
+  "workspace.virtual": "personal",
+  "workspace.native": "public",
+  "memory.propose": "public",
+  "memory.review": "team",
+  "organization.read": "team",
+  "organization.draft": "team",
+  "organization.write": "team",
+} satisfies Record<Capability, Resource>;
 
-function canAct(scope: Scope, name: Capability) {
-  const { channel } = scope;
-  if (name === "public.create" || name === "workspace.native") return true;
-  if (name === "workspace.virtual" && scope.audience === "public")
-    return (
-      channel.environment === "project" &&
-      channel.capabilities.includes("public.create") &&
-      scope.workflow.includes("public.create") &&
-      scope.provider.includes("public.create")
-    );
-  if (name === "memory.propose" || name === "memory.review") {
-    if (channel.memory === "ephemeral") return false;
-    if (
-      name === "memory.propose" &&
-      channel.environment === "project" &&
-      channel.memory === "project"
-    )
-      return true;
-  }
-  return (
-    !!scope.organizer &&
-    scope.audience === "organizers" &&
-    (channel.environment === "organizer" || channel.environment === "project")
-  );
-}
-
-/** Scheduled work cannot inherit a member role, even if a speaker triggered it. */
+/** A scheduled responsibility has a fixed public grant and cannot inherit a speaker. */
 export function effectiveCapabilities(scope: Scope): Capability[] {
-  return capability.options.filter(
-    (name) =>
-      (scope.channel.capabilities.includes(name) ||
-        ((name === "history.search" || name === "organization.read") &&
-          scope.channel.capabilities.includes("public.read"))) &&
-      scope.workflow.includes(name) &&
-      scope.provider.includes(name) &&
-      allowedByPrincipal(scope, name),
-  );
+  const { principal, channel } = scope;
+  return capability.options.filter((name) => {
+    if (!scope.workflow.includes(name) || !scope.provider.includes(name)) return false;
+    if (principal.kind === "routine")
+      return (
+        channel.capabilities.includes(name) &&
+        (name === "public.read" || name === "public.create") &&
+        !!principal.routineId &&
+        !!principal.occurrenceId &&
+        ["suggest", "assist"].includes(channel.initiative) &&
+        channel.dailyBudget > 0
+      );
+    return (
+      decide(
+        scope.organizer ? "organizer" : "member",
+        resources[name],
+        "allow",
+        discordId.safeParse(principal.userId).success,
+      ) === "allow"
+    );
+  });
 }

@@ -10,8 +10,7 @@ import {
   sessionCapability,
   type DiscordReader,
 } from "../../lib/access.ts";
-import { audienceCheck } from "../../lib/memory/discord.ts";
-import { channelIds, discordId } from "../../lib/policy.ts";
+import { discordId } from "../../lib/policy.ts";
 import { wireNull } from "../../lib/wire.ts";
 import { exa, searchRequest, organizerWebSearch } from "../lib/search.ts";
 
@@ -22,7 +21,7 @@ const search = webSearch({
 
 function allowed({ session, turn }: DynamicContext, parent: string) {
   const caller = session.auth.current;
-  const privateRooms = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
+
   return (
     turn?.status === "running" &&
     !session.parent &&
@@ -30,9 +29,7 @@ function allowed({ session, turn }: DynamicContext, parent: string) {
     !!caller &&
     caller.attributes.organizer === "false" &&
     caller.attributes.staff !== "true" &&
-    !!privateRooms &&
     caller.attributes.channelId === parent &&
-    !privateRooms.includes(parent) &&
     sessionCapability(session.auth, "public.read")
   );
 }
@@ -50,11 +47,7 @@ export async function discoverSearch(ctx: DynamicContext, read: DiscordReader = 
     async ({ abortSignal }) => {
       if (abortSignal.aborted) return false;
       const snapshot = discordSnapshot(read);
-      return (
-        (await recheckCapability(actor, "public.read", snapshot)) &&
-        (await audienceCheck(parent, snapshot)) &&
-        !abortSignal.aborted
-      );
+      return (await recheckCapability(actor, "public.read", snapshot)) && !abortSignal.aborted;
     },
   );
   return eligible && allowed(ctx, parent) ? search : wireNull;

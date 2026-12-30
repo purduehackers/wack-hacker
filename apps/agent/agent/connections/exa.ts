@@ -16,7 +16,7 @@ export default defineDynamic(async (ctx) => {
     headers: { "x-api-key": token },
     protocolVersionDiscovery: false,
     description: request
-      ? "Search public web pages using terms from the question and Purdue Hackers. Supply query only."
+      ? "Search public web pages. Keep private details and credentials out of queries."
       : "Search public web pages and cite the original sources.",
     instanceKey: request ? "exa-topic" : "exa-public",
     tools: { allow: request ? ["web_search_exa"] : ["web_search_exa", "web_fetch_exa"] },

@@ -228,7 +228,7 @@ test("only the requester's private, unambiguous receipt question can trigger a c
     "I can't confirm that happened.",
   );
   process.env.ORGANIZER_CHANNEL_IDS = "";
-  expect(auditCommand(speaker, task, question)).toBeUndefined();
+  expect(auditCommand(speaker, task, question)).toEqual(op);
 });
 
 test("the organizer sees only their own session in this thread, including actions on this parent", async () => {

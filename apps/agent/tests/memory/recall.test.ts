@@ -59,7 +59,7 @@ test("greetings avoid storage and unrelated queries skip Discord reads", async (
   reads.mockRestore();
 });
 
-test("organizational decisions can flow into a thread but never out of it or to a sibling", async () => {
+test("team decisions follow organizers between threads and disappear on revocation", async () => {
   const { db, subject } = await fixture();
   const parent = { ...subject, thread: subject.parent, source: "810000000000000012" };
   const common = await approved(db, parent);
@@ -68,17 +68,15 @@ test("organizational decisions can flow into a thread but never out of it or to 
   expect(inThread).toHaveLength(2);
   expect(await stillVisible(subject, [common, local], visible, db)).toBe(true);
   for (const other of [parent, { ...subject, thread: sibling }]) {
-    expect((await recall(other, "soldering", visible, db)).map((hit) => hit.id)).toEqual([
-      common.id,
-    ]);
-    expect(await readMemories(other, [common, local], visible, db)).toEqual([]);
-    expect(await stillVisible(other, [local], visible, db)).toBe(false);
+    expect(await recall(other, "soldering", visible, db)).toHaveLength(2);
+    expect(await readMemories(other, [common, local], visible, db)).toHaveLength(2);
+    expect(await stillVisible(other, [local], visible, db)).toBe(true);
   }
   const downgraded = { ...subject, organizer: false };
   expect(await recall(downgraded, "soldering", visible, db)).toEqual([]);
   configure(subject.parent, true);
   expect(await recall(downgraded, "soldering", visible, db)).toEqual([]);
-  expect(await stillVisible(subject, [common, local], visible, db)).toBe(false);
+  expect(await stillVisible(subject, [common, local], visible, db)).toBe(true);
 });
 
 test("reviewed decisions travel between matching organizer rooms only while source access holds", async () => {
@@ -103,16 +101,15 @@ test("reviewed decisions travel between matching organizer rooms only while sour
   expect(await recall({ ...destination, organizer: false }, "soldering", visible, db)).toEqual([]);
 });
 
-test("a member preference belongs to one speaker and conversation", async () => {
+test("a member preference belongs to its speaker across conversations", async () => {
   const { db, subject } = await fixture();
   const ref = await approved(db, subject, "Remember I prefer concise workshop notes.");
   expect(await recall(subject, "workshop notes", visible, db)).toEqual([
     { ...ref, kind: "preference", content: "I prefer concise workshop notes." },
   ]);
-  for (const other of [
-    { ...subject, owner: peer },
-    { ...subject, thread: sibling },
-  ]) {
+  expect(await stillVisible({ ...subject, thread: sibling }, [ref], visible, db)).toBe(true);
+  {
+    const other = { ...subject, owner: peer };
     expect(await recall(other, "workshop notes", visible, db)).toEqual([]);
     expect(await stillVisible(other, [ref], visible, db)).toBe(false);
   }
@@ -202,6 +199,7 @@ test("storage failure skips recall and withholds answers that depended on memory
 
 test("parent sharing is explicit at capture and recall and never widens a legacy note", async () => {
   const { db, subject } = await fixture();
+  configure(subject.parent, true);
   const legacy = await approved(db, subject);
   const other = { ...subject, thread: sibling };
   configure(subject.parent, false, true);
@@ -218,7 +216,7 @@ test("parent sharing is explicit at capture and recall and never widens a legacy
     { ...subject, source: sibling },
     "Remember I prefer short workshop instructions.",
   );
-  expect(await stillVisible(other, [preference], visible, db)).toBe(false);
+  expect(await stillVisible(other, [preference], visible, db)).toBe(true);
   expect(await stillVisible({ ...other, organizer: false }, [shared], visible, db)).toBe(false);
   configure(subject.parent);
   expect(await stillVisible(other, [shared], visible, db)).toBe(false);

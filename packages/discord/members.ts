@@ -5,6 +5,7 @@ import { setTimeout } from "node:timers/promises";
 import { Result } from "better-result";
 import { z } from "zod";
 
+import { DISCORD_IDS } from "./constants.ts";
 import { discordId } from "./ids.ts";
 
 export const guildId = "772576325897945119";
@@ -207,7 +208,10 @@ async function currentAccess(
       return false;
   }
   if (!canView(user, guildRoles, parent.permission_overwrites, required)) return false;
-  if (!organizer) return !review || user.roles.includes(organizerRole);
+  if (!organizer)
+    return (
+      !review || user.roles.includes(organizerRole) || user.roles.includes(DISCORD_IDS.roles.ADMIN)
+    );
   return (
     user.roles.includes(organizerRole) &&
     organizerAudience(

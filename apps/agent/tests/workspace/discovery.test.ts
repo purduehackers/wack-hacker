@@ -70,7 +70,7 @@ test("both tools require a matching principal, an allowed workspace and durable 
     };
     for (const select of [dynamicEvaluate(bash), dynamicEvaluate(writeFile)]) {
       process.env.WACK_CHANNEL_POLICY = "{}";
-      expect(await select(same)).toBe(wireNull);
+      expect(await select(same)).not.toBe(wireNull);
       process.env.WACK_CHANNEL_POLICY = JSON.stringify({
         [pilot.parent]: {
           environment: "project",
@@ -83,7 +83,7 @@ test("both tools require a matching principal, an allowed workspace and durable 
       });
       expect(await select(same)).not.toBe(wireNull);
       expect(await select(project)).toBe(wireNull);
-      expect(await select(context(organizer))).toBe(wireNull);
+      expect(await select(context(organizer))).not.toBe(wireNull);
     }
   } finally {
     for (const [key, value] of Object.entries(prior)) {

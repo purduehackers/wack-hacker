@@ -279,7 +279,7 @@ test("a shared Discord source must pass each parent visibility check independent
   expect(checked.map((item) => item.kind)).toEqual(["fact"]);
 });
 
-test("parent-origin receipts stay in the parent even after project sharing is enabled", async () => {
+test("verified team receipts follow the organizer into the thread", async () => {
   const run = await scenario();
   const { db, op, task, view, services } = run;
   const room = { ...op, thread: op.parent };
@@ -288,8 +288,8 @@ test("parent-origin receipts stay in the parent even after project sharing is en
   configure(op.parent, false, true);
   const facts = await recall(room, "Wack", allow, db);
   expect(facts).toHaveLength(1);
-  expect(await recall(op, "Wack", allow, db)).toEqual([]);
-  expect(await stillVisible(op, facts, allow, db)).toBe(false);
+  expect(await recall(op, "Wack", allow, db)).toEqual(facts);
+  expect(await stillVisible(op, facts, allow, db)).toBe(true);
 });
 
 test("a missing action table cannot prevent explicit memory capture or confer verification", async () => {

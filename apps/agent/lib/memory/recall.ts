@@ -15,9 +15,7 @@ import {
   audience,
   backed,
   inScope,
-  eligible,
   type MemoryRow,
-  organizerKnowledge,
   parentProject,
   project,
   type ReviewState,
@@ -36,23 +34,6 @@ function terms(text: string) {
   return [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu))]
     .filter((word) => !stop.has(word))
     .slice(0, 12);
-}
-
-function allowed(subject: Subject, item: MemoryRow) {
-  if (inScope(subject, item)) return true;
-  if (item.parent_id !== subject.parent)
-    return (
-      subject.organizer &&
-      audience(subject) !== "off" &&
-      eligible(item) &&
-      item.scope_type === "organizers" &&
-      item.thread_id === item.parent_id &&
-      item.scope_id === guildId &&
-      (item.kind === "procedure" || item.kind === "decision") &&
-      inScope({ ...subject, parent: item.parent_id, thread: item.parent_id }, item)
-    );
-  if (item.thread_id !== subject.parent || item.scope_type !== "organizers") return false;
-  return inScope({ ...subject, thread: subject.parent }, item);
 }
 
 /** Estimate token use without loading a model tokenizer on the gateway. Count non-ASCII text conservatively. */
@@ -81,27 +62,25 @@ async function select(
 ) {
   const score = words.map(() => "(instr(lower(m.content), ?) > 0)").join(" + ") || "1";
   const ids = refs.map(() => "?").join(",");
-  const shared = organizerKnowledge(subject);
   const query = await db.execute({
     sql: `SELECT m.*, ${score} AS relevance FROM memories m
-      WHERE guild_id=? AND ((parent_id=? AND (thread_id IN (?,?) OR (scope_type='project' AND scope_id=?)))
-        OR (?=1 AND thread_id=parent_id AND scope_type='organizers' AND kind IN ('procedure','decision') AND EXISTS
-        (SELECT 1 FROM memory_reviews r WHERE r.memory_id=m.id AND r.revision=m.revision-1 AND r.decision IN ('approve','resolve')))) AND organizer=?
-        AND (thread_id=? OR (?=1 AND m.scope_type='organizers' AND m.thread_id=m.parent_id AND m.kind='procedure' AND EXISTS (SELECT 1 FROM memory_reviews r WHERE r.memory_id=m.id AND r.revision=m.revision-1 AND r.decision IN ('approve','resolve'))) OR NOT EXISTS (SELECT 1 FROM memory_evidence e WHERE e.memory_id=m.id AND e.source_type='receipt'))
+      WHERE guild_id=? AND (
+        (scope_type='public' AND organizer=0 AND scope_id=guild_id)
+        OR (scope_type='organizers' AND organizer=1 AND ?=1 AND scope_id=guild_id)
+        OR (scope_type='member' AND scope_id=? AND owner_id=scope_id)
+        OR (scope_type='project' AND organizer<=? AND parent_id=? AND (thread_id=? OR scope_id=?)))
         AND status='verified' AND ${backed} AND relevance>0
         ${ids ? "AND m.id IN (" + ids + ")" : ""}
       ORDER BY relevance DESC, updated_at DESC, m.id LIMIT ?`,
     args: [
       ...words,
       guildId,
-      subject.parent,
+      Number(subject.organizer),
+      subject.owner,
+      Number(subject.organizer),
       subject.parent,
       subject.thread,
       parentProject(subject.parent),
-      Number(shared),
-      Number(subject.organizer),
-      subject.thread,
-      Number(shared),
       Date.now(),
       ...refs.map((entry) => entry.id),
       memoryLimits.existing,
@@ -109,7 +88,7 @@ async function select(
   });
   const rows = query.rows.flatMap((entry) => {
     const item = row.safeParse(entry).data;
-    if (!item || !allowed(subject, item)) return [];
+    if (!item || !inScope(subject, item)) return [];
     if (
       refs.length &&
       !refs.some((entry) => entry.id === item.id && entry.revision === item.revision)
@@ -129,7 +108,7 @@ async function select(
   return bounded(
     valid.filter(
       (item) =>
-        allowed(subject, item) &&
+        inScope(subject, item) &&
         fresh.rows.some((record) => record.id === item.id && record.revision === item.revision),
     ),
   );

@@ -172,15 +172,15 @@ test("each reader checks permissions lazily once per batch and reads only its pa
   expect(box.calls.filter((path) => path.includes("/messages/"))).toHaveLength(4);
 });
 
-test("delivery checks current membership and the destination audience after recall", async () => {
+test("delivery checks current membership independently of other viewers after recall", async () => {
   await using box = fixture();
   for (const check of box.checks()) expect(await check(item)).toBe(true);
   box.auth.membership.roles = [];
   for (const check of box.checks()) expect(await check(item)).toBe(false);
   box.auth.membership.roles = [organizerRole];
   box.auth.overwrites.push({ id: author, type: 1, allow: view, deny: "0" });
-  for (const check of box.checks()) expect(await check(item)).toBe(false);
-  expect(box.calls.filter((path) => path.includes("/messages/"))).toHaveLength(2);
+  for (const check of box.checks()) expect(await check(item)).toBe(true);
+  expect(box.calls.filter((path) => path.includes("/messages/"))).toHaveLength(4);
 });
 
 for (const id of [requester, bot]) {

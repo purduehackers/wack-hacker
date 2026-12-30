@@ -4,12 +4,14 @@ import * as access from "./access.ts";
 import * as disclosure from "./disclosure.ts";
 import * as native from "./native.ts";
 import * as question from "./question.ts";
+import * as resource from "./resource.ts";
 import { controlPaths, effectPaths, cards, memoryPaths, routinePaths } from "./traces.ts";
 import * as trigger from "./trigger.ts";
 verify(import.meta.dir, {
   Native: native,
   Question: question,
   Access: access,
+  Resource: resource,
   Disclosure: disclosure,
   Trigger: trigger,
   Control: {

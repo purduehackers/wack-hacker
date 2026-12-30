@@ -7,7 +7,6 @@ import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../lib/access.ts";
-import { channelPolicy, organizerDestination, publicProjectReview } from "../lib/policy.ts";
 import { approval, type Approval, decision } from "../lib/wire.ts";
 import { executeEffect } from "./effects.ts";
 import type { Ledger } from "./ledger.ts";
@@ -94,19 +93,7 @@ export class Interactions {
 
   #enabled(job: Running, capability?: Approval["capability"]) {
     if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return false;
-    if (capability === "public.create")
-      return channelPolicy(job.parent, this.#config, job.organizer).capabilities.includes(
-        capability,
-      );
-    if (capability === "organization.write")
-      return (
-        job.organizer &&
-        organizerDestination(job.parent, this.#config) &&
-        channelPolicy(job.parent, this.#config, job.organizer).capabilities.includes(capability)
-      );
-    return job.organizer
-      ? this.#config.ORGANIZER_CHANNEL_IDS.includes(job.parent)
-      : publicProjectReview(job.parent, this.#config);
+    return capability === "public.create" || job.organizer;
   }
 
   async #save(job: Running, before: string | undefined, after: Card) {

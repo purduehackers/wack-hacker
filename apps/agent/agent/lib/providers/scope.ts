@@ -56,18 +56,25 @@ const cloudRequest = z.strictObject({
   body: jsonType().optional(),
   query: object.optional(),
 });
+/** Read the declared request without evaluating provider code. */
+export function cloudAction(input: unknown) {
+  const code = z.object({ code: z.string() }).safeParse(input).data?.code ?? "";
+  const source = /^async\s*\(\s*\)\s*=>\s*cloudflare\.request\((\{[\s\S]*\})\)\s*$/u.exec(
+    code,
+  )?.[1];
+  const parsed = Result.try((): unknown =>
+    JSON.parse(source && !source.includes("__proto__") ? source : "null"),
+  );
+  return cloudRequest.safeParse(parsed.unwrapOr(undefined)).data;
+}
+
 /** Code Mode must describe exactly one reviewable API request. Never evaluate JS locally. */
 function cloudflare(name: string, input: Input) {
   const account = process.env.CLOUDFLARE_ACCOUNT_ID;
   if (input.account_id !== undefined && input.account_id !== account) return false;
   if (name !== "execute") return true;
-  if (!isString(input.code) || !account) return false;
-  const source = /^async\s*\(\s*\)\s*=>\s*cloudflare\.request\((\{[\s\S]*\})\)\s*$/u.exec(
-    input.code,
-  )?.[1];
-  if (!source || source.includes("__proto__")) return false;
-  const parsed = Result.try((): unknown => JSON.parse(source));
-  const call = Result.isOk(parsed) ? cloudRequest.safeParse(parsed.value).data : undefined;
+  if (!account) return false;
+  const call = cloudAction(input);
   if (!call || (call.query?.["account.id"] !== undefined && call.query["account.id"] !== account))
     return false;
   const [, group, id, api] = call.path.split("/");

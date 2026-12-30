@@ -82,7 +82,7 @@ async function consolidate(db: Client, subject: Subject) {
 
 /** Merge evidence from two source threads before a third thread requests the decision. */
 async function seed(db: Client, subject: Subject, input: Scenario): Promise<MemoryRef> {
-  configure(subject.parent, false, input.scope !== "thread");
+  configure(subject.parent, input.scope === "thread", input.scope !== "thread");
   const ref = await propose(db, subject, input.scope === "personal" ? preference : decision);
   if (!input.verified) return ref;
   if (input.scope === "parent") {
@@ -128,7 +128,7 @@ async function setupLookup(input: Scenario) {
     ...subject,
     parent: organization ? sibling : input.linked ? subject.parent : otherParent,
     thread: organization ? secondThread : sibling,
-    owner: input.scope === "personal" ? subject.owner : peer,
+    owner: peer,
     source: otherSource,
   };
   if (!organization) configure(destination.parent, false, true);

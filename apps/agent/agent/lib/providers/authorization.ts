@@ -1,6 +1,5 @@
 /** @fileoverview Rebuild each approval from its typed Eve call and the live Discord principal. */
 
-import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { Result } from "better-result";
 import type { SessionInfo } from "eve/context";
 import type { Interaction } from "eve/events";
@@ -8,43 +7,69 @@ import type { ApprovalResponseContext } from "eve/tools/approval";
 import { z, json as jsonType } from "zod";
 
 import {
+  adminAllowed,
   discordAuth,
   discordRead,
-  guildId,
   recheckCapability,
   sessionCapability,
 } from "../../../lib/access.ts";
 import { actionStore, type ActionRequest } from "../../../lib/actions.ts";
 import { request, mayDecide } from "../../../lib/approvals.ts";
+import { decide } from "../../../lib/policy.ts";
 import { subject, type Subject } from "../../../lib/wire.ts";
 import type { PendingProposal } from "../interaction-policy.ts";
 import { operations, configured, permission, type OperationInfo } from "./catalog.ts";
 import { discordOperations, mediaTools } from "./discord.ts";
 import { redactProviderSecrets } from "./lib/policy/provider-redaction.ts";
 import { blast, remote } from "./policy.ts";
+import { cloudAction } from "./scope.ts";
 
-const roles = z.object({ user: z.object({ id: z.string() }), roles: z.array(z.string()) });
 /** Redis and session history cannot establish fresh administrator access. */
 export async function operatorAllowed(
   op: OperationInfo,
   scope: Subject,
   actor: string,
   read = discordRead,
+  payload?: unknown,
 ) {
   if (
     !configured(op) ||
     !(await recheckCapability(discordAuth({ ...scope, owner: actor }), permission(op), read))
   )
     return false;
-  if (op.spec.access.minRole !== "admin") return true;
-  const membership = roles.safeParse(await read("/guilds/" + guildId + "/members/" + actor)).data;
-  return membership?.user.id === actor && membership.roles.includes(DISCORD_IDS.roles.ADMIN);
+  const admin = op.spec.access.minRole === "admin" || dnsChange(op, payload);
+  if (admin && !(await adminAllowed(actor, read))) return false;
+  const resource = admin ? "admin" : permission(op).startsWith("organization.") ? "team" : "public";
+  return decide(admin ? "admin" : scope.organizer ? "organizer" : "member", resource) !== "deny";
 }
 
 type Coordinates = Pick<
   ActionRequest,
   "sessionId" | "turnId" | "callId" | "interactionId" | "expiresAt"
 >;
+function dnsChange(op: OperationInfo, input: unknown) {
+  if (op.key !== "cloudflare__execute") return false;
+  const call = cloudAction(input);
+  return !!call && call.method !== "GET" && call.path.split("/")[3] === "dns_records";
+}
+
+/** The validated payload determines whether this change needs a second person. */
+function operationRisk(op: OperationInfo, input: z.JSONType) {
+  const dns = dnsChange(op, input);
+  const admin = op.spec.access.minRole === "admin" || dns;
+  const second =
+    !dns &&
+    (blast(op, input) ||
+      op.spec.access.risk === "destructive" ||
+      op.spec.access.confirm === "second-party");
+  const decision = decide(
+    admin ? "admin" : "organizer",
+    admin ? "admin" : "team",
+    second ? (admin ? "ask_second_admin" : "ask_second_organizer") : "ask_requester",
+  );
+  return decision === "ask_requester" ? "write" : "high-impact";
+}
+
 /** Use a provider-qualified name and validated JSON in the fingerprint. */
 export function operationRequest(
   op: OperationInfo,
@@ -59,12 +84,7 @@ export function operationRequest(
     tool: "integrations",
     destination: scope.parent,
     revision: 1,
-    risk:
-      blast(op, input) ||
-      op.spec.access.risk === "destructive" ||
-      op.spec.access.confirm === "second-party"
-        ? "high-impact"
-        : "write",
+    risk: operationRisk(op, input),
     args: { operation: op.key, input },
   };
 }
@@ -108,7 +128,7 @@ export async function providerProposal(
     "\n" +
     JSON.stringify(redactProviderSecrets(parsed.data, op.name), undefined, 2);
   if (text.length > 5000) return "closed";
-  const check = (actor: string) => operatorAllowed(op, scope, actor);
+  const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, json.data);
   const record = await store.propose(input, check);
   if (Result.isError(record))
     return record.error.reason === "unavailable" ? "unavailable" : "closed";

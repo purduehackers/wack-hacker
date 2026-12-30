@@ -17,6 +17,7 @@ import {
   historySources,
   authorized,
   projectHistory,
+  researchTool,
 } from "../agent/lib/alexandria.ts";
 import { discordAuth, guildId, organizerRole } from "../lib/access.ts";
 import { recheckHistory } from "../lib/history.ts";
@@ -144,7 +145,7 @@ test("Eve discovers a configured archive reader, with no impersonation by steeri
   const selected = await evaluate(ctx);
   expect(selected).toMatchObject({
     instanceKey: "alexandria:" + ctx.session.id,
-    tools: { allow: ["alexandria"] },
+    tools: { allow: ["alexandria_research", "alexandria"] },
   });
   expect(JSON.stringify(selected)).not.toContain(archiveToken);
   const member = discordAuth({ ...pilot, organizer: false });
@@ -161,7 +162,7 @@ test("Eve discovers a configured archive reader, with no impersonation by steeri
     '"history.search"',
     '"public.create"',
   );
-  expect(await evaluate(ctx)).toBe(wireNull);
+  expect(await evaluate(ctx)).toBeTruthy();
   process.env.WACK_CHANNEL_POLICY = policy;
   delete process.env.ALEXANDRIA_MCP_TOKEN;
   expect(await evaluate(ctx)).toBe(wireNull);
@@ -328,7 +329,7 @@ test("unbound seeds are searchable, missing Discord permissions withhold the ori
   expect(await run(other)).toHaveProperty("error");
   const exposed = discord();
   exposed.overwrites.push({ id: privateRoom, type: 0, allow: permissions, deny: "0" });
-  expect(await run(exposed)).toHaveProperty("error");
+  expect(await run(exposed)).toHaveProperty("evidence");
   expect(await authorized(query, auth, AbortSignal.abort(), box.read)).toBe(false);
 });
 
@@ -470,4 +471,33 @@ test("an organizer can open and cite another room from public until their role i
   expect(
     await projectHistory({ message: match }, session, box.read, "discord__get_message"),
   ).toHaveProperty("error");
+});
+
+test("research projects the live image revision, drops uncited prose and detects replacement", async () => {
+  const box = discord();
+  const photo = { ...box.post, content: "", attachments: [{ id: reply }] };
+  box.replies.set(path(parent, first), photo);
+  const report = {
+    findings: [{ text: "Unverified prose" }],
+    evidence: [
+      {
+        id: first,
+        channel: parent,
+        author: owner,
+        editedAt: wireNull,
+        fields: [{ kind: "ocr", path: "attachments[0]", text: "Poster" }],
+      },
+    ],
+  };
+  const runResearch = () => projectHistory(JSON.stringify(report), auth, box.read, researchTool);
+  const output = await runResearch();
+  if ("error" in output) return expect.unreachable(output.error);
+  expect(JSON.stringify(output)).not.toContain("Unverified prose");
+  expect(output.evidence[0]?.text).toContain("Poster");
+  const refs = output.evidence.map((row) => row.source);
+  expect(await recheckHistory(organizer, refs, box.read)).toBe(true);
+  box.replies.set(path(parent, first), { ...photo, attachments: [{ id: privateRoom }] });
+  expect(await recheckHistory(organizer, refs, box.read)).toBe(false);
+  box.replies.set(path(parent, first), { ...photo, edited_timestamp: "2026-01-03T00:00:00Z" });
+  expect(await runResearch()).toHaveProperty("error");
 });

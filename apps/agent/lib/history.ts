@@ -28,6 +28,8 @@ export class HistoryUnavailable extends TaggedError("HistoryUnavailable") {}
 
 const embed = z.object({
   title: z.string().optional(),
+  footer: z.object({ text: z.string() }).optional(),
+  author: z.object({ name: z.string() }).optional(),
   description: z.string().optional(),
   fields: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
 });
@@ -42,6 +44,10 @@ const message = z.object({
   timestamp: z.iso.datetime({ offset: true }),
   edited_timestamp: z.iso.datetime({ offset: true }).nullish(),
   content: z.string().max(4000),
+  attachments: z
+    .array(z.object({ id: discordId }))
+    .max(10)
+    .optional(),
   embeds: z.array(embed).max(10).optional(),
 });
 
@@ -53,8 +59,41 @@ export async function historyAccess(auth: SessionAuthContext, channel: string, r
   return readableHistory(channel, auth.principalId, permits(staff, "organizers"), read);
 }
 
-/** Archive matches are hints. Only the current Discord message can supply evidence. */
-export async function historyEvidence(channel: string, id: string, read = discordRead) {
+export const archiveRow = z.object({
+  id: discordId,
+  channel: discordId,
+  author: discordId,
+  editedAt: z.iso.datetime({ offset: true }).nullable(),
+  fields: z.array(z.object({ kind: z.string(), path: z.string(), text: z.string() })),
+});
+type Row = z.output<typeof archiveRow>;
+
+/** Bind OCR to the same author's exact revision and attachment position. */
+function imageText(item: z.output<typeof message>, row: Row) {
+  if (
+    item.author.id !== row.author ||
+    item.id !== row.id ||
+    item.channel_id !== row.channel ||
+    (row.editedAt
+      ? Date.parse(row.editedAt) !== Date.parse(item.edited_timestamp ?? "")
+      : !!item.edited_timestamp)
+  )
+    return [];
+  return row.fields.flatMap(({ kind, path, text }) => {
+    const index = /^attachments\[(\d+)\]$/u.exec(path)?.[1];
+    if (kind !== "ocr" || index === undefined || !item.attachments?.[Number(index)] || !text.trim())
+      return [];
+    return ["[Image OCR, may contain errors] " + text];
+  });
+}
+
+/** Only use evidence from a live Discord message. Recheck its digest before delivery. */
+export async function historyEvidence(
+  channel: string,
+  id: string,
+  read = discordRead,
+  archive?: Row | "recheck",
+) {
   if (!discordId.safeParse(channel).success || !discordId.safeParse(id).success)
     return Result.err(new HistoryUnavailable());
   const value = await read("/channels/" + channel + "/messages/" + id);
@@ -63,11 +102,17 @@ export async function historyEvidence(channel: string, id: string, read = discor
   const parts = [item.content];
   for (const card of item.embeds ?? []) {
     const fields = card.fields?.map(({ name, value }) => name + ": " + value) ?? [];
-    const text = [card.title, card.description, ...fields].filter(Boolean).join("\n").trim();
+    const text = [card.title, card.description, card.author?.name, ...fields, card.footer?.text]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
     if (text) parts.push("[Discord embed] " + text);
   }
+  const images = archive && archive !== "recheck" ? imageText(item, archive) : [];
+  parts.push(...images);
+  const supported = images.length > 0 || (archive === "recheck" && !!item.attachments?.length);
   const text = parts.join("\n").trim();
-  if (!text) return Result.err(new HistoryUnavailable());
+  if (!text && !supported) return Result.err(new HistoryUnavailable());
   const digest = createHash("sha256").update(JSON.stringify(item)).digest("hex");
   return Result.ok({
     source: { channel, message: id, digest },
@@ -97,7 +142,7 @@ export async function recheckHistory(
       const checks = await Promise.all(
         sources.slice(start, start + 4).map(async (ref) => {
           if (!(await historyAccess(auth, ref.channel, snapshot))) return false;
-          const result = await historyEvidence(ref.channel, ref.message, snapshot);
+          const result = await historyEvidence(ref.channel, ref.message, snapshot, "recheck");
           return Result.isOk(result) && result.value.source.digest === ref.digest;
         }),
       );

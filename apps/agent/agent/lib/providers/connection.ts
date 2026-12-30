@@ -81,7 +81,7 @@ export function connection(
           op.domain !== domain ||
           !allow.includes(op.name) ||
           call.abortSignal.aborted ||
-          !(await operatorAllowed(op, scope, scope.owner)) ||
+          !(await operatorAllowed(op, scope, scope.owner, undefined, input)) ||
           !(await validScope(op, input, scope, call.abortSignal))
         )
           return "denied";
@@ -119,7 +119,7 @@ export function connection(
           return rejected;
         const id = await binding.store.claim(
           operationRequest(op, scope, input, binding.ids),
-          (actor) => operatorAllowed(op, scope, actor),
+          (actor) => operatorAllowed(op, scope, actor, undefined, input),
         );
         return "reserved" in id ? { status: "allowed" } : rejected;
       },

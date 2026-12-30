@@ -5,7 +5,7 @@ import { Result } from "better-result";
 import { Cron } from "croner";
 import { z } from "zod";
 
-import { channelPolicy, discordId, organizerDestination } from "./policy.ts";
+import { channelPolicy, discordId, participates } from "./policy.ts";
 import { plans, routineDigest } from "./routines.ts";
 
 const grace = 15 * 60_000;
@@ -82,7 +82,7 @@ export function reminderScope(owner: string, parent: string) {
   const allowed =
     config?.routines.includes("reminder") &&
     !config.optOuts.includes(owner) &&
-    organizerDestination(parent) &&
+    participates(parent) &&
     policy.environment === "organizer" &&
     policy.initiative === "assist" &&
     policy.dailyBudget > 0 &&

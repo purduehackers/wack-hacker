@@ -3,7 +3,7 @@
 import { Result } from "better-result";
 import type { Client } from "discord.js";
 
-import { discordAuth, recheckCapability } from "../lib/access.ts";
+import { adminAllowed, discordAuth, recheckCapability } from "../lib/access.ts";
 import { actionStore, type ActionRecord, type ActionStore } from "../lib/actions.ts";
 import { mayDecide, request as fingerprint } from "../lib/approvals.ts";
 import { effect, effectPrompt, effectRequest, permittedEffect } from "../lib/effects.ts";
@@ -63,6 +63,7 @@ export async function executeEffect(
   )
     return false;
   const allowed = async (actor: string) =>
+    (!("roleId" in payload) || (await adminAllowed(actor))) &&
     permittedEffect(job, payload, actor) &&
     check(discordAuth({ ...job, owner: actor }), "organization.write");
   const fresh = async () =>

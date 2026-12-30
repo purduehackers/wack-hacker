@@ -6,7 +6,7 @@ import { archiveToken } from "../../lib/connections.ts";
 import { wireNull } from "../../lib/wire.ts";
 import {
   historyOutput,
-  archiveTool,
+  archiveTools,
   authorized,
   canSearchHistory,
   archiveUrl,
@@ -19,20 +19,32 @@ export default defineDynamic(({ session }) => {
   return defineMcpClientConnection({
     url: archiveUrl,
     description:
-      "Search across Purdue Hackers Discord. Start with action search and a question for ranked citations. Use context for nearby discussion, related for semantic matches, or investigate with lead.open for a specific message. When narrowing by channel include lead.text.",
+      "Search across Purdue Hackers Discord. Start with alexandria_research for historical questions, decisions and dates. It follows leads across the archive and returns verified quotes including image text. Use alexandria for specific follow-ups. Use context for nearby discussion, related for semantic matches, or investigate with lead.open for a specific message. When narrowing by channel include lead.text.",
     instanceKey: "alexandria:" + session.id,
     protocolVersionDiscovery: false,
     auth: { getToken: async () => ({ token }) },
-    tools: { allow: ["alexandria"] },
+    tools: { allow: ["alexandria_research", "alexandria"] },
     approval: async (call) =>
-      call.toolName === archiveTool &&
+      archiveTools.has(call.toolName) &&
       !call.session.parent &&
       !call.session.schedule &&
-      (await authorized(call.toolInput, call.session.auth, call.abortSignal))
+      (await authorized(
+        call.toolInput,
+        call.session.auth,
+        call.abortSignal,
+        undefined,
+        call.toolName,
+      ))
         ? "approved"
         : "denied",
     toolCall: {
-      toModelOutput: (output, { callId }) => historyOutput(session, callId, output, archiveTool),
+      toModelOutput: (output, { callId, toolName }) =>
+        historyOutput(
+          session,
+          callId,
+          output,
+          toolName.includes("__") ? toolName : "alexandria__" + toolName,
+        ),
     },
   });
 });

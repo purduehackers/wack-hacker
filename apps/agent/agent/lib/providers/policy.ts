@@ -63,13 +63,13 @@ list_channels list_emojis list_events list_guild_webhooks list_members list_role
 list_stickers list_threads list_webhooks search_members search_messages`,
   adminRead: `list_bans list_invites`,
   write: `add_reaction create_auto_mod_rule create_channel create_emoji
-create_event create_role create_sticker create_thread create_thread_from_message
+create_event create_sticker create_thread create_thread_from_message
 create_webhook crosspost_message delete_auto_mod_rule delete_channel delete_emoji delete_event
-delete_message delete_role delete_sticker delete_thread delete_webhook edit_channel edit_emoji
-edit_event edit_message edit_role edit_sticker edit_thread edit_webhook
+delete_message delete_sticker delete_thread delete_webhook edit_channel edit_emoji
+edit_event edit_message edit_sticker edit_thread edit_webhook
 follow_announcement_channel pin_message remove_all_reactions remove_reaction set_nickname unpin_message update_auto_mod_rule`,
   adminWrite: `clear_timeout create_invite delete_invite timeout_member unban_member update_guild`,
-  adminReview: `ban_member kick_member bulk_delete_messages`,
+  adminReview: `create_role delete_role edit_role ban_member kick_member bulk_delete_messages`,
 });
 
 allow("figma", {

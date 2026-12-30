@@ -60,10 +60,10 @@ export function effectRequest(scope: Subject, input: Effect, ids: Bound): Action
 export function effectPrompt(parent: string, input: Effect) {
   switch (input.kind) {
     case "announce":
-      return "Post in organizer channel " + parent + " without mentions\n\n" + input.content;
+      return "Post in channel " + parent + " without mentions\n\n" + input.content;
     case "topic":
       return (
-        "Replace the topic of organizer channel " +
+        "Replace the topic of channel " +
         parent +
         "\n\nCurrent topic\n" +
         JSON.stringify(input.previous) +
@@ -77,7 +77,7 @@ export function effectPrompt(parent: string, input: Effect) {
         input.roleId +
         (input.kind === "grant" ? " to member " : " from member ") +
         input.memberId +
-        " in Purdue Hackers. This requires another organizer."
+        " in Purdue Hackers. This requires another admin."
       );
   }
 }

@@ -9,7 +9,7 @@ import { z } from "zod";
 import { ActionStore, type ActionRecord } from "../actions.ts";
 import { mayDecide } from "../approvals.ts";
 import { memoryLimits, type SourceCheck } from "../memory.ts";
-import { channelPolicy, discordId } from "../policy.ts";
+import { discordId } from "../policy.ts";
 import { organizational, type MemoryRow } from "./store.ts";
 
 const source = z.object({
@@ -97,18 +97,14 @@ export async function checkEvidence(
     if (
       organizational(item) &&
       refs.some((entry) => {
-        const policy = channelPolicy(entry.channel_id);
         return (
-          policy.environment !== "organizer" ||
-          policy.memory !== "review" ||
-          !policy.capabilities.includes("memory.propose") ||
-          (entry.source_type === "receipt" &&
-            !refs.some(
-              (r) =>
-                r.source_type === "discord" &&
-                r.author_id === entry.author_id &&
-                r.channel_id === entry.channel_id,
-            ))
+          entry.source_type === "receipt" &&
+          !refs.some(
+            (r) =>
+              r.source_type === "discord" &&
+              r.author_id === entry.author_id &&
+              r.channel_id === entry.channel_id,
+          )
         );
       })
     )

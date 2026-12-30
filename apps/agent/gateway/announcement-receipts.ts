@@ -9,7 +9,7 @@ import { Events, MessageType, type Client, type Message } from "discord.js";
 import { z } from "zod";
 
 import { guildId } from "../lib/access.ts";
-import { channelPolicy, discordId, organizerDestination } from "../lib/policy.ts";
+import { discordId, participates } from "../lib/policy.ts";
 import type { GatewayDrain } from "./index.ts";
 import type { Ledger } from "./ledger.ts";
 
@@ -102,8 +102,7 @@ function matchEvent(client: Client<true>, post: Message) {
     !post.reference &&
     Number.isSafeInteger(post.createdTimestamp) &&
     discordId.safeParse(post.id).success &&
-    organizerDestination(post.channelId) &&
-    channelPolicy(post.channelId, undefined, true).capabilities.includes("organization.write")
+    participates(post.channelId)
   );
 }
 

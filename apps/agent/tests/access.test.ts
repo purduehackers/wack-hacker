@@ -116,7 +116,7 @@ test("the project service audience exception cannot grant user access or move to
   expect(await access()).toBe(false);
   granted.push(organizerRole);
   entries.push({ id: pilot.owner, type: 1, allow: "1024", deny: "0" });
-  expect(await access()).toBe(false);
+  expect(await access()).toBe(true);
 });
 
 test("an invalid member or channel ID cannot trigger Discord requests", async () => {

@@ -11,16 +11,15 @@ import {
   PermissionFlagsBits as permission,
   RateLimitError,
   REST,
-  type Role,
   Routes,
   type TextChannel,
 } from "discord.js";
 import { z } from "zod";
 
-import { guildId, organizerAudience } from "../lib/access.ts";
+import { guildId } from "../lib/access.ts";
 import { runDiscord } from "../lib/discord-mcp.ts";
 import { allowedRole, effect, type Effect, type EffectResult } from "../lib/effects.ts";
-import { channelPolicy, discordId, organizerDestination } from "../lib/policy.ts";
+import { discordId, participates } from "../lib/policy.ts";
 import {
   announcementNonce,
   observedAnnouncement,
@@ -55,29 +54,7 @@ function confirmed(providerReceipt: string): EffectResult {
 }
 
 function enabled(client: Client<true>, parent: string) {
-  return (
-    client.user.id === process.env.DISCORD_BOT_CLIENT_ID &&
-    organizerDestination(parent) &&
-    channelPolicy(parent, undefined, true).capabilities.includes("organization.write")
-  );
-}
-
-function privateRoom(room: TextChannel, bot: string, roles: ReadonlyMap<string, Role>) {
-  return organizerAudience(
-    room.permissionOverwrites.cache.map(({ id, type, allow, deny }) => ({
-      id,
-      type,
-      allow: allow.bitfield,
-      deny: deny.bitfield,
-    })),
-    Array.from(roles.values(), (entry) => ({
-      id: entry.id,
-      permissions: entry.permissions.bitfield,
-      ...(entry.tags?.botId && { tags: { bot_id: entry.tags.botId } }),
-    })),
-    bot,
-    room.id,
-  );
+  return client.user.id === process.env.DISCORD_BOT_CLIENT_ID && participates(parent);
 }
 
 async function destination(client: Client<true>, parent: string, id: string) {
@@ -94,8 +71,7 @@ async function destination(client: Client<true>, parent: string, id: string) {
       bot.id !== client.user.id ||
       !bot.user.bot ||
       !roles.has(guildId) ||
-      !bot.roles.cache.every((role) => roles.has(role.id)) ||
-      !privateRoom(room, bot.id, roles)
+      !bot.roles.cache.every((role) => roles.has(role.id))
     )
       return "denied" as const;
     if (!room.permissionsFor(bot).has(permission.ViewChannel)) return "denied" as const;
@@ -231,7 +207,7 @@ export async function perform(
   const scope = await destination(client, parent, id);
   if (Result.isError(scope) || scope.value === "denied") return failed;
   const destinationScope = scope.value;
-  const { room, bot, roles } = destinationScope;
+  const { room, bot } = destinationScope;
   const granted = await Result.tryPromise(async () => {
     if (
       action.kind === "announce" &&
@@ -240,7 +216,7 @@ export async function perform(
       return false;
     const allowed =
       "roleId" in action ? await grantable(destinationScope, action, authorize) : await authorize();
-    if (!allowed || !enabled(client, parent) || !privateRoom(room, bot.id, roles)) return false;
+    if (!allowed || !enabled(client, parent)) return false;
     const permissions = room.permissionsFor(bot);
     if (!permissions.has(permission.ViewChannel)) return false;
     if (action.kind === "announce") return permissions.has(permission.SendMessages);
@@ -312,8 +288,8 @@ export async function reconcile(
   const result = await Result.tryPromise(async () => {
     const scope = await destination(client, parent, id);
     if (Result.isError(scope) || scope.value === "denied" || !(await authorize())) return uncertain;
-    const { room, bot, roles } = scope.value;
-    if (!enabled(client, parent) || !privateRoom(room, bot.id, roles)) return uncertain;
+    const { room, bot } = scope.value;
+    if (!enabled(client, parent)) return uncertain;
     const permissions = room.permissionsFor(bot);
     if (!permissions.has(permission.ViewChannel)) return uncertain;
     if (action.kind === "announce") {

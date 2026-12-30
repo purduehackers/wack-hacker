@@ -12,6 +12,7 @@ import { z } from "zod";
 import { discordRead, guildId, recheckCapability, sessionCapability } from "../../lib/access.ts";
 import { archiveToken } from "../../lib/connections.ts";
 import {
+  archiveRow,
   discordHistory,
   historyAccess,
   historyEvidence,
@@ -25,8 +26,11 @@ import { redactProviderText } from "./providers/lib/policy/provider-redaction.ts
 
 export const archiveUrl = "https://alexandria.purduehackers.com/api/mcp";
 export const archiveTool = "alexandria__alexandria";
+export const researchTool = "alexandria__alexandria_research";
+export const archiveTools = new Set([archiveTool, researchTool]);
+const report = z.object({ evidence: z.array(archiveRow) });
 export const archiveEvent = "discord.history.sources";
-const record = z.strictObject({ callId: z.string(), sources: z.array(historySource).max(4) });
+const record = z.strictObject({ callId: z.string(), sources: z.array(historySource).max(8) });
 
 const question = z
   .string()
@@ -109,8 +113,17 @@ export async function authorized(
   session: SessionAuth,
   signal: AbortSignal,
   read = discordRead,
+  key = archiveTool,
 ) {
-  const query = historyInput.safeParse(input).data;
+  if (!archiveTools.has(key)) return false;
+  if (
+    key === researchTool &&
+    !z.strictObject({ question, deep: z.boolean().optional() }).safeParse(input).success
+  )
+    return false;
+  const query = historyInput.safeParse(
+    key === researchTool ? z.object({ question }).safeParse(input).data : input,
+  ).data;
   const auth = session.current;
   if (!auth || !query || signal.aborted || !canSearchHistory(session)) return false;
   const snapshot = discordSnapshot(read);
@@ -213,6 +226,12 @@ async function originals(ids: string[]) {
   return result.unwrapOr(new Map<string, string>());
 }
 
+function researchRows(output: unknown) {
+  const text = z.string().safeParse(output).data;
+  const parsed = text ? Result.try((): unknown => JSON.parse(text)).unwrapOr(undefined) : output;
+  return report.safeParse(parsed).data?.evidence.slice(0, 24) ?? [];
+}
+
 /** Both MCPs supply candidates. Return only current originals the requester may read. */
 export async function projectHistory(
   output: unknown,
@@ -224,7 +243,13 @@ export async function projectHistory(
   const auth = session.current;
   if (!auth || !sessionCapability(session, "history.search")) return unavailable;
   const hits: ReturnType<typeof references> = [];
-  if (key === archiveTool) {
+  const archive = new Map<string, z.output<typeof archiveRow>>();
+  const limit = key === researchTool ? 8 : 4;
+  if (key === researchTool) {
+    if (!canSearchHistory(session)) return unavailable;
+    for (const row of researchRows(output)) archive.set(row.id, row);
+    hits.push(...[...archive.values()].map((row): [string, string] => [row.id, row.channel]));
+  } else if (key === archiveTool) {
     const text = z.string().max(96_000).safeParse(output).data;
     if (!text || !canSearchHistory(session)) return unavailable;
     hits.push(...references(text));
@@ -234,7 +259,7 @@ export async function projectHistory(
   }
   const snapshot = discordSnapshot(read);
   const evidence = [];
-  while (hits.length && evidence.length < 4) {
+  while (hits.length && evidence.length < limit) {
     const batch = hits.splice(0, 4);
     const missing = batch.flatMap(([id, channel]) => (channel ? [] : [id]));
     const rooms = missing.length ? await resolve(missing) : undefined;
@@ -242,16 +267,16 @@ export async function projectHistory(
       batch.map(async ([id, channel]) => {
         const room = channel || rooms?.get(id);
         if (!room || !(await historyAccess(auth, room, snapshot))) return [];
-        const original = await historyEvidence(room, id, snapshot);
+        const original = await historyEvidence(room, id, snapshot, archive.get(id));
         if (original.isOk()) return [{ ...original.value, text: excerpt(original.value.text) }];
         return [];
       }),
     );
-    evidence.push(...verified.flat().slice(0, 4 - evidence.length));
+    evidence.push(...verified.flat().slice(0, limit - evidence.length));
   }
   if (!evidence.length || !(await recheckCapability(auth, "history.search", read)))
     return unavailable;
-  return { source: key === archiveTool ? "Alexandria" : "Discord", evidence } as const;
+  return { source: archiveTools.has(key) ? "Alexandria" : "Discord", evidence } as const;
 }
 
 /** Both providers suggest coordinates. Discord verifies text and audience for the same delivery receipt. */
@@ -296,7 +321,7 @@ export function historySources(view: SessionView, latestData?: SessionView) {
   for (const call of calls(view, { kind: "tool" })) {
     if (call.outcome !== "completed") continue;
     let sources: HistorySource[] | undefined;
-    if (call.name === archiveTool || discordHistory.has(call.name))
+    if (archiveTools.has(call.name) || discordHistory.has(call.name))
       sources =
         projectedSources(view, call.callId) ??
         (latestData && projectedSources(latestData, call.callId));

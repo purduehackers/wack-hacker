@@ -170,7 +170,7 @@ test.serial(
       expect(await reminderContent(db, bot, queued.key, at)).toBeUndefined();
     }
     process.env.WACK_CHANNEL_POLICY = JSON.stringify({ [parent]: policy });
-    process.env.ORGANIZER_CHANNEL_IDS = "";
+    process.env.DISCORD_CHANNEL_IDS = owner;
     expect(reminderScope(owner, parent)).toBeUndefined();
     expect(await reminderContent(db, bot, queued.key, at)).toBeUndefined();
   },

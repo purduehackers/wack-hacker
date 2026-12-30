@@ -12,7 +12,7 @@ import { discordRest } from "./client.ts";
 
 const role = z.object({ id: discordId, position: z.int() });
 export const positionRole = defineDomainTool({
-  access: { risk: "write" },
+  access: { risk: "write", minRole: "admin" },
   description: "Move a Discord role to a position in the Purdue Hackers role hierarchy.",
   input: z.strictObject({ role_id: discordId, position: z.int().positive() }),
   async execute({ role_id, position }, { abortSignal }) {

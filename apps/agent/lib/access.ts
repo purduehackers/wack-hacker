@@ -1,5 +1,6 @@
 /** @fileoverview Eve authenticates the speaker. Discord owns current membership and visibility. */
 
+import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import {
   discordRead,
   guildId,
@@ -12,15 +13,15 @@ import type { SessionAuthContext } from "eve/context";
 import { z } from "zod";
 
 import {
+  decide,
   capability,
   type Capability,
   type Audience,
   channelPolicy,
   discordId,
   effectiveCapabilities,
-  organizerDestination,
+  participates,
   policySettings,
-  publicProjectReview,
 } from "./policy.ts";
 import type { Subject } from "./wire.ts";
 
@@ -83,13 +84,13 @@ export function capabilities(auth: Credentials): Capability[] {
   const { channelId, organizer } = subject.attributes;
   const settings = policySettings.safeParse(process.env).data;
   if (!settings) return [];
-  const privateChannel = organizer === "true" && organizerDestination(channelId, settings);
-  if (organizer === "true" && !privateChannel) return [];
+  if (!participates(channelId, settings)) return [];
+  const team = organizer === "true";
   return effectiveCapabilities({
     principal: { kind: "member", userId: subject.principalId },
-    organizer: privateChannel || subject.attributes.staff === "true",
-    channel: channelPolicy(channelId, settings, privateChannel),
-    audience: privateChannel ? "organizers" : "public",
+    organizer: team,
+    channel: channelPolicy(channelId, settings, team),
+    audience: team ? "organizers" : "public",
     workflow: capability.options,
     provider: capability.options,
   });
@@ -134,9 +135,9 @@ function currentAccess(
       owner: subject.principalId,
       parent: channelId,
       thread: threadId,
-      organizer: organizer === "true",
+      organizer: false,
       history,
-      review: review || subject.attributes.staff === "true",
+      review: review || organizer === "true" || subject.attributes.staff === "true",
     },
     read,
     process.env.DISCORD_BOT_CLIENT_ID,
@@ -162,13 +163,7 @@ export async function recheckCapability(
   const subject = coordinates.safeParse(auth).data;
   if (!subject) return false;
   const review = name === "memory.review";
-  /** A project review is a live role check. Never promote the underlying public session. */
-  const eligible = () =>
-    hasCapability(auth, name) ||
-    (review &&
-      subject.attributes.organizer === "false" &&
-      publicProjectReview(subject.attributes.channelId) &&
-      hasCapability(auth, "memory.propose"));
+  const eligible = () => hasCapability(auth, name);
   if (!eligible()) return false;
   const history = review || name === "history.search" || name === "memory.propose";
   return (
@@ -184,5 +179,23 @@ export function isConnectionUrl(value: string | undefined): value is string {
   return (
     url.protocol === "https:" ||
     (!process.env.VERCEL && url.protocol === "http:" && url.hostname === "127.0.0.1")
+  );
+}
+
+const identity = z.object({
+  user: z.object({ id: discordId, bot: z.literal(false).optional() }),
+  roles: z.array(discordId),
+});
+/** Refresh administrator status independently for each participant in an access change. */
+export async function adminAllowed(actor: string, read: DiscordReader = discordRead) {
+  if (!discordId.safeParse(actor).success) return false;
+  const member = identity.safeParse(await read("/guilds/" + guildId + "/members/" + actor)).data;
+  return (
+    decide(
+      member?.roles.includes(DISCORD_IDS.roles.ADMIN) ? "admin" : "member",
+      "admin",
+      "allow",
+      member?.user.id === actor,
+    ) === "allow"
   );
 }

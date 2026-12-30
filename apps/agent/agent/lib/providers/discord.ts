@@ -15,20 +15,35 @@ import { remote } from "./policy.ts";
 const argumentsSchema = z.record(z.string(), jsonType());
 type Args = z.output<typeof argumentsSchema>;
 type Tool = ListToolsResult["tools"][number];
-type Destination = Pick<Subject, "parent" | "thread">;
+type Destination = Pick<Subject, "parent" | "thread"> & { organizer?: boolean };
 const channel = z.object({ id: discordId, guild_id: z.literal(guildId) });
 const webhook = channel.extend({ channel_id: discordId.nullable() });
 const invite = z.object({ code: z.string(), channel: z.object({ id: discordId }).nullable() });
 
+const targets = [
+  "channel_id",
+  "thread_id",
+  "webhook_channel_id",
+  "parent_id",
+  "afk_channel_id",
+  "system_channel_id",
+  "rules_channel_id",
+  "public_updates_channel_id",
+  "exempt_channels",
+];
 function matches(scope: Destination, channelId: unknown) {
-  return channelId === scope.parent || channelId === scope.thread;
+  return (
+    channelId === scope.parent ||
+    channelId === scope.thread ||
+    (!!scope.organizer && discordId.safeParse(channelId).success)
+  );
 }
 
 /** Channel, webhook and invite endpoints accept global identifiers without a guild argument. */
 async function inGuild(client: MCPClient, args: Args, signal: AbortSignal, scope: Destination) {
   if (!discordDestination(scope, args)) return false;
   const call = (name: string, input: Args) => discordCall(client, name, input, signal);
-  for (const field of ["channel_id", "thread_id", "webhook_channel_id", "parent_id"]) {
+  for (const field of targets) {
     const value = args[field];
     for (const id of Array.isArray(value) ? value : [value]) {
       if (id == undefined) continue;
@@ -152,6 +167,7 @@ function register(
         const args = argumentsSchema.safeParse(input.safeParse(raw).data).data;
         if (!args) return Result.err(unconfirmed());
         const scope = {
+          organizer: ctx.session.auth.current?.attributes.organizer === "true",
           parent: String(ctx.session.auth.current?.attributes.channelId),
           thread: String(ctx.session.auth.current?.attributes.threadId),
         };
@@ -185,11 +201,7 @@ export async function discordOperations() {
 
 /** Check channel, webhook and invite ownership before calling the MCP. */
 export async function inServer(input: Args, signal: AbortSignal, scope: Destination) {
-  if (
-    !["channel_id", "thread_id", "webhook_channel_id", "parent_id", "webhook_id", "code"].some(
-      (key) => input[key] !== undefined,
-    )
-  )
+  if (![...targets, "webhook_id", "code"].some((key) => input[key] !== undefined))
     return discordDestination(scope, input);
   const result = await withDiscord(signal, async (client) =>
     Result.ok(await inGuild(client, input, signal, scope)),
@@ -216,21 +228,11 @@ export function discordDestination(scope: Destination, input: Args) {
     !input.actions.every((action) => {
       const metadata = argumentsSchema.safeParse(action).data?.metadata;
       const id = argumentsSchema.safeParse(metadata).data?.channel_id;
-      return id === undefined || matches(scope, id);
+      return id === undefined || id === scope.parent || id === scope.thread;
     })
   )
     return false;
-  return [
-    "channel_id",
-    "thread_id",
-    "webhook_channel_id",
-    "parent_id",
-    "afk_channel_id",
-    "system_channel_id",
-    "rules_channel_id",
-    "public_updates_channel_id",
-    "exempt_channels",
-  ].every((key) => {
+  return targets.every((key) => {
     const id = input[key];
     return (
       id === undefined ||

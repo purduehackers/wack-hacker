@@ -172,7 +172,7 @@ test("a single announcement is exact, quiet, bound to the parent and acknowledge
   ]);
 });
 
-test("a stale writer, permission loss or a newly public destination prevents dispatch", async () => {
+test("a stale writer and lost send rights block dispatch independently of other viewers", async () => {
   await using box = await fixture();
   box.state.allow = false;
   for (const input of [announce, topic, grant])
@@ -183,26 +183,26 @@ test("a stale writer, permission loss or a newly public destination prevents dis
     expect((await box.run(input)).status).toBe("failed");
   box.manager.permissions = String(permission.SendMessages);
   box.room.permission_overwrites.push({ id: user, type: 1, allow: view, deny: "0" });
-  expect((await box.run(announce)).status).toBe("failed");
+  expect((await box.run(announce)).status).toBe("confirmed");
   box.room.permission_overwrites.pop();
   box.room.permission_overwrites.shift();
-  expect((await box.run(announce)).status).toBe("failed");
-  expect(box.writes).toHaveLength(0);
+  expect((await box.run(announce)).status).toBe("confirmed");
+  expect(box.writes).toHaveLength(2);
 });
 
-test("only the authenticated pilot bot and explicitly enabled organizer channel may act", async () => {
+test("only the authenticated bot in the rollout can act", async () => {
   await using box = await fixture();
   process.env.DISCORD_BOT_CLIENT_ID = user;
   expect((await box.run(announce)).status).toBe("failed");
   process.env.DISCORD_BOT_CLIENT_ID = bot;
-  process.env.WACK_CHANNEL_POLICY = "{}";
+  process.env.DISCORD_CHANNEL_IDS = user;
   expect((await box.run(announce)).status).toBe("failed");
   process.env.ORGANIZER_CHANNEL_IDS = "";
   expect((await box.run(announce)).status).toBe("failed");
   expect(box.writes).toHaveLength(0);
 });
 
-test("both applications enforce the same audience in the private project room", async () => {
+test("both applications accept a verified requester regardless of room", async () => {
   const project = "1463772489380401310";
   const devver = "1587315053214965762";
   const policy = channelPolicy(parent);
@@ -221,13 +221,12 @@ test("both applications enforce the same audience in the private project room", 
     box.history.push(ack);
     box.roles.push(role(projectServices, 1));
     box.room.permission_overwrites.push({ id: projectServices, type: 0, allow: view, deny: "0" });
-    const approved = channel === project;
-    expect((await box.run(announce)).status).toBe(approved ? "confirmed" : "failed");
-    expect((await box.recover(announce)).status).toBe(approved ? "confirmed" : "unknown");
+    expect((await box.run(announce)).status).toBe("confirmed");
+    expect((await box.recover(announce)).status).toBe("confirmed");
     box.room.permission_overwrites.push({ id: user, type: 1, allow: view, deny: "0" });
-    expect((await box.run(announce)).status).toBe("failed");
-    expect(await box.recover(announce)).toEqual({ status: "unknown" });
-    expect(box.writes).toHaveLength(Number(approved));
+    expect((await box.run(announce)).status).toBe("confirmed");
+    expect((await box.recover(announce)).status).toBe("confirmed");
+    expect(box.writes).toHaveLength(2);
   }
 });
 
@@ -239,7 +238,7 @@ test("a changed policy or failed check at the dispatch boundary cannot release a
   });
   expect(revoked.status).toBe("failed");
   const disabled = await box.run(topic, async () => {
-    process.env.WACK_CHANNEL_POLICY = "{}";
+    process.env.DISCORD_CHANNEL_IDS = user;
     return true;
   });
   expect(disabled.status).toBe("failed");

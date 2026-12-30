@@ -23,13 +23,13 @@ interface Services {
   sdk?: Parameters<typeof openNative>[2];
 }
 
-/** A project with a narrower audience must never share the organizer filesystem. */
+/** One computer belongs to the team across conversations. */
 export function organizerComputer(auth: Auth) {
   const allowed =
     auth.current?.attributes.organizer === "true" &&
     sessionCapability(auth, "organization.read") &&
     sessionCapability(auth, "workspace.native");
-  return projectComputer(allowed && auth.current?.attributes.channelId);
+  return projectComputer(allowed);
 }
 
 function permitted(task: NativeTask, auth: Auth, target?: NativeTarget) {

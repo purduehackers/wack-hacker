@@ -7,7 +7,7 @@ import { z } from "zod";
 import { discordAuth, guildId, recheckCapability } from "../access.ts";
 import { database } from "../database.ts";
 import { memoryHit, memoryLimits, memoryRef, type MemoryKind, type MemoryRef } from "../memory.ts";
-import { discordId } from "../policy.ts";
+import { channelPolicy, discordId } from "../policy.ts";
 import type { Subject } from "../wire.ts";
 import { deadlineEntry } from "./commitments.ts";
 import { audience, organizerKnowledge } from "./store.ts";
@@ -87,6 +87,7 @@ async function admit(
     (note.kind === "decision" || note.kind === "procedure")
       ? { ...origin, thread: origin.parent }
       : origin;
+  if (channelPolicy(origin.parent).memory === "ephemeral") return [];
   const scope = audience(subject);
   if (scope === "off") return [];
   // A public project has no private review surface for member preferences.

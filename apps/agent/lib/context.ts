@@ -27,7 +27,7 @@ export interface Conversation {
 }
 
 /** Describe work available here without loading tool implementations or consulting profile labels. */
-function abilities(grants: Capability[], channel?: string) {
+function abilities(grants: Capability[]) {
   const storage = workspaceConfig().success;
   const examples = {
     "public.read": "Look up Hack Night, research public sources and help debug projects",
@@ -68,7 +68,7 @@ function abilities(grants: Capability[], channel?: string) {
       storage &&
       grants.includes("workspace.native") &&
       grants.includes("organization.draft") &&
-      projectComputer(channel)
+      projectComputer()
     )
       available.push("Resume projects and install dependencies on the shared organizer computer");
   }
@@ -114,7 +114,7 @@ export function conversationContext(options: Conversation, current?: string) {
         thread: destination.thread,
       }),
       capabilities: environment.capabilities,
-      abilities: speaker ? abilities(environment.capabilities, destination?.parent) : undefined,
+      abilities: speaker ? abilities(environment.capabilities) : undefined,
       knowledge: environment.knowledge?.map(({ kind, content }) => ({ kind, content })),
       work: environment.work,
     },

@@ -1,12 +1,12 @@
 /** @fileoverview One daemon owns Discord. Only the requester controls a live Eve turn. */
 
 import { access } from "@wack/discord/access.ts";
+import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { includesChannel } from "@wack/discord/ids.ts";
 import { retryable } from "@wack/discord/nonce.ts";
 import { Result } from "better-result";
 import {
   DiscordAPIError,
-  PermissionFlagsBits,
   ChannelType,
   type APIEmbed,
   type ButtonInteraction,
@@ -29,7 +29,7 @@ import type { MemoryHit } from "../lib/memory.ts";
 import { captureReply } from "../lib/memory/capture.ts";
 import { sourceCheck } from "../lib/memory/discord.ts";
 import { recall, stillVisible } from "../lib/memory/recall.ts";
-import { channelPolicy, organizerDestination, publicProjectReview } from "../lib/policy.ts";
+import { channelPolicy, publicProjectReview } from "../lib/policy.ts";
 import type { Subject } from "../lib/wire.ts";
 import { conversation, originOf } from "./context.ts";
 import { auditCommand, control, status } from "./controls.ts";
@@ -351,24 +351,13 @@ export class Discord {
 
   #subject(job: Received, data: RequestData, thread = job.channel): Subject {
     const { parent, source, owner } = job;
-    const staff = data.member.roles.cache.has(organizerRole);
-    const organizer =
-      staff &&
-      organizerDestination(parent, this.#config) &&
-      (!this.#config.DISCORD_CHANNEL_IDS.includes("*") ||
-        !data.home
-          .permissionsFor(data.home.guild.roles.everyone)
-          .has(PermissionFlagsBits.ViewChannel));
-    return { parent, source, owner, organizer, thread, ...(!organizer && staff && { staff }) };
+    const roles = data.member.roles.cache;
+    const organizer = roles.has(organizerRole) || roles.has(DISCORD_IDS.roles.ADMIN);
+    return { parent, source, owner, organizer, thread };
   }
 
   async #knowledge(subject: Subject, text: string): Promise<MemoryHit[]> {
-    if (
-      retention.test(text) ||
-      channelPolicy(subject.parent, this.#config).memory === "ephemeral" ||
-      social(text).kind !== "decide"
-    )
-      return [];
+    if (retention.test(text) || social(text).kind !== "decide") return [];
     const result = await Result.tryPromise(() =>
       recall(subject, text, sourceCheck(this.#client, subject)),
     );
@@ -606,8 +595,9 @@ export class Discord {
     return result.map(
       (value) =>
         value !== "ignore" &&
-        (!job.organizer || organizerDestination(job.parent, this.#config)) &&
-        (!(job.organizer || job.staff) || value.member.roles.cache.has(organizerRole)),
+        (!(job.organizer || job.staff) ||
+          value.member.roles.cache.has(organizerRole) ||
+          value.member.roles.cache.has(DISCORD_IDS.roles.ADMIN)),
     );
   }
 

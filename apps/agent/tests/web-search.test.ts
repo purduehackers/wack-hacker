@@ -78,25 +78,25 @@ test("Eve supplies Gateway Exa search with five short highlights in an eligible 
   expect(reads.toSorted()).toEqual([...fixture.keys()].sort());
 });
 
-test("a missing permission, a private channel or an in-flight policy change blocks web search", async () => {
+test("a revoked permission or lost rollout blocks search, including in flight", async () => {
   for (const key of room().keys()) {
     const fixture = room();
     fixture.delete(key);
     expect(await discoverSearch(context(), async (path) => fixture.get(path))).toBe(wireNull);
   }
   const fixture = room();
-  fixture.set(guild + "/roles", [{ id: guildId, permissions: "1024" }]);
+  fixture.set(guild + "/roles", [{ id: guildId, permissions: "0" }]);
   expect(await discoverSearch(context(), async (path) => fixture.get(path))).toBe(wireNull);
   fixture.set(guild + "/roles", [{ id: guildId, permissions: history }]);
   expect(
     await discoverSearch(context(), async (path) => {
-      process.env.ORGANIZER_CHANNEL_IDS = pilot.parent;
+      process.env.DISCORD_CHANNEL_IDS = pilot.owner;
       return fixture.get(path);
     }),
   ).toBe(wireNull);
 });
 
-test("server-side search never opens to scheduled, steered, private or delegated work", async () => {
+test("server-side search never opens to scheduled, steered or delegated work", async () => {
   const discover = dynamicEvaluate(webSearch);
   const ctx = context();
   const parent = {
@@ -111,12 +111,11 @@ test("server-side search never opens to scheduled, steered, private or delegated
     { ...session, parent },
     { ...session, auth: { ...auth, steeredBy: [organizer] } },
     { ...session, auth: { ...auth, initiator: organizer } },
-    { ...session, auth: { current: organizer, initiator: organizer } },
   ])
     expect(await discover({ ...ctx, session: input, memo: unavailable })).toBe(wireNull);
   expect(await discover({ ...ctx, turn: wireNull, memo: unavailable })).toBe(wireNull);
   expect(await discoverSearch(context(AbortSignal.abort()), unavailable)).toBe(wireNull);
-  process.env.ORGANIZER_CHANNEL_IDS = pilot.parent;
+  process.env.DISCORD_CHANNEL_IDS = pilot.owner;
   expect(await discover({ ...ctx, memo: unavailable })).toBe(wireNull);
   expect(
     await discover({
@@ -169,10 +168,13 @@ test("an organizer can research a question without a command or forwarding priva
   const question = "when is the Purdue Hackers event calendar available?";
   const terms = { query: "Purdue Hackers event calendar" };
   expect(searchTopic(question, terms)).toBe(terms.query);
+  expect(searchTopic(question, { query: "Purdue student organizations" })).toBe(
+    "Purdue student organizations",
+  );
   expect(searchTopic(question, { query: metadata.evidence })).toBeUndefined();
   for (const request of [
     "",
-    "look up our notes",
+
     "web search: <@12345678>",
     "google bearer credentials",
     "search web for a@example.com",

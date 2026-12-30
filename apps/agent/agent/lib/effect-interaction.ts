@@ -4,7 +4,12 @@ import { Result } from "better-result";
 import type { SessionInfo, SessionAuthContext } from "eve/context";
 import type { Interaction } from "eve/events";
 
-import { discordAuth, recheckCapability, sessionCapability } from "../../lib/access.ts";
+import {
+  adminAllowed,
+  discordAuth,
+  recheckCapability,
+  sessionCapability,
+} from "../../lib/access.ts";
 import { actionStore, type ActionRecord } from "../../lib/actions.ts";
 import { request } from "../../lib/approvals.ts";
 import {
@@ -40,6 +45,7 @@ export function effectScope(session: SessionInfo) {
 /** Validate membership, grant policy and audience for the requester and any second approver. */
 export function effectCheck(scope: Subject, value: Effect) {
   return async (actor: string) =>
+    (!("roleId" in value) || (await adminAllowed(actor))) &&
     permittedEffect(scope, value, actor) &&
     recheckCapability(discordAuth({ ...scope, owner: actor }), "organization.write");
 }

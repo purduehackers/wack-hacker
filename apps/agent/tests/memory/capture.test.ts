@@ -132,7 +132,7 @@ test("retention is opt-in and follows authenticated channel and project policy",
   const candidate = await capture(member, input, db);
   if (!candidate) return panic("No project memory");
   expect(await reviewProposal(member, candidate, db)).toBeUndefined();
-  expect(await reviewQueue(subject, db)).toEqual([]);
+  expect(await reviewQueue(subject, db)).toHaveLength(1);
   expect((await db.execute("SELECT scope_type,scope_id FROM memories")).rows).toMatchObject([
     { scope_type: "project", scope_id: subject.thread },
   ]);

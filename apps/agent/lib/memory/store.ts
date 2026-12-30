@@ -13,7 +13,7 @@ import {
   type MemoryRef,
   type MemoryScope,
 } from "../memory.ts";
-import { channelIds, channelPolicy, discordId } from "../policy.ts";
+import { decide, channelPolicy, discordId } from "../policy.ts";
 import type { Subject } from "../wire.ts";
 
 export const row = z.object({
@@ -75,73 +75,69 @@ export function organizational(item: MemoryRow) {
 /** A schedule has no speaker. Keep the original scope of each source. */
 export function eligible(item: MemoryRow) {
   const policy = channelPolicy(item.parent_id);
-  const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
   if (
-    !restricted ||
     policy.memory === "ephemeral" ||
-    !policy.capabilities.includes("memory.propose") ||
-    restricted.includes(item.parent_id) !== Boolean(item.organizer)
+    (item.kind === "commitment" && item.scope_type === "organizers" && policy.memory !== "review")
   )
     return false;
-  if (item.scope_type === "member") return item.scope_id === item.owner_id && !!item.organizer;
+  if (item.scope_type === "member") return item.scope_id === item.owner_id;
   if (sharedProject(item)) return true;
-  if (policy.memory === "project")
-    return item.scope_type === "project" && item.scope_id === item.thread_id;
+  if (item.scope_type === "project") return item.scope_id === item.thread_id;
   return (
     item.scope_type === (item.organizer ? "organizers" : "public") && item.scope_id === guildId
   );
 }
 
-/** The destination determines the maximum audience even when an organizer is the speaker. */
+/** New records belong to the team or community. Project metadata is independent of authority. */
 export function audience(subject: Subject): MemoryScope | "off" {
+  if (!hasCapability(discordAuth(subject), "memory.propose")) return "off";
   const policy = channelPolicy(subject.parent);
-  if (policy.memory === "ephemeral" || !hasCapability(discordAuth(subject), "memory.propose"))
-    return "off";
-  const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
-  if (!restricted || (restricted.includes(subject.parent) && !subject.organizer)) return "off";
-  // Parent-level organizer knowledge and shared project threads can coexist.
+  // Retain project attribution for existing project collections.
   if (
-    subject.thread === subject.parent &&
-    policy.memory === "review" &&
-    restricted.includes(subject.parent)
+    policy.memory === "project" ||
+    (policy.projectScope === "parent" && subject.thread !== subject.parent)
   )
-    return { kind: "organizers" };
-  const shared = parentProject(subject.parent);
-  if (shared) return { kind: "project", projectId: shared };
-  if (policy.memory === "project") return { kind: "project", projectId: subject.thread };
-  if (restricted.includes(subject.parent)) return { kind: "organizers" };
-  return { kind: "public" };
+    return { kind: "project", projectId: parentProject(subject.parent) || subject.thread };
+  return subject.organizer ? { kind: "organizers" } : { kind: "public" };
 }
 
-/** Project sharing changes the scope of thread notes, not the audience of a parent decision. */
+/** Only the authenticated organizer can use shared records. */
 export function organizerKnowledge(subject: Subject) {
-  const scope = audience({ ...subject, thread: subject.parent });
-  return scope !== "off" && scope.kind === "organizers";
+  return (
+    subject.organizer &&
+    audience({ ...subject, thread: subject.parent }) !== "off" &&
+    hasCapability(discordAuth(subject), "organization.read")
+  );
 }
 
-/** Member preferences stay with their author in the original conversation. */
+/** Preserve the original boundaries of legacy project rows. */
 export function inScope(subject: Subject, item: MemoryRow) {
-  const scope = audience(subject);
-  if (
-    scope === "off" ||
-    item.organizer !== Number(subject.organizer) ||
-    item.parent_id !== subject.parent
-  )
-    return false;
-  if (sharedProject(item)) return true;
-  if (organizational(item) && organizerKnowledge(subject)) return true;
-  if (item.thread_id !== subject.thread) return false;
+  if (audience(subject) === "off") return false;
+  const role = subject.organizer ? "organizer" : "member";
   if (item.scope_type === "member")
-    return item.owner_id === subject.owner && item.scope_id === subject.owner;
-  // Existing thread decisions retain their narrower scope after a project opts in.
-  if (scope.kind === "project" && scope.projectId === parentProject(subject.parent)) {
-    if (channelPolicy(subject.parent).memory === "project")
-      return item.scope_type === "project" && item.scope_id === subject.thread;
-    return item.scope_type === "organizers" && subject.organizer && item.scope_id === guildId;
-  }
+    return (
+      decide(
+        role,
+        "personal",
+        "allow",
+        item.owner_id === subject.owner && item.scope_id === subject.owner,
+      ) === "allow"
+    );
+  if (item.scope_type === "project")
+    return (
+      item.parent_id === subject.parent &&
+      (!item.organizer || subject.organizer) &&
+      (sharedProject(item) ||
+        (item.scope_id === subject.thread && item.thread_id === subject.thread))
+    );
+  const team = item.scope_type === "organizers";
   return (
-    item.scope_type === scope.kind &&
-    item.scope_id === (scope.kind === "project" ? scope.projectId : guildId)
+    decide(
+      role,
+      team ? "team" : "public",
+      "allow",
+      item.scope_id === guildId && item.organizer === Number(team),
+    ) === "allow"
   );
 }
 
@@ -184,7 +180,11 @@ async function reviewer(subject: Subject) {
 
 /** Project cards are public. A member preference can never appear on one, even for its author. */
 function reviewable(subject: Subject, item: MemoryRow) {
-  return inScope(subject, item) && (subject.organizer || item.scope_type === "project");
+  return (
+    subject.organizer &&
+    inScope(subject, item) &&
+    (item.thread_id === subject.thread || sharedProject(item) || organizational(item))
+  );
 }
 
 /** Distinguish storage failure from a successful query with no pending reviews. */
@@ -199,7 +199,7 @@ export async function readReviewQueue(
       db.execute({
         sql: `SELECT * FROM memories m WHERE guild_id = ? AND parent_id = ?
           AND (thread_id = ? OR (scope_type='project' AND scope_id=?) OR ${organizationNote})
-          AND status IN (?,?) AND organizer=? AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
+          AND status IN (?,?) AND organizer<=? AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
           ORDER BY created_at DESC, id LIMIT ?`,
         args: [
           guildId,

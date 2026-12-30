@@ -240,7 +240,7 @@ test("disposable commands always start clean, offline VMs and cannot replay", as
   expect(JSON.stringify(rows.rows)).not.toContain("printf scratch");
 });
 
-test("project, public, steering and stale callers cannot select a shared machine", async () => {
+test("the computer follows the organizer, public and steered callers stay isolated", async () => {
   const services = await fixture();
   const ctx = caller();
   const steered = {
@@ -258,9 +258,9 @@ test("project, public, steering and stale callers cannot select a shared machine
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({
     [pilot.parent]: { ...policy, environment: "project" },
   });
-  expect(await runNative(list, ctx, services)).toEqual({ status: "denied" });
   expect(services.gets).toBeEmpty();
   expect(services.creates).toBeEmpty();
+  expect((await runNative(list, ctx, services)).status).toBe("completed");
 });
 
 test("a named machine boots once and resumes only under the original policy", async () => {

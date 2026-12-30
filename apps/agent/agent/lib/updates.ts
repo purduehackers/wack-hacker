@@ -21,7 +21,7 @@ import { memoryLimits, memoryRef, type MemoryRef } from "../../lib/memory.ts";
 import { restSourceCheck } from "../../lib/memory/discord.ts";
 import { availableMemories } from "../../lib/memory/recall.ts";
 import { amendment, type Amendment, origin as discordOrigin, subject } from "../../lib/wire.ts";
-import { archiveEvent, archiveTool, guardHistory } from "./alexandria.ts";
+import { archiveEvent, archiveTools, guardHistory } from "./alexandria.ts";
 import { project } from "./progress.ts";
 import { remote } from "./providers/policy.ts";
 
@@ -209,7 +209,7 @@ export const updates = defineHarness({
   /** MCP failures can include provider data even when the normal projection never runs. */
   toolResult(ctx, below) {
     if (
-      (ctx.toolName === archiveTool || remote.has(ctx.toolName)) &&
+      (archiveTools.has(ctx.toolName) || remote.has(ctx.toolName)) &&
       (ctx.outcome === "error" || !ctx.authoredProjection)
     )
       return {
