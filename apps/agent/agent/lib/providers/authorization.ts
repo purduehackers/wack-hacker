@@ -15,7 +15,7 @@ import {
 } from "../../../lib/access.ts";
 import { actionStore, type ActionRequest } from "../../../lib/actions.ts";
 import { request, mayDecide } from "../../../lib/approvals.ts";
-import { actionRisk, decide } from "../../../lib/policy.ts";
+import { actionRisk, approvalNote, decide } from "../../../lib/policy.ts";
 import { subject, type Subject } from "../../../lib/wire.ts";
 import type { PendingProposal } from "../interaction-policy.ts";
 import { operations, configured, permission, type OperationInfo } from "./catalog.ts";
@@ -103,7 +103,8 @@ export async function providerProposal(
     ? (await discordOperations()).get(call.name)
     : (operations.get(call.name) ?? remote.get(call.name));
   if (!op) return attachment ? "unavailable" : "closed";
-  if (operationFacts(op, call.input).effect === "read") return "closed";
+  const { resource, effect } = operationFacts(op, call.input);
+  if (effect === "read") return "closed";
   const parsed = op.spec.input.safeParse(call.input);
   if (!parsed.success) return "closed";
   const store = actionStore();
@@ -118,7 +119,8 @@ export async function providerProposal(
     expiresAt,
   });
   const text =
-    (blast(op, json.data) ? "This can email event subscribers.\n" : "") +
+    approvalNote(resource, effect) +
+    (effect === "blast" ? "This can email event subscribers.\n" : "") +
     op.domain +
     " / " +
     op.name +

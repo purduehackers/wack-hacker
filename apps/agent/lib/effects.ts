@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { adminAllowed, discordAuth, recheckCapability } from "./access.ts";
 import type { ActionRecord, ActionRequest, settlement } from "./approvals.ts";
-import { actionRisk, allowedRole, decide, discordId } from "./policy.ts";
+import { approvalNote, actionRisk, allowedRole, decide, discordId } from "./policy.ts";
 import type { Subject } from "./wire.ts";
 
 const text = z.string().refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value.replaceAll("\n", "")));
@@ -109,11 +109,12 @@ export function effectPrompt(origin: string, input: Effect) {
     case "revoke":
     case "grant":
       return (
+        approvalNote("team", operation(input)) +
         (input.kind === "grant" ? "Grant role " : "Revoke role ") +
         input.roleId +
         (input.kind === "grant" ? " to member " : " from member ") +
         input.memberId +
-        " in Purdue Hackers. This requires another admin."
+        " in Purdue Hackers."
       );
   }
 }

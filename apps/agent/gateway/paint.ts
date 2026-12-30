@@ -149,7 +149,7 @@ function preview(text: string) {
 
 /** The nonce and both component IDs name only an opaque server-side proposal. */
 export function reviewCard(approval: Approval): MessageCreateOptions {
-  const who = approval.review === "requester" ? "Requester" : "Second organizer";
+  const who = approval.review === "requester" ? "Requester" : "Second reviewer";
   const title = `${who} approval needed by <t:${Math.floor(approval.expiresAt / 1000)}:T>.`;
   const quoted = preview(approval.text);
   const options: MessageCreateOptions = {

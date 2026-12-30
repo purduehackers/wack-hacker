@@ -60,7 +60,7 @@ test("the approval nonce and controls are stable, opaque and separate from repli
       ],
     },
   ]);
-  expect(reviewCard({ ...ticket, review: "second-party" }).content).toContain("Second organizer");
+  expect(reviewCard({ ...ticket, review: "second-party" }).content).toContain("Second reviewer");
   expect(closedCard()).toMatchObject({ components: [], attachments: [] });
 });
 

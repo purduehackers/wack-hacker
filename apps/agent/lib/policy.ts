@@ -71,19 +71,36 @@ function classified(op: Effect) {
 function requiredReview(value: z.output<typeof risk>) {
   return value === "high-impact" ? "second-party" : "requester";
 }
+function adminOnly(scope: Resource, op: Effect) {
+  return scope === "admin" || op === "membership" || op === "dns";
+}
+function reviewDecision(scope: Resource, op: Effect) {
+  if (requiredReview(classified(op)) === "requester") return "ask_requester";
+  return adminOnly(scope, op) ? "ask_second_admin" : "ask_second_organizer";
+}
+
+/** Describe the reviewer for an eligible operation without authorizing a caller. */
+export function approvalNote(resource: Resource, operation: Effect) {
+  const policy = reviewDecision(resource, operation);
+  if (policy === "ask_second_admin") return "Requires a second admin.\n";
+  if (policy === "ask_second_organizer") return "Requires a second organizer.\n";
+  return "";
+}
+
 const access = new Engine()
   .add(
     rules("access", { input })
       .default("decision", "deny")
       .complete("decision", ({ input: op }) => {
-        const admin = op.resource === "admin" || op.effect === "membership" || op.effect === "dns";
-        const needed = admin ? "admin" : op.effect === "blast" ? "team" : op.resource;
+        const needed = adminOnly(op.resource, op.effect)
+          ? "admin"
+          : op.effect === "blast"
+            ? "team"
+            : op.resource;
         if (!op.target || !grants[op.role].some((value) => value === needed)) return "deny";
         if (op.effect === "read") return "allow";
         if (op.role === "routine") return "deny";
-        if (requiredReview(classified(op.effect)) === "second-party")
-          return admin ? "ask_second_admin" : "ask_second_organizer";
-        return "ask_requester";
+        return reviewDecision(op.resource, op.effect);
       }),
   )
   .add(

@@ -15,7 +15,7 @@ import { advance, withCorrection, type Running } from "../gateway/work.ts";
 import { mayDecide } from "../lib/approvals.ts";
 import { effectRequest } from "../lib/effects.ts";
 import { observation } from "../lib/memory/capture.ts";
-import { decide, reviewer } from "../lib/policy.ts";
+import { approvalNote, decide, reviewer } from "../lib/policy.ts";
 import { action, resume } from "../tests/machines/action.ts";
 import { memory } from "../tests/machines/memory.ts";
 import { routine } from "../tests/machines/routine.ts";
@@ -368,6 +368,14 @@ function approvalPaths() {
     if (expected === "ask_second_admin") assert.equal(decision, "deny");
     else assert.equal(decision, expected);
     assert.equal(decide("admin", facts.resource, facts.effect), expected);
+    assert.equal(
+      approvalNote(facts.resource, facts.effect).trim(),
+      expected === "ask_second_admin"
+        ? "Requires a second admin."
+        : expected === "ask_second_organizer"
+          ? "Requires a second organizer."
+          : "",
+    );
     const proposal = operationRequest(op, scope, {}, ids);
     const owner = mayDecide(proposal, scope.owner);
     assert.notEqual(owner, mayDecide(proposal, scope.source));
