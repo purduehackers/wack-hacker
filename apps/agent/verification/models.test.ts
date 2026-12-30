@@ -16,13 +16,18 @@ verify(import.meta.dir, {
   Trigger: trigger,
   Control: {
     paths: controlPaths,
-    coverage: ["delivered", "uncertain", "retired", "retired", "delivered"],
+    coverage: ["delivered", "uncertain", "retired", "retired", "delivered", "delivered"],
     requiredSteps: [
       "Pin Stop Advance",
+      "Report Restart Advance Advance",
       "LoseDestination",
       "Pin Record Apply Project Advance Advance",
     ],
     witnesses: {
+      "late-report": "Advance Advance Report",
+      "duplicate-report": "Report Report",
+      "unconfirmed-report": "Advance Advance Report",
+      "blocked-report": "Advance Advance Report",
       lease: "Admit",
       duplicate: "Admit Admit",
       reader: "Pin Record Project",

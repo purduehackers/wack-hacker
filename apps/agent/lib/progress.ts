@@ -33,6 +33,7 @@ export const progress = z.strictObject({
           "discord",
           "workspace",
           "history",
+          "web",
           "memory",
           "native",
           "action",

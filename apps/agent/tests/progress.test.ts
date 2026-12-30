@@ -10,6 +10,7 @@ import {
   type JsonValue,
 } from "eve/events";
 
+import { archiveEvent } from "../agent/lib/alexandria.ts";
 import { milestone, project } from "../agent/lib/progress.ts";
 import { receiptOutput } from "../agent/lib/receipt.ts";
 import { changes, modelMessages, stepKind, updateKind } from "../agent/lib/updates.ts";
@@ -156,6 +157,16 @@ test("only revalidated history evidence establishes a successful search", () => 
     url: "https://discord.com/channels/" + guildId + "/" + channel + "/" + message,
   };
   const receipt = { source: "Alexandria", evidence: [evidence] };
+  const direct = completed("discord__search_messages", receipt);
+  expect(milestone(direct).state).toBe("unknown");
+  const seen = replay([
+    {
+      type: "data.emitted",
+      data: { kind: archiveEvent, value: { callId: direct.callId, sources: [evidence.source] } },
+    },
+  ]);
+  expect(milestone(direct, seen)).toMatchObject({ activity: "history", state: "confirmed" });
+  expect(milestone({ ...direct, callId: "another" }, seen).state).toBe("unknown");
   expect(milestone(completed("search_history", receipt))).toEqual({
     activity: "history",
     state: "confirmed",

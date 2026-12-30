@@ -27,6 +27,12 @@ const destination = {
   organizer: z.boolean(),
   memory: z.array(memoryRef).max(8).optional(),
 };
+const notices = z
+  .strictObject({
+    at: z.int().nonnegative(),
+    sent: z.array(z.string().max(40)).max(32),
+  })
+  .optional();
 const snapshot = base.extend({
   ...destination,
   objective: z.string().max(80).optional(),
@@ -48,11 +54,13 @@ export const work = z.discriminatedUnion("phase", [
   }),
   request.extend({
     phase: z.literal("ready"),
+    notices,
     ...destination,
     objective: z.string(),
   }),
   snapshot.extend({
     phase: z.literal("running"),
+    notices,
     prompt: question.shape.id.optional(),
     session: z.string(),
     accepted: z.int().optional(),
@@ -121,13 +129,13 @@ export function withCorrection(
 }
 
 /** A correction must keep its original target even when a daemon restarts. */
-export function pin(job: Received, records: Work[]) {
+export function pin(job: Received, records: Work[], replySource?: string) {
   const matches = owned(records, job.channel, job.owner);
   const current = matches[0];
   if (
     matches.length === 1 &&
     current &&
-    (!job.reference || job.reference === current.source) &&
+    (!job.reference || job.reference === current.source || replySource === current.source) &&
     before(current.source, job.source)
   ) {
     job.target = {
@@ -207,6 +215,7 @@ function pending(
   return {
     ...target,
     phase: "running",
+    notices: job.notices,
     session: result.session,
     turn: result.turn,
     prompt:

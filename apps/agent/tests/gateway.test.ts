@@ -4,7 +4,7 @@ import { expect, spyOn, test } from "bun:test";
 
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
-import { ChannelType, Client, Message, type MessageCreateOptions } from "discord.js";
+import { ChannelType, Client, Message, MessageFlags, type MessageCreateOptions } from "discord.js";
 
 import { Discord } from "../gateway/discord.ts";
 import { Ledger } from "../gateway/ledger.ts";
@@ -134,8 +134,25 @@ function fixture() {
   };
 }
 
-test.skipIf(!url)("replay and recovery produce one terminal thread reply", async () => {
+test.skipIf(!url)("a long turn reports progress once across a restart", async () => {
   await using box = fixture();
+  using cleanup = new DisposableStack();
+  const started = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(started);
+  cleanup.defer(() => clock.mockRestore());
+  const step = {
+    revision: 4,
+    updatedAt: started + 7000,
+    changes: 0,
+    phase: "running",
+    blocked: false,
+    milestones: ["cms", "discord"].map((activity) => ({
+      activity,
+      state: "confirmed",
+      at: started + 7000,
+    })),
+  };
+  let done = false;
   const calls: string[] = [];
   const secret = crypto.randomUUID();
   using endpoint = Bun.serve({
@@ -149,9 +166,14 @@ test.skipIf(!url)("replay and recovery produce one terminal thread reply", async
       if (!body.success) return new Response("Bad input", { status: 400 });
       calls.push(body.data.action + " " + URL.parse(request.url)?.pathname);
       return Response.json(
-        body.data.action === "start"
-          ? { kind: "pending", session: "session", turn: "turn" }
-          : { kind: "answer", text: "Friday at 8. @everyone" },
+        done
+          ? { kind: "answer", text: "Friday at 8. @everyone" }
+          : {
+              kind: "pending",
+              session: "session",
+              turn: "turn",
+              progress: body.data.action === "read" ? step : undefined,
+            },
       );
     },
   });
@@ -168,14 +190,40 @@ test.skipIf(!url)("replay and recovery produce one terminal thread reply", async
   await gateway.receive(box.message);
   await gateway.receive(box.message);
   expect(calls).toEqual(["start /discord"]);
-  expect(box.paints).toEqual([]);
+  expect(box.paints.map((post) => post.content)).toEqual(["I'll compare events."]);
+  clock.mockReturnValue(started + 8000);
+  await gateway.sweep();
+  await gateway.drain();
+  expect(box.paints).toHaveLength(1);
+  clock.mockReturnValue(started + 12_000);
+  await gateway.sweep();
+  await gateway.drain();
+  expect(box.paints[1]?.content).toBe("I checked the website and Discord events.");
   const successor = new Discord(box.client, settings, box.ledger);
+  clock.mockReturnValue(started + 26_000);
+  await successor.sweep();
+  await successor.drain();
+  expect(box.paints).toHaveLength(2);
+  clock.mockReturnValue(started + 43_000);
+  await successor.sweep();
+  await successor.drain();
+  expect(box.paints.at(-1)?.content).toContain("still on it");
+  clock.mockReturnValue(started + 80_000);
+  await successor.sweep();
+  await successor.drain();
+  expect(box.paints).toHaveLength(3);
+  for (const post of box.paints) {
+    expect(post.flags).toBe(MessageFlags.SuppressNotifications);
+    expect(post.allowedMentions).toEqual({ parse: [], repliedUser: false });
+  }
+  done = true;
   await successor.sweep();
   await successor.drain();
   expect(await box.ledger.entries()).toEqual([]);
   await gateway.receive(box.message);
-  expect(calls).toEqual(["start /discord", "read /discord"]);
-  expect(box.paints).toEqual([
+  expect(calls.filter((item) => item === "start /discord")).toHaveLength(1);
+  expect(new Set(box.paints.map((post) => post.nonce)).size).toBe(4);
+  expect(box.paints.slice(3)).toEqual([
     {
       content: "Friday at 8. @everyone",
       allowedMentions: { parse: [], repliedUser: false },
