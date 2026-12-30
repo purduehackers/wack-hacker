@@ -197,7 +197,7 @@ test("a confirmed schedule alone cannot establish that the post went out", async
 });
 
 test("only the requester's private, unambiguous receipt question can trigger a confirmation", () => {
-  expect(control(question)).toBe("status");
+  expect(control(question)).toBe("other");
   expect(auditCommand(speaker, task, question)).toEqual(op);
   expect(operation.safeParse(op).success).toBe(true);
   expect(status(task, "requester", question, checked)).toContain("Discord confirmed");
@@ -219,7 +219,7 @@ test("only the requester's private, unambiguous receipt question can trigger a c
     expect(status(task, "requester", text, checked)).not.toContain("Discord confirmed");
   }
   for (const text of ["did you grant the role?", "did you update the topic?"]) {
-    expect(control(text)).toBe("status");
+    expect(control(text)).toBe("other");
     expect(auditCommand(speaker, task, text)).toEqual(op);
     expect(status(task, "requester", text, checked)).not.toContain("Discord confirmed");
   }

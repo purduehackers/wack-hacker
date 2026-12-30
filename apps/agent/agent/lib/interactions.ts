@@ -28,7 +28,7 @@ import { effectProposal } from "./effect-interaction.ts";
 import { canResumeWithAccess, type PendingProposal } from "./interaction-policy.ts";
 import { memoryCheck, memoryProposal, decideMemory } from "./memory-interaction.ts";
 import { providerProposal } from "./providers/authorization.ts";
-import { operations } from "./providers/catalog.ts";
+import { operations, permission } from "./providers/catalog.ts";
 import { mediaTools } from "./providers/discord.ts";
 import { remote } from "./providers/policy.ts";
 import { reminderProposal } from "./reminder-interaction.ts";
@@ -140,7 +140,7 @@ function pendingCard({
     z.object({ operation: z.string() }).safeParse(input.args).data?.operation ?? "",
   );
   const capability =
-    local?.domain === "commit-overflow"
+    local && permission(local) === "public.create"
       ? ("public.create" as const)
       : ("organization.write" as const);
   const now = Date.now();

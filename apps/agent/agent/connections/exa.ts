@@ -1,13 +1,39 @@
-/** @fileoverview Apply the same audience and query restrictions as the gateway search fallback. */
-
+/** @fileoverview Public web research through the native Eve connection. */
+import { discordSnapshot } from "@wack/discord/members.ts";
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
+import type { DynamicContext } from "eve/tools";
 import { z } from "zod";
 
-import { recheckCapability } from "../../lib/access.ts";
+import {
+  recheckCapability,
+  sessionCapability,
+  discordRead,
+  type DiscordReader,
+} from "../../lib/access.ts";
+import { discordId } from "../../lib/policy.ts";
 import { publicQuery, publicUrl } from "../../lib/search.ts";
 import { wireNull } from "../../lib/wire.ts";
-import { canSearch } from "../lib/search.ts";
-import { discoverSearch } from "../tools/web_search.ts";
+
+function canSearch(session: DynamicContext["session"]) {
+  return !session.parent && !session.schedule && sessionCapability(session.auth, "public.read");
+}
+
+/** Share only this turn's Discord snapshot across the audience and member checks. */
+export async function discoverSearch(ctx: DynamicContext, read: DiscordReader = discordRead) {
+  const { session, turn } = ctx;
+  const actor = session.auth.current;
+  const parent = discordId.safeParse(actor?.attributes.channelId).data;
+  if (turn?.status !== "running" || !actor || !parent || !canSearch(session)) return false;
+  const eligible = await ctx.memo(
+    [turn.id, actor.principalId, parent, actor.attributes.threadId],
+    async ({ abortSignal }) => {
+      if (abortSignal.aborted) return false;
+      const snapshot = discordSnapshot(read);
+      return (await recheckCapability(actor, "public.read", snapshot)) && !abortSignal.aborted;
+    },
+  );
+  return eligible && canSearch(session) && session.auth.current?.principalId === actor.principalId;
+}
 
 const query = z.string().refine((value) => !!publicQuery(value));
 const search = z.strictObject({ query, objective: query, numResults: z.number().optional() });

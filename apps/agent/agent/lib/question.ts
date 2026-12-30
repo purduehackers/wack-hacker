@@ -69,7 +69,7 @@ export async function pendingQuestion(
     return "closed";
   }
   if (item.source !== source) return "closed";
-  const history = historySources(view);
+  const history = historySources(view, item.turnId);
   const memory = answerMemory(view);
   if (memory === "unverified" || (history && !history.length)) return "closed";
   const choices = item.request.options?.map((option, i) => {

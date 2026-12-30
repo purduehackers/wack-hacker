@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 
 import { MockLanguageModelV4 } from "ai/test";
 
-import { inlineRequested, route, type Decision } from "../gateway/route.ts";
+import { route, type Decision } from "../gateway/route.ts";
 
 function fixture(text: string, finish: "stop" | "length" = "stop") {
   return new MockLanguageModelV4({
@@ -115,22 +115,51 @@ test("a research follow-up reaches Eve even when the router drafts a disclaimer"
   expect((await route("How long have I been doing that?", model, { context })).kind).toBe("work");
 });
 
-test("an inline preference survives a work requirement, and a negated thread stays inline", async () => {
+test("a thread can have quick replies and a research request can stay here", async () => {
   const model = fixture(
-    '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"Try a two-minute clip."}',
+    '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"4"}',
   );
-  for (const input of ["Reply here", "Don't make a thread", "No thread", "Answer inline"]) {
-    expect(inlineRequested(input)).toBe(true);
-    expect((await route(input + ", how long for the video?", model)).kind).toBe("reply");
-    const lookup = fixture(
-      '{"intent":"research","observation":"none","tone":"serious","response":"work","text":"Kits"}',
+  const origin = {
+    trigger: "mention",
+    room: "thread",
+    channel: "100000000000000003",
+    name: "Workshop",
+    localTime: "noon",
+    username: "ari",
+    displayName: "Ari",
+    discordRoles: [],
+  } as const;
+  expect(await route("what is 2+2?", model, { origin: { ...origin, discordRoles: [] } })).toEqual({
+    kind: "reply",
+    text: "4",
+  });
+  expect(model.doGenerateCalls).toHaveLength(1);
+  const lookup = fixture(
+    '{"intent":"research","observation":"none","tone":"serious","response":"work_here","text":"Kits"}',
+  );
+  expect(await route("Research kits, keep the results with this conversation", lookup)).toEqual({
+    kind: "work",
+    title: "Kits",
+    inline: true,
+  });
+});
+
+test("the model can acknowledge, clarify or route a live task control", async () => {
+  const reply = (response: string, text: string) =>
+    fixture(
+      JSON.stringify({ intent: "question", observation: "none", tone: "serious", response, text }),
     );
-    expect((await route(input + ", research kits", lookup)).kind).toBe("work");
-  }
-  expect(inlineRequested("Should I use inline CSS?")).toBe(false);
-  expect((await route("Reply inline, how long for the video?", model, { thread: true })).kind).toBe(
-    "reply",
-  );
+  expect(await route("good to go", reply("react", "✅"))).toEqual({ kind: "react", emoji: "✅" });
+  expect(await route("the other one", reply("clarify", "Tell me which kit you meant"))).toEqual({
+    kind: "clarify",
+    text: "Tell me which kit you meant",
+  });
+  expect(await route("any progress?", reply("status", ""))).toEqual({ kind: "status" });
+  expect(
+    await route("make it blue", reply("amend", ""), {
+      environment: { capabilities: [], work: { objective: "Poster", phase: "running" } },
+    }),
+  ).toEqual({ kind: "amend" });
 });
 
 for (const invalid of [
@@ -138,7 +167,6 @@ for (const invalid of [
   '{"intent":"question","observation":"none","tone":"serious","response":"stop","text":"cancelled"}',
   '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"@everyone"}',
   '{"intent":"question","observation":"none","tone":"serious","response":"work","text":"Next steps","actor":"Ray"}',
-  '{"intent":"question","observation":"none","tone":"serious","response":"clarify","text":"That’s a great question!"}',
   '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"<@100000000000000001>"}',
 ])
   test("recovery / " + invalid, async () => {

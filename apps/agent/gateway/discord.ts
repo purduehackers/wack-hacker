@@ -39,7 +39,7 @@ import type { Ledger, Outcome } from "./ledger.ts";
 import { paint } from "./paint.ts";
 import { deliverQuestion, questionReply, submitQuestion } from "./question.ts";
 import { Relationships, type Branch } from "./relationships.ts";
-import { inlineRequested, route, workContext, type Decision } from "./route.ts";
+import { route, workContext, type Decision } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import {
   advance,
@@ -58,7 +58,6 @@ import {
   type Final,
 } from "./work.ts";
 
-const separate = /^(?:new (?:task|request)|independently|also |another |separate(?:ly)?\b)/iu;
 function references(hits: MemoryHit[]) {
   return hits.map(({ id, revision }) => ({ id, revision }));
 }
@@ -142,11 +141,10 @@ export class Discord {
         ? await this.#intake.receive(message, (item) => this.#initiative.observe(item))
         : reply;
     if (job === "ignore") return false;
-    if (job.control)
-      pin(
-        job,
-        (await this.#pending()).map((entry) => entry.job),
-      );
+    pin(
+      job,
+      (await this.#pending()).map((entry) => entry.job),
+    );
     const raw = JSON.stringify(job);
     if (!(await this.#ledger.admit(job.source, raw, job.fragments))) return false;
     await this.#handle(job, raw);
@@ -365,27 +363,8 @@ export class Discord {
     knowledge: Promise<MemoryHit[]>,
     active?: Running,
   ): Promise<Decision> {
-    if (data.files.length || (active && separate.test(data.text)))
-      return {
-        kind: "work",
-        title: data.files.length ? "Review attachments" : "Project discussion",
-      };
-    return this.#inline(job, data, branch, knowledge, active);
-  }
-
-  async #inline(
-    job: Received,
-    data: RequestData,
-    branch: Branch | undefined,
-    knowledge: Promise<MemoryHit[]>,
-    active?: Running,
-  ) {
-    const inThread = job.channel !== job.parent;
     const started = Date.now();
-    const context =
-      branch && (!inThread || active || inlineRequested(data.text))
-        ? await conversation(this.#client, job, branch.refs, data)
-        : "";
+    const context = branch ? await conversation(this.#client, job, branch.refs, data) : "";
     const origin = originOf(data);
     const subject = this.#subject(job, data);
     const grants = capabilities(discordAuth(subject));
@@ -393,10 +372,14 @@ export class Discord {
     const decision = await route(data.text, undefined, {
       origin,
       destination: subject,
-      environment: { capabilities: grants, knowledge: await knowledge, ...current },
+      environment: {
+        capabilities: grants,
+        knowledge: await knowledge,
+        ...(data.files.length && { attachments: data.files.length }),
+        ...current,
+      },
       context,
       speaker: job.owner,
-      thread: inThread && !active,
     });
     console.info("Discord decision", {
       trigger: origin.trigger,
@@ -411,7 +394,7 @@ export class Discord {
   async #work(
     job: Received,
     data: RequestData,
-    title: string,
+    { title, inline }: Extract<Decision, { kind: "work" }>,
     branch?: Branch,
     knowledge?: MemoryHit[],
   ) {
@@ -435,7 +418,7 @@ export class Discord {
       ...subject,
       memory: references(knowledge ?? (await this.#knowledge(subject, data.text))),
     });
-    if (job.channel !== parent || inlineRequested(data.text)) return here();
+    if (job.channel !== parent || inline) return here();
     if (branch) {
       const winner = await this.#paths.reserve(parent, branch.id, source);
       if (winner !== source) return "retry" as const;
@@ -476,8 +459,6 @@ export class Discord {
     const { text } = data;
     const action = control(text);
     void this.#track(this.#indicate(job));
-    if (action === "protected")
-      return answer(job, "That can't authorize or retry an action. I left the task alone.");
     if (job.ambiguous)
       return answer(job, "Which conversation do you mean? Reply to the message I should use.");
     const pending = await this.#pending();
@@ -490,23 +471,7 @@ export class Discord {
     const live = relevant.find(
       (item): item is Running => item.phase === "running" && item.thread === job.channel,
     );
-    const queued = relevant.find(
-      (item): item is Ready => item.phase === "ready" && item.thread === job.channel,
-    );
-    if (action === "status") {
-      const target = live ?? queued;
-      const competing = relevant.some(
-        (item) =>
-          item !== target &&
-          (item.phase === "received"
-            ? item.channel === job.channel
-            : item.thread === job.channel && !!item.objective),
-      );
-      return this.#status(job, data, target, competing);
-    }
     if (action === "stop") return this.#change(job, data, true, live);
-    if (action === "amend" && (live || job.channel !== job.parent))
-      return this.#change(job, data, false, live);
     if (
       job.branch &&
       records.some(
@@ -517,25 +482,38 @@ export class Discord {
       return "retry" as const;
     if (text.length > 6000)
       return answer(job, "That request is too long. Send up to 6,000 characters at a time.");
-    return this.#respond(job, data, live);
+    return this.#respond(job, data, relevant, live);
   }
 
-  async #respond(job: Received, data: RequestData, live?: Running) {
+  async #respond(job: Received, data: RequestData, relevant: Work[], live?: Running) {
     const { text, message } = data;
     const subject = this.#subject(job, data);
     const recallTask = this.#knowledge(subject, text);
     const branch = await this.#record(job, data);
     if (job.branch && !branch) return "retry" as const;
     if (branch?.reservation === job.source)
-      return this.#work(job, data, "Project discussion", branch);
-    if (branch?.thread && job.channel === job.parent && !inlineRequested(text)) {
-      return this.#redirect(job, branch.thread);
-    }
+      return this.#work(job, data, { kind: "work", title: "Project discussion" }, branch);
     const [decision, knowledge] = await Promise.all([
       this.#decide(job, data, branch, recallTask, live),
       recallTask,
     ]);
     if (!(await this.#ledger.renew())) return "retry" as const;
+    if (decision.kind === "status") {
+      const target =
+        live ??
+        relevant.find(
+          (item): item is Ready => item.phase === "ready" && item.thread === job.channel,
+        );
+      const competing = relevant.some(
+        (item) =>
+          item !== target &&
+          (item.phase === "received"
+            ? item.channel === job.channel
+            : item.thread === job.channel && !!item.objective),
+      );
+      return this.#status(job, data, target, competing);
+    }
+    if (decision.kind === "amend") return this.#change(job, data, false, live);
     if (decision.kind === "silent") return "ignore" as const;
     if (decision.kind === "react") {
       await message.react(decision.emoji);
@@ -560,9 +538,9 @@ export class Discord {
           ? "I'm waiting for the requester to reply to my question."
           : "There's an open review here. Use its buttons or start a separate thread.",
       );
-    if (live && !separate.test(text))
-      return answer(job, "Is that a separate task or a change to the current one?", true);
-    return this.#work(job, data, decision.title, branch, knowledge);
+    if (branch?.thread && job.channel === job.parent && !decision.inline)
+      return this.#redirect(job, branch.thread);
+    return this.#work(job, data, decision, branch, knowledge);
   }
   async #allowed(job: Pick<Subject, "thread" | "parent" | "owner" | "organizer">) {
     const result = await access(this.#client, job.thread, job.parent, job.owner);

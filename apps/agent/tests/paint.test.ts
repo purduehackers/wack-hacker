@@ -131,10 +131,10 @@ test("paint retries cannot change their author, channel or session scope", () =>
 });
 
 test("status never submits new work and cancellation requires the exact recorded live turn", () => {
-  expect(control("how’s it going?")).toBe("status");
+  expect(control("how’s it going?")).toBe("other");
   expect(control("please stop")).toBe("stop");
   expect(control("did Alex say stop?")).toBe("other");
-  expect(control("yes")).toBe("protected");
+  expect(control("yes")).toBe("other");
   expect(owned([task], task.thread, "another")).toHaveLength(0);
   expect(owned([task], "another", task.owner)).toHaveLength(0);
   expect(owned([task, task], task.thread, task.owner)).toHaveLength(2);

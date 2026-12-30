@@ -101,7 +101,7 @@ async function completed(
     .filter((p) => p.kind === "text" && p.phase === "reply" && !p.interrupted)
     .map((p) => z.string().safeParse(p.value).data ?? "")
     .join("");
-  const history = historySources(view);
+  const history = historySources(view, task.turnId);
   const memory = answerMemory(view);
   const files = artifactReceipts(view, op.session, task.turnId);
   if (Result.isError(files)) return Response.json({ kind: "lost" });

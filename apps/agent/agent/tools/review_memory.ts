@@ -10,8 +10,9 @@ import { mutation, reviewInput } from "../../lib/memory/changes.ts";
 import { restSourceCheck } from "../../lib/memory/discord.ts";
 import { validReviewRefs } from "../../lib/memory/recall.ts";
 import { readReviewQueue } from "../../lib/memory/store.ts";
-import { actionRisk } from "../../lib/policy.ts";
+import { actionRisk, decide } from "../../lib/policy.ts";
 import { wireNull } from "../../lib/wire.ts";
+import { toolApproval } from "../lib/interaction-policy.ts";
 import { reviewer, reviewSession, verifyMemory } from "../lib/memory-interaction.ts";
 import { receiptOutput } from "../lib/receipt.ts";
 
@@ -21,14 +22,17 @@ const tool = defineTool({
   inputSchema: reviewInput,
   approval: {
     async request({ session, toolInput }) {
+      const scope = reviewer(session);
       if (
         !toolInput ||
         !reviewInput.safeParse(toolInput).success ||
-        !reviewer(session) ||
+        !scope ||
         !(await recheckCapability(session.auth.current, "memory.review"))
       )
         return "denied";
-      return toolInput.id ? "user-approval" : "not-applicable";
+      return toolApproval(
+        decide(scope.organizer ? "organizer" : "member", "team", toolInput.id ? "write" : "read"),
+      );
     },
     response({ request, response }) {
       const actor = response.principal;

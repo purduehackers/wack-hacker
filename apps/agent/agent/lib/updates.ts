@@ -245,6 +245,7 @@ export const updates = defineHarness({
       {
         session,
         view: ctx.view,
+        turnId: turn?.id ?? "",
         latestData,
         async reset(id) {
           if (ctx.purpose === "turn" && turn?.status === "running")

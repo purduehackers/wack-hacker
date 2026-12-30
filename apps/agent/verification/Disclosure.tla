@@ -92,8 +92,14 @@ Rebuild ==
   /\ linked' = (Fault = "stale-history")
   /\ UNCHANGED <<scope, checks>>
 
-Terminal == phase \in {"delivered", "rejected", "withheld", "recovered"}
-Advance == Read \/ Send \/ Rebuild
+Elapse ==
+  /\ phase = "queued" /\ scope = "history"
+  /\ phase' = IF Fault = "forget-dialogue" THEN "forgotten" ELSE "continued"
+  /\ linked' = (Fault = "carry-history")
+  /\ UNCHANGED <<scope, checks>>
+
+Terminal == phase \in {"delivered", "rejected", "withheld", "recovered", "continued", "forgotten"}
+Advance == Read \/ Send \/ Rebuild \/ Elapse
 Next == Advance \/ Change \/ (Terminal /\ UNCHANGED vars)
 Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ WF_vars(Advance)
@@ -102,7 +108,8 @@ Spec == Unfair /\ WF_vars(Advance)
 \* revision zero and recheck the exact revision for every delivery.
 Safe ==
   /\ (phase = "queued" => scope \in {"parent","organization","history"} /\ linked /\ (verified \/ revision # 0))
-  /\ (phase = "recovered" => ~linked)
+  /\ (phase \in {"recovered","continued"} => ~linked)
+  /\ phase # "forgotten"
   /\ (phase = "delivered" => Permitted /\ revision = 0)
 Progress == <>Terminal
 ====

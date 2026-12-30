@@ -9,15 +9,13 @@ import { archiveEvent, archiveTool, historyReset } from "../../agent/lib/alexand
 import { wireNull } from "../../lib/wire.ts";
 /** Reconstruct the actual Eve event sequence for both session formats. */
 export function sessionView(outputs: JsonValue[], sources?: JsonValue, reset?: string) {
-  const facts: Fact[] = [];
+  const turnId = "turn-0";
+  const facts: Fact[] = [
+    { type: "turn.started", data: { turnId, cause: { deliveryId: "msg-0" }, follows: wireNull } },
+  ];
   for (const [i, output] of outputs.entries()) {
-    const turnId = "turn-" + i;
     const callId = "call-" + i;
     facts.push(
-      {
-        type: "turn.started",
-        data: { turnId, cause: { deliveryId: "msg-" + i }, follows: wireNull },
-      },
       {
         type: "call.requested",
         data: {

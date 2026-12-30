@@ -370,12 +370,12 @@ test("malformed MCP results and inaccessible originals stay private", async () =
   expect(JSON.stringify(errors)).not.toContain(archiveToken);
 });
 
-test("delivery and model context revalidate every distinct source, even across follow-ups", async () => {
+test("delivery and model context revalidate only this turn's distinct sources", async () => {
   const box = discord();
   const receipt = historyReceipt.parse(await run(box));
   const checked = receipt.evidence.map((item) => item.source);
   const view = sessionView(["raw output", "raw again"], checked);
-  expect(historySources(sessionView([receipt, receipt]))).toEqual(checked);
+  expect(historySources(sessionView([receipt, receipt]), "turn-0")).toEqual(checked);
   const many = Array.from({ length: 49 }, (_, i) => ({
     ...receipt,
     evidence: receipt.evidence.map((item) => ({
@@ -383,16 +383,16 @@ test("delivery and model context revalidate every distinct source, even across f
       source: { ...item.source, digest: i.toString(16).padStart(64, "0") },
     })),
   }));
-  expect(historySources(sessionView(many))).toHaveLength(49);
-  expect(historySources(sessionView([many[0] ?? receipt, receipt], undefined, "call-0"))).toEqual(
-    checked,
-  );
-  expect(historySources(sessionView(["raw"], wireNull))).toEqual([]);
-  const sources = historySources(view) ?? [];
+  expect(historySources(sessionView(many), "turn-0")).toHaveLength(49);
+  expect(
+    historySources(sessionView([many[0] ?? receipt, receipt], undefined, "call-0"), "turn-0"),
+  ).toEqual(checked);
+  expect(historySources(sessionView(["raw"], wireNull), "turn-0")).toEqual([]);
+  const sources = historySources(view, "turn-0") ?? [];
   expect(sources).toHaveLength(1);
   expect(JSON.stringify(sources)).not.toContain(box.post.content);
   expect(await recheckHistory(organizer, sources, box.read)).toBe(true);
-  const ctx = { view, session: context().session };
+  const ctx = { view, turnId: "turn-0", session: context().session };
   const request: HarnessRequest = {
     instructions: [],
     messages: [
@@ -404,6 +404,14 @@ test("delivery and model context revalidate every distinct source, even across f
   expect(await guardHistory(ctx, request, box.read)).toBe(request);
   const pending = { ...ctx, view: sessionView(["raw output"], wireNull), latestData: view };
   expect(await guardHistory(pending, request, box.read)).toBe(request);
+  const later = { ...ctx, view: sessionView(many), turnId: "new" };
+  let reads = 0;
+  await guardHistory(later, request, async () => {
+    reads++;
+    return undefined;
+  });
+  expect(historySources(later.view, later.turnId)).toBeUndefined();
+  expect(reads).toBe(0);
   const previous = box.post.content;
   box.post.content = "We bought 17 irons.";
   expect(await recheckHistory(organizer, sources, box.read)).toBe(false);
@@ -419,9 +427,9 @@ test("delivery and model context revalidate every distinct source, even across f
   box.replies.delete(path(parent, first));
   expect(await recheckHistory(organizer, sources, box.read)).toBe(false);
   expect(await run(box)).toHaveProperty("error");
-  expect(historySources(sessionView([await run(box)]))).toBeUndefined();
-  expect(historySources(sessionView([{ source: "Alexandria" }]))).toEqual([]);
-  expect(historySources(emptySessionView())).toBeUndefined();
+  expect(historySources(sessionView([await run(box)]), "turn-0")).toBeUndefined();
+  expect(historySources(sessionView([{ source: "Alexandria" }]), "turn-0")).toEqual([]);
+  expect(historySources(emptySessionView(), "turn-0")).toBeUndefined();
 });
 
 test("an organizer can open and cite another room from public until their role is revoked", async () => {

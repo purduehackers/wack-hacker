@@ -7,7 +7,7 @@ import { z, json as jsonType } from "zod";
 import { actionStore, type ActionStore } from "../../../lib/actions.ts";
 import { mayDecide, request } from "../../../lib/approvals.ts";
 import type { Subject } from "../../../lib/wire.ts";
-import { operationRequest, operatorAllowed } from "./authorization.ts";
+import { operationFacts, operationRequest, operatorAllowed } from "./authorization.ts";
 import { operations, type OperationInfo } from "./catalog.ts";
 import { discordOperations, mediaTools } from "./discord.ts";
 import { writePhackLink } from "./links/phack.ts";
@@ -67,7 +67,7 @@ export async function reconcileTurn(
     const op = attachment
       ? (await discordOperations()).get(call.name)
       : (remote.get(call.name) ?? operations.get(call.name));
-    if (!op || op.spec.access.risk === "read" || call.parentCallId) continue;
+    if (!op || operationFacts(op, call.input).effect === "read" || call.parentCallId) continue;
     const ids = { sessionId: scope.session, turnId, callId: call.callId };
     const found = await store.read(ids);
     if (Result.isError(found)) continue;

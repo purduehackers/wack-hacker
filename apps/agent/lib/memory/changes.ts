@@ -5,7 +5,7 @@ import { Result, TaggedError } from "better-result";
 import { z } from "zod";
 
 import { guildId } from "../access.ts";
-import type { ActionRecord } from "../approvals.ts";
+import { mayDecide, type ActionRecord } from "../approvals.ts";
 import { database } from "../database.ts";
 import { memoryRef, type MemoryHit, type SourceCheck } from "../memory.ts";
 import type { Subject } from "../wire.ts";
@@ -114,12 +114,14 @@ export async function confirmedChange(
     record.tool !== "review_memory" ||
     record.status !== "confirmed" ||
     record.providerReceipt !== record.id ||
-    record.approverId !== scope.owner ||
+    !record.approverId ||
+    !mayDecide(record, record.approverId) ||
     record.principalId !== scope.owner ||
     record.destination !== scope.thread ||
     record.revision !== input.revision
   )
     return false;
+  const { approverId } = record;
   const receipt = await Result.tryPromise(() =>
     db.execute({
       sql: `SELECT 1 FROM memory_reviews r JOIN memories m ON m.id=r.memory_id
@@ -130,7 +132,7 @@ export async function confirmedChange(
         input.id,
         input.revision,
         input.decision ?? "approve",
-        scope.owner,
+        approverId,
         guildId,
         Number(scope.organizer),
       ],

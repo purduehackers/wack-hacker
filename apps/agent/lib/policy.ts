@@ -68,8 +68,7 @@ function classified(op: Effect) {
   if (op === "destructive" || op === "membership" || op === "blast") return "high-impact";
   return op === "communication" ? "communication" : "write";
 }
-/** Use the same review requirement on the Discord card and its durable action. */
-export function reviewer(value: z.output<typeof risk>) {
+function requiredReview(value: z.output<typeof risk>) {
   return value === "high-impact" ? "second-party" : "requester";
 }
 const access = new Engine()
@@ -82,7 +81,7 @@ const access = new Engine()
         if (!op.target || !grants[op.role].some((value) => value === needed)) return "deny";
         if (op.effect === "read") return "allow";
         if (op.role === "routine") return "deny";
-        if (reviewer(classified(op.effect)) === "second-party")
+        if (requiredReview(classified(op.effect)) === "second-party")
           return admin ? "ask_second_admin" : "ask_second_organizer";
         return "ask_requester";
       }),
@@ -102,6 +101,11 @@ const access = new Engine()
             (id) => id === target.id,
           ),
       ),
+  )
+  .add(
+    rules("review", { input: z.strictObject({ risk }) })
+      .default("by", "second-party")
+      .complete("by", ({ input: change }) => requiredReview(change.risk)),
   )
   .add(
     rules("approval", { input: z.strictObject({ same: z.boolean(), review }) })
@@ -131,6 +135,14 @@ export function actionRisk(operation: Exclude<Effect, "read">) {
 export function allowedRole(id: string) {
   const checked = access.evaluate("roleTarget.valid", { input: { id } });
   return checked.ok && checked.decision.defined && checked.decision.result;
+}
+
+/** Project the saved policy onto Discord cards and check the same policy on resume. */
+export function reviewer(value: z.output<typeof risk>) {
+  const checked = access.evaluate("review.by", { input: { risk: value } });
+  return checked.ok && checked.decision.defined && checked.decision.result === "requester"
+    ? "requester"
+    : "second-party";
 }
 
 /** Approval identity is independent of the provider and must survive a restart. */

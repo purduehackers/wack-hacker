@@ -12,6 +12,7 @@ import {
 } from "discord.js";
 
 import { guildId } from "../lib/access.ts";
+import { discordId } from "../lib/policy.ts";
 import type { Origin } from "../lib/wire.ts";
 import type { RequestData } from "./intake.ts";
 import { before } from "./work.ts";
@@ -32,8 +33,6 @@ type Request = Omit<Ref, "at"> & {
 type Quote = { source: string; body: string; previous?: string | undefined };
 type Room = TextChannel | ThreadChannel;
 type Page = ReadonlyMap<string, Message>;
-const discussion =
-  /\b(?:we (?:just )?(?:discussed|said)|discussion|brainstorm|this chat|above|what everyone|our ideas|these messages)\b/iu;
 const read = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
 const local = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Indiana/Indianapolis",
@@ -60,13 +59,6 @@ export function originOf({ message, member, room, inputs }: RequestData): Origin
   };
 }
 
-/** Other speakers enter a new conversation only for a request about the group. */
-function groupRequest(text: string) {
-  return /\b(?:we (?:just )?(?:discussed|said|decided|agreed)|our (?:discussion|ideas|decisions)|what (?:did )?(?:we|everyone|the team) (?:say|said|decide[ds]?|discuss|think)|(?:summari[sz]e|recap|catch me up on) (?:the |this )?(?:chat|channel|thread|discussion|conversation))\b/iu.test(
-    text,
-  );
-}
-
 function localReply(message: Message) {
   const pointer = message.reference;
   return (
@@ -91,13 +83,18 @@ async function historyPage(
   const page = new Map<string, Message>();
   if (Result.isOk(result))
     for (const post of result.value.values())
-      if (post.channelId === room.id && post.guildId === guildId && before(post.id, source))
+      if (
+        post.channelId === room.id &&
+        post.guildId === guildId &&
+        discordId.safeParse(post.id).success &&
+        before(post.id, source)
+      )
         page.set(post.id, post);
   return page;
 }
 
 /** A mention can refer to a prior exchange without selecting that exchange's task. */
-function recentChat(page: Page, job: Request, bot: string, group: boolean) {
+function recentChat(page: Page, job: Request, bot: string) {
   const result = Result.try(() => {
     const cutoff = Date.now() - 30 * 60_000;
     const recent = [...page.values()].filter(
@@ -112,16 +109,14 @@ function recentChat(page: Page, job: Request, bot: string, group: boolean) {
         .filter(
           (post) =>
             !post.author.bot &&
-            ((post.author.id === job.owner &&
-              addressed(
-                post.content,
-                bot,
-                post.mentions.users.has(bot),
-                post.mentions.repliedUser?.id,
-              )) ||
-              (group &&
-                post.createdTimestamp >= cutoff &&
-                !/^(?:[>!/`]|<@|@everyone|@here)/iu.test(post.content.trimStart()))),
+            (addressed(
+              post.content,
+              bot,
+              post.mentions.users.has(bot),
+              post.mentions.repliedUser?.id,
+            )
+              ? post.author.id === job.owner
+              : post.createdTimestamp >= cutoff),
         )
         .map((post) => post.id),
     );
@@ -135,7 +130,7 @@ function recentChat(page: Page, job: Request, bot: string, group: boolean) {
             requests.has(post.reference.messageId)),
       )
       .sort((a, b) => b.id.padStart(20, "0").localeCompare(a.id.padStart(20, "0")))
-      .slice(0, group ? 20 : 12)
+      .slice(0, 20)
       .map((post) => ({
         source: post.id,
         speaker: post.author.id === bot ? "Wack" : post.author.id === job.owner ? "member" : "peer",
@@ -256,7 +251,7 @@ export async function conversation(
   history: readonly Ref[],
   data: Pick<RequestData, "text"> | RequestData,
 ) {
-  return evidence(client, job, history, data.text, "home" in data ? data : undefined);
+  return evidence(client, job, history, "home" in data ? data : undefined);
 }
 
 /** Reuse intake checks only for the same live message. Recovery and delivery check access again. */
@@ -279,22 +274,18 @@ export async function evidence(
   client: Client<true>,
   job: Request,
   history: readonly Ref[],
-  text: string,
   data?: RequestData,
 ): Promise<string> {
   const oldest = Date.now() - 30 * 60_000;
   const unique = new Map(history.map((ref) => [ref.source, ref]));
   const target = job.reference ?? unique.get(job.source)?.reference;
   const anchor = target && before(target, job.source) ? target : undefined;
-  const group = groupRequest(text);
-  // Direct mentions can refer to an exchange on this page even after its branch expires.
-  const scan = !target && (group || (!job.implicit && !!job.branch));
-  const includePeers = group || discussion.test(text);
-  const limit = includePeers ? 20 : 12;
+  const scan = !target;
+  const limit = scan ? 20 : 12;
   const recent = [...unique.values()]
     .filter(
       (ref) =>
-        (!ref.suggestion || includePeers) &&
+        (!ref.suggestion || scan) &&
         (ref.channel === job.parent || ref.channel === job.channel) &&
         chronological(ref, job) < 0 &&
         ref.at >= oldest,
@@ -341,7 +332,7 @@ export async function evidence(
     );
     // A history page cannot replace a branch message that failed its individual checks.
     const additional = supplement
-      ? recentChat(page, job, bot.id, group).filter((ref) => !unique.has(ref.source))
+      ? recentChat(page, job, bot.id).filter((ref) => !unique.has(ref.source))
       : [];
     return pack([...quotes, ...branch.flat(), ...additional], limit);
   });

@@ -118,9 +118,7 @@ export async function providerProposal(
     expiresAt,
   });
   const text =
-    (blast(op, json.data)
-      ? "This can email event subscribers. A second organizer must approve.\n"
-      : "") +
+    (blast(op, json.data) ? "This can email event subscribers.\n" : "") +
     op.domain +
     " / " +
     op.name +

@@ -58,6 +58,11 @@ verify(import.meta.dir, {
       "confirmed",
       "unknown",
       "confirmed",
+      "executing",
+      "executing",
+      "executing",
+      "executing",
+      "executing",
     ],
     requiredSteps: [
       "Approve Revoke Invalidate",
@@ -69,6 +74,7 @@ verify(import.meta.dir, {
       "Settle LoseAccess Resume",
     ],
     witnesses: {
+      "unsafe-delete": "Approve Dispatch",
       "role-bypass": "Approve Dispatch",
       unverified: "Approve Dispatch Settle",
       revision: "Approve Edit Dispatch",

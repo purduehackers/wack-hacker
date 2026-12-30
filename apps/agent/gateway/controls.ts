@@ -6,37 +6,10 @@ import { audit, type Audited, type Subject } from "../lib/wire.ts";
 
 const stop =
   /^(?:wait[,!]? |actually,? )?(?:(?:can|could|would) you )?(?:please )?(?:(?:stop|cancel|abort|pause)(?: (?:this|that|it|working|(?:this|that|the|my) (?:task|request)))?|(?:do not|don['’]t|stop|hold off on) (?:send|post|publish|email|submit|deploy|ship|run|continue|writing|working|sending|publishing|posting)(?: (?:it|this|that|anything|the (?:email|post|draft|message)))?)(?: (?:yet|now|please))?$/iu;
-const protectedReply =
-  /^(?:(?:yes|yep|yeah|ok|okay|no)(?:[ ,]+(?:please|go ahead|do it|send it|publish it))?$|(?:approve|approved|confirm|do it|go ahead|send it|publish it|reset|retry|try again|connect|reconnect)\b)/iu;
-const correction =
-  /^(?:instead|i meant|only (?:use|look|search|check|include|cover|last)|change (?:it|the|that)|narrow|limit (?:it|that|the)|make (?:it|that)|switch to|use .+ instead|use last year|exclude|skip (?:the|that)|focus on|add .+ to (?:that|it|the plan)|(?:last|this) year only)\b/iu;
-const mutation =
-  /\b(?:send|post|publish|delete|buy|email|approve|deploy|transfer|charge|reset)\b/iu;
-const progressQuery =
-  /^(?:(?:any |what['’]s the )?(?:status|progress|news|updates?|results)(?:$| (?:yet|on|so far|please)\b)|how(?:'s|’s| is| are) (?:it|that|things|you|the .+) (?:going|coming|doing)|what (?:have you|did you) (?:find|found|learn|discover)|are (?:we|you) (?:done|finished|still working)|where are (?:we|you)|did you finish|have you (?:finished|found))\b/iu;
-const receiptQuery =
-  /^(?:did|has|have|was|were|is|are) .{0,72}\b(?:send|sent|post|posted|publish|published|receive|received|go through|go out|gone out|assign|assigned|change|changed|updated|created|deleted|approve|approved|save|saved|reviewed|get (?:the )?roles?)\b/iu;
-const changeQuery =
-  /^(?:did you (?:get|see|receive|apply|use|include|record) my (?:latest )?(?:change|correction)|was my (?:latest )?(?:change|correction) (?:applied|received|recorded))$/iu;
 
-/** Classification alone gives no authority. The gateway must bind the actor to the exact live turn. */
-export function control(input: string): "stop" | "status" | "amend" | "protected" | "other" {
-  const text = input.trim().replace(/[.!? ]+$/u, "");
-  if (stop.test(text)) return "stop";
-  const request = text.replace(/^(?:actually|please|status and),? /iu, "");
-  if (protectedReply.test(request)) return "protected";
-  if (
-    progressQuery.test(request) ||
-    changeQuery.test(request) ||
-    receiptQuery.test(request) ||
-    requestedEffect(request) !== "unknown"
-  )
-    return "status";
-  if (mutation.test(request) && (/^actually\b/iu.test(text) || correction.test(request)))
-    return "protected";
-  if (correction.test(request) || /^actually,? (?:use|search|look|include|check)\b/iu.test(text))
-    return "amend";
-  return "other";
+/** Only cancellation needs to bypass the conversational router. */
+export function control(input: string) {
+  return stop.test(input.trim().replace(/[.!? ]+$/u, "")) ? "stop" : "other";
 }
 
 interface Task {
@@ -113,6 +86,11 @@ export function auditCommand(
     },
   ).data;
 }
+
+const receiptQuery =
+  /^(?:did|has|have|was|were|is|are) .{0,72}\b(?:send|sent|post|posted|publish|published|receive|received|go through|go out|gone out|assign|assigned|change|changed|updated|created|deleted|approve|approved|save|saved|reviewed|get (?:the )?roles?)\b/iu;
+const changeQuery =
+  /^(?:did you (?:get|see|receive|apply|use|include|record) my (?:latest )?(?:change|correction)|was my (?:latest )?(?:change|correction) (?:applied|received|recorded))$/iu;
 
 const confirmation = {
   announce: "Discord confirmed that I posted the announcement.",

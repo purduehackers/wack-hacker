@@ -15,7 +15,7 @@ import { advance, withCorrection, type Running } from "../gateway/work.ts";
 import { mayDecide } from "../lib/approvals.ts";
 import { effectRequest } from "../lib/effects.ts";
 import { observation } from "../lib/memory/capture.ts";
-import { decide } from "../lib/policy.ts";
+import { decide, reviewer } from "../lib/policy.ts";
 import { action, resume } from "../tests/machines/action.ts";
 import { memory } from "../tests/machines/memory.ts";
 import { routine } from "../tests/machines/routine.ts";
@@ -340,7 +340,7 @@ function providerPaths() {
       path.map((state, index) => ({
         ...state,
         risk: proposal.risk,
-        policy: "second-party",
+        policy: reviewer(proposal.risk),
         approver: index >= 2 ? "peer" : "none",
         receipt: index === 4 && result.status === "confirmed",
       })),
@@ -351,6 +351,41 @@ function providerPaths() {
     );
   });
 }
+/** Compare the live operation, persisted approval and actual responder against the modeled effect. */
+function approvalPaths() {
+  const cases = [
+    ["discord__add_reaction", "write", "ask_requester"],
+    ["discord__delete_channel", "destructive", "ask_second_organizer"],
+    ["discord__bulk_delete_messages", "destructive", "ask_second_admin"],
+    ["linear__DeleteIssue", "destructive", "ask_second_organizer"],
+    ["linear__DeleteProject", "destructive", "ask_second_organizer"],
+  ] as const;
+  return cases.map(([key, effect, expected]) => {
+    const op = remote.get(key);
+    assert.ok(op);
+    const facts = operationFacts(op, {});
+    const decision = decide("organizer", facts.resource, facts.effect);
+    if (expected === "ask_second_admin") assert.equal(decision, "deny");
+    else assert.equal(decision, expected);
+    assert.equal(decide("admin", facts.resource, facts.effect), expected);
+    const proposal = operationRequest(op, scope, {}, ids);
+    const owner = mayDecide(proposal, scope.owner);
+    assert.notEqual(owner, mayDecide(proposal, scope.source));
+    return via(
+      phases(action, "submit", "approve", "dispatch").map((state, i) => ({
+        ...state,
+        effect,
+        risk: proposal.risk,
+        policy: reviewer(proposal.risk),
+        approver: i < 2 ? "none" : owner ? "owner" : "peer",
+      })),
+      "Evaluate",
+      "Approve",
+      "Dispatch",
+    );
+  });
+}
+
 function verifyDiscordPolicy() {
   assert.ok(discordDestination(room, { channel_id: room.parent }));
   assert.ok(!discordDestination(room, { channel_id: room.thread, topic: "bypass" }));
@@ -491,6 +526,7 @@ export function effectPaths() {
     ),
     lostAudience(),
     ...providerPaths(),
+    ...approvalPaths(),
   ];
 }
 

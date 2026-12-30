@@ -48,9 +48,9 @@ allow("cloudflare", {
 
 allow("cms", {
   write: `createEmails createEvents createHackNightSessions createMicrogrants createRsvps
-createShelter deleteEmails deleteEvents deleteHackNightSessions
-deleteMedia deleteMicrogrants deleteRsvps deleteShelter updateEmails
+createShelter updateEmails
 updateEvents updateHackNightSessions updateMicrogrants updateRsvps updateShelter`,
+  destructive: `deleteEmails deleteEvents deleteHackNightSessions deleteMedia deleteMicrogrants deleteRsvps deleteShelter`,
   read: `findEmails findEvents findHackNightSessions findMedia findMicrogrants findRsvps
 findShelter`,
   membership: `createUsers deleteUsers updateUsers createServiceAccounts deleteServiceAccounts updateServiceAccounts`,
@@ -65,13 +65,13 @@ list_stickers list_threads list_webhooks search_members search_messages`,
   adminRead: `list_bans list_invites`,
   write: `add_reaction create_auto_mod_rule create_channel create_emoji
 create_event create_sticker create_thread create_thread_from_message
-create_webhook crosspost_message delete_auto_mod_rule delete_channel delete_emoji delete_event
-delete_message delete_sticker delete_thread delete_webhook edit_channel edit_emoji
+create_webhook crosspost_message edit_channel edit_emoji
 edit_event edit_message edit_sticker edit_thread edit_webhook
-follow_announcement_channel pin_message remove_all_reactions remove_reaction set_nickname unpin_message update_auto_mod_rule`,
-  adminWrite: `clear_timeout create_invite delete_invite timeout_member unban_member update_guild`,
+follow_announcement_channel pin_message remove_reaction set_nickname unpin_message update_auto_mod_rule`,
+  adminWrite: `clear_timeout create_invite timeout_member unban_member update_guild`,
   membership: `create_role delete_role edit_role ban_member kick_member`,
-  adminDestructive: `bulk_delete_messages`,
+  destructive: `delete_auto_mod_rule delete_channel delete_emoji delete_event delete_message delete_sticker delete_thread delete_webhook remove_all_reactions`,
+  adminDestructive: `bulk_delete_messages delete_invite`,
 });
 
 allow("figma", {
@@ -97,11 +97,10 @@ allow("hunter", {
 
 allow("linear", {
   write: `CreateCustomerRequest CreateDocument CreateInitiative CreateInitiativeUpdate CreateIssue
-CreateIssueLabel CreateProject CreateProjectMilestone CreateProjectUpdate DeleteComment
-DeleteIssue DeleteIssueLabel EditComment PostComment RestoreIssue RestoreProject SetReminder
+CreateIssueLabel CreateProject CreateProjectMilestone CreateProjectUpdate EditComment PostComment RestoreIssue RestoreProject SetReminder
 UpdateCycle UpdateCustomerRequest UpdateDocument UpdateInitiative UpdateInitiativeUpdate UpdateIssue
 UpdateIssueLabel UpdateProject UpdateProjectMilestone UpdateProjectUpdate`,
-  destructive: `DeleteProject`,
+  destructive: `DeleteComment DeleteIssue DeleteIssueLabel DeleteProject`,
   read: `ListCustomerRequests ListCycles ListInitiativeUpdates ListInitiativesInView ListIssueLabels
 ListTeams ListIssues ListProjectUpdates ListProjects ListTeamMembers ListUsers QueryInitiativeActivity
 QueryIssueActivity QueryProjectActivity RetrieveEntities SearchEntities SuggestIssueProperties`,
@@ -112,7 +111,8 @@ allow("notion", {
   read: `API-retrieve-a-data-source API-list-data-source-templates API-get-block-children API-get-self API-get-user API-get-users API-post-search
 API-query-data-source API-retrieve-a-block API-retrieve-a-comment API-retrieve-a-database
 API-retrieve-a-page API-retrieve-a-page-property API-retrieve-page-markdown`,
-  write: `API-update-a-data-source API-create-a-data-source API-move-page API-create-a-comment API-delete-a-block API-patch-block-children API-patch-page API-post-page
+  destructive: `API-delete-a-block`,
+  write: `API-update-a-data-source API-create-a-data-source API-move-page API-create-a-comment API-patch-block-children API-patch-page API-post-page
 API-update-a-block API-update-page-markdown`,
 });
 
@@ -123,7 +123,8 @@ list-emails list-segments`,
 });
 
 allow("sentry", {
-  adminWrite: `create_project create_team delete_alert_rule`,
+  adminWrite: `create_project create_team`,
+  adminDestructive: `delete_alert_rule`,
   read: `find_project_members find_alert_rules find_dsns find_monitors find_organizations find_projects find_releases
 find_teams get_alert_rule get_issue_details get_issue_tag_values get_monitor_details
 get_release_details get_replay_details get_trace_details search_issue_events search_issues
@@ -132,8 +133,8 @@ search_logs search_metrics search_replays search_traces whoami`,
 });
 
 allow("vercel", {
-  destructive: `approve_rolling_release_stage assign_alias complete_rolling_release create_global_config_token create_project_env create_sdk_key edit_project_env pause_project remove_record request_promote request_rollback unpause_project update_attack_challenge_mode`,
-  write: `cancel_deployment create_global_config delete_session_snapshot extend_session_timeout invalidate_by_src_images
+  destructive: `approve_rolling_release_stage assign_alias complete_rolling_release create_global_config_token create_project_env create_sdk_key delete_session_snapshot edit_project_env pause_project remove_record request_promote request_rollback unpause_project update_attack_challenge_mode`,
+  write: `cancel_deployment create_global_config extend_session_timeout invalidate_by_src_images
 invalidate_by_tags issue_cert kill_session_command patch_global_config_items stop_session update_global_config verify_project_domain`,
   read: `artifact_query filter_project_envs get_active_attack_status get_agent_run get_alias
 get_auth_user get_cert_by_id get_configuration get_custom_environment get_deployment

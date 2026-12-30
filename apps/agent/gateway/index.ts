@@ -172,6 +172,7 @@ async function listen(client: Client<true>, config: Settings, ledger: Ledger, ta
   console.info("Discord ready", {
     bot: client.user.id,
     channels: config.DISCORD_CHANNEL_IDS.length,
+    exa: Boolean(process.env.EXA_API_KEY?.trim()),
   });
   void tasks.track(async () => {
     if (await checkBinding(config)) console.info("Eve binding verified");

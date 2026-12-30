@@ -6,7 +6,9 @@ import { z, json as jsonType } from "zod";
 
 import { sessionCapability } from "../../lib/access.ts";
 import { actionStore } from "../../lib/actions.ts";
+import { toolApproval } from "../lib/interaction-policy.ts";
 import {
+  operationFacts,
   operatorAllowed,
   operatorDecision,
   operationRequest,
@@ -38,7 +40,7 @@ async function execute(op: Operation, input: unknown, ctx: ToolContext) {
   const failure = { error: "Could not verify this operation." };
   if (!scope || ctx.abortSignal.aborted) return failure;
   const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, input);
-  if (op.spec.access.risk === "read") {
+  if (operationFacts(op, input).effect === "read") {
     if (!(await check(scope.owner))) return failure;
     const output = await Result.tryPromise(() => invoke(op, input, ctx));
     if (Result.isError(output) || !(await check(scope.owner))) return failure;
@@ -77,9 +79,8 @@ function integration(op: Operation) {
         const scope = requester(session, op);
         if (!scope || abortSignal.aborted) return "denied";
         const decision = await operatorDecision(op, scope, scope.owner, undefined, toolInput);
-        if (decision === "deny") return "denied";
-        if (decision === "allow") return "not-applicable";
-        return actionStore() ? "user-approval" : "denied";
+        if (decision !== "allow" && !actionStore()) return "denied";
+        return toolApproval(decision);
       },
       async response(ctx) {
         return Result.isOk(await approved(ctx)) ? { status: "allowed" } : rejected;

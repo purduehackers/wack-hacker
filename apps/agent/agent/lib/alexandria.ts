@@ -324,7 +324,7 @@ export function projectedSources(view: SessionView, callId: string) {
 }
 
 /** Existing Eve sessions may contain pre-MCP receipts. Only use the checked projection for MCP calls. */
-function historyCalls(view: SessionView, latestData?: SessionView) {
+function historyCalls(view: SessionView, turnId: string, latestData?: SessionView) {
   const entries = [];
   const saved = receipts(view);
   const pending = latestData && latestData !== view ? receipts(latestData) : undefined;
@@ -347,18 +347,24 @@ function historyCalls(view: SessionView, latestData?: SessionView) {
         continue;
       sources = historyReceipt.safeParse(call.output).data?.evidence.map((item) => item.source);
     } else continue;
-    if (sources?.length !== 0) entries.push({ callId: call.callId, sources });
+    if (sources?.length !== 0) entries.push({ callId: call.callId, turnId: call.turnId, sources });
   }
   const reset =
     (latestData && data(latestData, { kind: historyReset }).at(-1)) ??
     data(view, { kind: historyReset }).at(-1);
   const index = entries.findIndex((item) => item.callId === reset?.value);
-  return { entries: entries.slice(index + 1), through: entries[index]?.callId };
+  const discarded = new Set<string>();
+  const active = entries.filter((entry, i) => {
+    if (i > index && entry.turnId === turnId) return true;
+    discarded.add(entry.callId);
+    return false;
+  });
+  return { entries: active, discarded };
 }
 
-/** Delivery carries exactly the receipts after the last discarded prefix. */
-export function historySources(view: SessionView, latestData?: SessionView) {
-  const { entries } = historyCalls(view, latestData);
+/** Delivery depends on the surviving citations from this answer only. */
+export function historySources(view: SessionView, turnId: string, latestData?: SessionView) {
+  const { entries } = historyCalls(view, turnId, latestData);
   let unique: Map<string, HistorySource> | undefined;
   for (const { sources } of entries) {
     if (!sources) return [];
@@ -371,33 +377,48 @@ export function historySources(view: SessionView, latestData?: SessionView) {
 /** Discard derived summaries together with the lost source. Keep the current request and new tool rounds. */
 export async function guardHistory(
   ctx: Pick<HarnessRequestContext, "session" | "view"> & {
+    turnId: string;
     latestData?: SessionView;
     reset?: (id: string) => Promise<void>;
   },
   request: HarnessRequest,
   read = discordRead,
 ): Promise<HarnessRequest> {
-  const history = historyCalls(ctx.view, ctx.latestData);
-  let cutoff = history.through;
+  const { entries, discarded } = historyCalls(ctx.view, ctx.turnId, ctx.latestData);
   const { auth, parent, schedule } = ctx.session;
   const actor = !parent && !schedule && sessionCapability(auth, "history.search") && auth.current;
   const snapshot = discordSnapshot(read);
-  for (const { callId, sources } of history.entries.toReversed()) {
+  for (const { callId, sources } of entries.toReversed()) {
     if (!actor || !sources || !(await recheckHistory(actor, sources, snapshot))) {
-      cutoff = callId;
+      for (const entry of entries) {
+        discarded.add(entry.callId);
+        if (entry.callId === callId) break;
+      }
       await ctx.reset?.(callId);
       break;
     }
   }
-  if (!cutoff) return request;
-  const messagesBefore = request.messages;
-  const user = messagesBefore.findLastIndex((part) => part.role === "user");
-  const last = messagesBefore.findLastIndex(
-    (part) =>
-      part.role === "tool" &&
-      part.content.some((item) => "toolCallId" in item && item.toolCallId === cutoff),
-  );
-  const messages = user < 0 ? [] : messagesBefore.slice(user);
-  if (last >= user && user >= 0) messages.splice(1, last - user);
-  return { ...request, messages };
+  if (!discarded.size) return request;
+  return { ...request, messages: withoutArchive(request.messages, discarded) };
+}
+
+/** Retire the tool exchange and its derived answer. Preserve subsequent independent dialogue.
+ * A compacted summary before the first user boundary has no recoverable provenance. */
+function withoutArchive(messages: HarnessRequest["messages"], discarded: Set<string>) {
+  const kept: HarnessRequest["messages"][number][] = [];
+  let skip = true;
+  const current = messages.findLastIndex((item) => item.role === "user");
+  for (const [index, item] of messages.entries()) {
+    if (item.role === "user") skip = false;
+    if ((item.role === "assistant" || item.role === "tool") && Array.isArray(item.content)) {
+      const ids = item.content.flatMap((part) =>
+        part.type === "tool-call" || part.type === "tool-result" ? [part.callId] : [],
+      );
+      if (ids.some((id) => discarded.has(id))) skip = true;
+      else if (current >= 0 && index > current && item.role === "assistant" && ids.length)
+        skip = false;
+    }
+    if (!skip) kept.push(item);
+  }
+  return kept;
 }

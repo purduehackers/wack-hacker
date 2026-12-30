@@ -1,7 +1,5 @@
 /** @fileoverview Only collect a speaker's fragments while their request is still unsent. */
 
-import { control } from "./controls.ts";
-
 interface Signal {
   text: string;
   direct: boolean;
@@ -16,12 +14,10 @@ export function attention(input: Signal) {
   if (input.direct) return "answer";
   const text = input.text.trim();
   if (!text || /^(?:[>!/`]|<@|@everyone|@here)/iu.test(text)) return "ignore";
-  const action = control(text);
-  if (action === "protected") return "ignore";
   if (input.reason === "reference") return "observe";
   if (input.reason === "expected" && !input.control) return "answer";
-  if (input.promoted && input.owner && input.control) return "answer";
-  if (input.reason === "continuity" || (input.reason === "thread" && action === "amend"))
+  if (input.promoted && input.owner) return "answer";
+  if (input.reason === "continuity" || (input.reason === "thread" && input.control))
     return "observe";
   return "ignore";
 }

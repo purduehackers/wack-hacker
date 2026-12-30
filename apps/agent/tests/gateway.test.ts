@@ -8,6 +8,7 @@ import { ChannelType, Client, Message, type MessageCreateOptions } from "discord
 
 import { Discord } from "../gateway/discord.ts";
 import { Ledger } from "../gateway/ledger.ts";
+import * as router from "../gateway/route.ts";
 import { checkBinding } from "../gateway/work.ts";
 import { guildId } from "../lib/access.ts";
 import { operation } from "../lib/wire.ts";
@@ -60,6 +61,10 @@ test("gateway health uses an authenticated read outside any human session", asyn
 });
 
 function fixture() {
+  const decision = spyOn(router, "route").mockResolvedValue({
+    kind: "work",
+    title: "Compare events",
+  });
   const target = url && URL.parse(url);
   if (!target || target.protocol !== "redis:" || target.hostname !== "127.0.0.1")
     return panic("Use a disposable loopback REDIS_TEST_URL");
@@ -119,6 +124,7 @@ function fixture() {
     paints,
     redisUrl: target.href,
     async [Symbol.asyncDispose]() {
+      decision.mockRestore();
       await client.destroy();
       await ledger.release();
       const keys = await redis.keys("{" + namespace + "}:*");

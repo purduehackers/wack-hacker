@@ -4,14 +4,10 @@ import { defineDynamic, defineTool } from "eve/tools";
 
 import { sessionCapability } from "../../lib/access.ts";
 import { actionStore } from "../../lib/actions.ts";
-import { effect } from "../../lib/effects.ts";
+import { effect, effectPermission } from "../../lib/effects.ts";
 import { wireNull } from "../../lib/wire.ts";
-import {
-  effectCheck,
-  effectDecision,
-  effectReceipt,
-  effectScope,
-} from "../lib/effect-interaction.ts";
+import { effectDecision, effectReceipt, effectScope } from "../lib/effect-interaction.ts";
+import { toolApproval } from "../lib/interaction-policy.ts";
 import { receiptOutput } from "../lib/receipt.ts";
 
 const tool = defineTool({
@@ -21,14 +17,8 @@ const tool = defineTool({
   approval: {
     async request({ session, toolInput, abortSignal }) {
       const scope = effectScope(session);
-      if (
-        !scope ||
-        !toolInput ||
-        abortSignal.aborted ||
-        !(await effectCheck(scope, toolInput)(scope.owner))
-      )
-        return "denied";
-      return "user-approval";
+      if (!scope || !toolInput || abortSignal.aborted) return "denied";
+      return toolApproval(await effectPermission(scope, toolInput, scope.owner));
     },
     async response({ session, request, response }) {
       const accepted = await effectDecision(

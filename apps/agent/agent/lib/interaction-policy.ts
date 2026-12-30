@@ -6,6 +6,19 @@ import {
   type ActionRequest,
   type Recheck,
 } from "../../lib/approvals.ts";
+import type { decide } from "../../lib/policy.ts";
+
+/** Translate Verdex's decision into Eve's tool approval vocabulary. */
+export function toolApproval(decision: ReturnType<typeof decide>) {
+  if (decision === "allow") return "not-applicable";
+  if (
+    decision === "ask_requester" ||
+    decision === "ask_second_admin" ||
+    decision === "ask_second_organizer"
+  )
+    return "user-approval";
+  return "denied";
+}
 
 export interface PendingProposal {
   record: ActionRecord;

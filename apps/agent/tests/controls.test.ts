@@ -11,33 +11,18 @@ const cases: [string, ReturnType<typeof control>][] = [
   ["do not post that", "stop"],
   ["don't publish anything yet", "stop"],
   ["cancel my request", "stop"],
-  ["actually use last year", "amend"],
-  ["actually this year only", "amend"],
-  ["status and only use spring", "amend"],
-  ["last year only", "amend"],
-  ["Actually, only use last year.", "amend"],
-  ["Narrow the search to last year.", "amend"],
-  ["status", "status"],
-  ["how’s it going?", "status"],
-  ["what did you find?", "status"],
-  ["any progress?", "status"],
-  ["Actually, any updates?", "status"],
-  ["did the email send?", "status"],
-  ["Did the email go out?", "status"],
-  ["Were the roles assigned?", "status"],
-  ["Was the action approved?", "status"],
-  ["Did you save the decision?", "status"],
-  ["Did you apply my correction?", "status"],
-  ["Was my latest change applied?", "status"],
-  ["Are you still working?", "status"],
-  ["Are you finished?", "status"],
-  ["Where are we?", "status"],
-  ["yes", "protected"],
-  ["OK, go ahead.", "protected"],
-  ["actually send it", "protected"],
-  ["approve the earlier post", "protected"],
-  ["reset", "protected"],
-  ["reconnect", "protected"],
+  ...[
+    "yes please",
+    "go ahead and draw it",
+    "try again but make the butterfly bigger",
+    "do it for me",
+    "connect a Raspberry Pi to WiFi",
+    "confirm where Hack Night is",
+    "where are we meeting tonight?",
+    "what did you find about my presidency?",
+    "make it blue",
+    "approve the earlier post",
+  ].map<[string, "other"]>((text) => [text, "other"]),
   ["also research PCBs", "other"],
   ["Actually my receipt printer works now!", "other"],
   ["no thread, just tell me here", "other"],
@@ -77,11 +62,11 @@ const active = { ...task, turn: "secret turn", progress };
 
 test("a stale confirmation, cancellation and retry never authorize an action in chat", () => {
   expect(["yes", "cancel", "try again", "approve", "yes, send it"].map(control)).toEqual([
-    "protected",
+    "other",
     "stop",
-    "protected",
-    "protected",
-    "protected",
+    "other",
+    "other",
+    "other",
   ]);
 });
 
@@ -218,7 +203,7 @@ test("even a completed turn and successful workspace operation cannot prove deli
   const done = { ...active, done: true };
   expect(status(done, "organizer", "Did the email go out?")).toBe("I can't confirm it was sent.");
   const question = "Did you change the roles for all 328 people?";
-  expect(control(question)).toBe("status");
+  expect(control(question)).toBe("other");
   expect(status(done, "requester", question)).toBe("I can't confirm that happened.");
 });
 

@@ -5,9 +5,11 @@ import { defineDynamic, defineTool } from "eve/tools";
 
 import { sessionCapability } from "../../lib/access.ts";
 import { database } from "../../lib/database.ts";
+import { decide } from "../../lib/policy.ts";
 import { reminderInput, reminderScope, nextReminder, listReminders } from "../../lib/reminders.ts";
 import { wireNull } from "../../lib/wire.ts";
 import { effectScope } from "../lib/effect-interaction.ts";
+import { toolApproval } from "../lib/interaction-policy.ts";
 import { receiptOutput } from "../lib/receipt.ts";
 import { applyReminder, reminderDecision, reminderCheck } from "../lib/reminder-interaction.ts";
 
@@ -29,7 +31,13 @@ const tool = defineTool({
         !(await reminderCheck(scope, target)(scope.owner))
       )
         return "denied";
-      return value.action === "list" ? "not-applicable" : "user-approval";
+      return toolApproval(
+        decide(
+          scope.organizer ? "organizer" : "member",
+          "team",
+          value.action === "list" ? "read" : "communication",
+        ),
+      );
     },
     async response({ session, request, response }) {
       return (await reminderDecision(session, request, response))

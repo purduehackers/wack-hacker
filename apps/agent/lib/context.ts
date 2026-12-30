@@ -22,7 +22,12 @@ export interface Conversation {
   speaker?: string;
   origin?: Origin;
   destination?: { parent: string; thread: string; organizer?: boolean };
-  environment?: { capabilities: Capability[]; knowledge?: MemoryHit[]; work?: CurrentWork };
+  environment?: {
+    capabilities: Capability[];
+    knowledge?: MemoryHit[];
+    work?: CurrentWork;
+    attachments?: number;
+  };
   context?: string;
 }
 
@@ -114,6 +119,7 @@ export function conversationContext(options: Conversation, current?: string) {
         thread: destination.thread,
       }),
       capabilities: environment.capabilities,
+      attachments: environment.attachments,
       abilities: speaker ? abilities(environment.capabilities) : undefined,
       knowledge: environment.knowledge?.map(({ kind, content }) => ({ kind, content })),
       work: environment.work,

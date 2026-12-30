@@ -1,6 +1,6 @@
 /** @fileoverview Restart the real Discord sweep after each Redis transition in the work graph. */
 
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 import { fixture } from "@wack/verification/redis.ts";
 import { panic, Result } from "better-result";
@@ -9,6 +9,7 @@ import { getSimplePaths } from "xstate/graph";
 
 import { Discord } from "../../gateway/discord.ts";
 import { Ledger } from "../../gateway/ledger.ts";
+import * as router from "../../gateway/route.ts";
 import { decode, type Received } from "../../gateway/work.ts";
 import { guildId } from "../../lib/access.ts";
 import { address, operation } from "../../lib/wire.ts";
@@ -84,6 +85,9 @@ function eve() {
 }
 
 function transport(inline: boolean) {
+  const decision = spyOn(router, "route").mockResolvedValue(
+    inline ? { kind: "reply", text: "Okay" } : { kind: "work", title: "Research synth parts" },
+  );
   const client = new Client<true>({ intents: [] });
   const sends: MessageCreateOptions[] = [];
   const sent = Promise.withResolvers<void>();
@@ -147,6 +151,7 @@ function transport(inline: boolean) {
       await (event === "lost-ack" ? sent.promise : writer.checkpoint.promise);
     },
     async [Symbol.asyncDispose]() {
+      decision.mockRestore();
       await endpoint.stop(true);
       await client.destroy();
     },

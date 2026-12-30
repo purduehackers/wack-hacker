@@ -29,21 +29,23 @@ test("an expected speaker may answer the open question without a ping", () => {
 });
 
 test("a participant cannot interrupt a promoted thread by asking for changes", () => {
-  const change = { ...working, text: "only last year", control: true };
+  const change = { ...working, text: "only last year" };
   expect(attention(change)).toBe("answer");
-  expect(attention({ ...change, owner: false })).toBe("observe");
-  expect(attention({ ...change, promoted: false })).toBe("observe");
+  expect(attention({ ...change, owner: false })).toBe("ignore");
+  expect(attention({ ...change, promoted: false })).toBe("ignore");
 });
 
-test("the owner's chat with someone else stays between them", () => {
+test("explicit peer replies stay separate and the router interprets owner follow-ups", () => {
   expect(attention({ ...working, reason: "reference", text: "stop", control: true })).toBe(
     "observe",
   );
-  expect(attention({ ...working, text: "Dinner at six?" })).toBe("ignore");
-  expect(attention({ ...working, text: "thank you!" })).toBe("ignore");
+  for (const text of ["only last year", "Dinner at six?", "yes", "go ahead"]) {
+    expect(attention({ ...working, text })).toBe("answer");
+    expect(attention({ ...passive, text, reason: "expected" })).toBe("answer");
+  }
 });
 
-for (const text of ["> don't publish", "`stop`", "<@123> stop", "/reset", "yes", "go ahead"]) {
+for (const text of ["> don't publish", "`stop`", "<@123> stop", "/reset"]) {
   test("ignore unaddressed text even during work — " + text, () => {
     expect(attention({ ...working, text, control: true })).toBe("ignore");
     expect(attention({ ...passive, text, reason: "expected" })).toBe("ignore");

@@ -85,7 +85,7 @@ export class Intake {
       this.#bursts.cancel(channel, owner, reference, branch);
       return channel === parent;
     }
-    if (direct || action !== "other") return false;
+    if (direct) return false;
     await this.#bursts.collect(fragment);
     return true;
   }
@@ -132,7 +132,6 @@ export class Intake {
       fragments: ids.slice(1),
       implicit: !request.direct,
     };
-    if (action === "stop" || action === "amend") job.control = action;
     if (resolved?.kind === "ambiguous") job.ambiguous = true;
     else job.branch = branch?.id ?? source;
     return job;

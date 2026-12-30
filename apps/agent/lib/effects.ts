@@ -38,7 +38,7 @@ function operation(input: Effect) {
 }
 
 /** Both the approval worker and writer check actor, recipient and explicit target. */
-export async function checkEffect(
+export async function effectPermission(
   scope: Subject,
   input: Effect,
   actor: string,
@@ -51,15 +51,26 @@ export async function checkEffect(
     (allowedRole(input.roleId) && input.memberId !== scope.owner && input.memberId !== actor);
   const role =
     grant && (await adminAllowed(actor)) ? "admin" : scope.organizer ? "organizer" : "member";
-  if (decide(role, "team", operation(input), permitted) === "deny") return false;
-  if (!(await check(discordAuth({ ...scope, owner: actor }), "organization.write"))) return false;
-  return (
-    target === scope.parent ||
-    check(
+  const decision = decide(role, "team", operation(input), permitted);
+  if (
+    decision === "deny" ||
+    !(await check(discordAuth({ ...scope, owner: actor }), "organization.write"))
+  )
+    return "deny";
+  if (
+    target !== scope.parent &&
+    !(await check(
       discordAuth({ ...scope, owner: actor, parent: target, thread: target }),
       "organization.write",
-    )
-  );
+    ))
+  )
+    return "deny";
+  return decision;
+}
+
+/** Recheck a previously bound action without requesting another button. */
+export async function checkEffect(...args: Parameters<typeof effectPermission>) {
+  return (await effectPermission(...args)) !== "deny";
 }
 
 /** A changed request starts a new immutable revision with a fresh call ID and explicit review. */

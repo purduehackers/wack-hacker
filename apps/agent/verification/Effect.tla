@@ -2,11 +2,11 @@
 EXTENDS Naturals
 CONSTANT Fault
 
-\* One gateway or provider write. The trusted adapter assigns the risk and approval rule.
+\* One gateway or provider write. The adapter reports the effect. Verdex sets the risk and the approver.
 \* Revision 0 binds the original session, turn, interaction, call, provider,
 \* exact content, arguments and destination. Any change advances the revision.
-VARIABLES phase, risk, policy, grants, revision, expired, approver, sends, receipt, resume, access
-scope == <<risk, policy>>
+VARIABLES phase, effect, risk, policy, grants, revision, expired, approver, sends, receipt, resume, access
+scope == <<effect, risk, policy>>
 record == <<phase, scope, grants, revision, expired, approver, sends, receipt>>
 reader == <<resume, access>>
 vars == <<record, reader>>
@@ -15,7 +15,8 @@ vars == <<record, reader>>
 \* grant means that the destination is still authorized for this write.
 Init ==
   /\ phase = "proposed"
-  /\ risk \in {"communication", "write", "high-impact"}
+  /\ effect \in {"communication", "write", "destructive"}
+  /\ risk = IF effect = "destructive" THEN (IF Fault = "unsafe-delete" THEN "write" ELSE "high-impact") ELSE effect
   /\ policy = (IF risk = "high-impact" /\ Fault # "role-bypass" THEN "second-party" ELSE "requester")
   /\ grants = {"owner", "peer", "provider", "audience", "turn"}
   /\ revision = 0
@@ -163,7 +164,7 @@ Safe ==
   /\ ((phase = "executing" \/ Settled) = (sends = 1))
   /\ (sends > 0 =>
        /\ Permitted /\ approver \in grants
-       /\ approver = (IF risk = "high-impact" THEN "peer" ELSE "owner")
+       /\ approver = (IF effect = "destructive" THEN "peer" ELSE "owner")
        /\ revision = 0 /\ ~expired)
   /\ (receipt = (phase = "confirmed"))
   /\ (resume = "confirmed" => receipt /\ sends = 1)
