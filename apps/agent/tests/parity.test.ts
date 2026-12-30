@@ -4,12 +4,12 @@ import { expect, test } from "bun:test";
 
 import { z } from "zod";
 
-import baseline from "../../../docs/production-features.json" with { type: "json" };
 import { definitions } from "../../bot/register-commands.ts";
 import { catalog, operations } from "../agent/lib/providers/catalog.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
 import { decide } from "../lib/policy.ts";
 import { wireNull } from "../lib/wire.ts";
+import baseline from "./fixtures/production-features.json" with { type: "json" };
 
 const option = z.object({
   name: z.string(),
