@@ -17,7 +17,6 @@ import { pilot, usePolicyFixture } from "./policy-fixture.ts";
 usePolicyFixture();
 beforeEach(() => {
   process.env.DISCORD_BOT_TOKEN = "pilot-fixture";
-  process.env.ORGANIZER_CHANNEL_IDS = "";
 });
 
 const current = discordAuth({ ...pilot, organizer: false });

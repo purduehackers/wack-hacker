@@ -9,7 +9,7 @@ export const exa = {
 
 const sensitive =
   /[\n\r@<>/=]|\d{14}|[\w-]{28}|\b(?:password|token|credential|secret|api key|bearer|private|confidential)\b/iu;
-const publicUrl = z
+export const publicUrl = z
   .url({ protocol: /^https?$/u })
   .max(1500)
   .refine((url) => {

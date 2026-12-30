@@ -6,12 +6,23 @@ import { join } from "node:path";
 import { createClient } from "@libsql/client";
 
 import { reserveNative, settleNative, bindComputer } from "../agent/lib/sandbox/native-store.ts";
+import { recheckCapability, guildId, organizerRole } from "../lib/access.ts";
 import { deliveryFiles, stageFiles } from "../lib/artifacts.ts";
 
 const outcomes = ["completed", "unknown", "unavailable", "denied"] as const;
-export const coverage = [...outcomes, "attached", "withheld", "withheld"];
+export const coverage = [
+  ...outcomes,
+  "attached",
+  "withheld",
+  "withheld",
+  "attached",
+  "withheld",
+  "withheld",
+];
 export const requiredSteps = [
   "Snapshot Export",
+  "Snapshot ExportAway",
+  "Snapshot Revoke ExportAway",
   "Snapshot Revoke Export",
   "Reserve Dispatch Snapshot",
   "Reserve Dispatch Lose",
@@ -26,6 +37,7 @@ export const witnesses = {
   replay: "Retry",
   digest: "Export",
   audience: "Export",
+  channel: "ExportAway",
 };
 
 /** A crash leaves no live writer after expiry, but a second call still cannot repeat the command. */
@@ -33,7 +45,10 @@ export async function paths() {
   const db = createClient({ url: "file::memory:" });
   const target = { name: "shared", audience: "100000000000000001" };
   const traces: Path[] = [];
+  const away = "100000000000000002";
   const env = {
+    DISCORD_CHANNEL_IDS: target.audience + "," + away,
+    WACK_CHANNEL_POLICY: "{}",
     DISCORD_BOT_CLIENT_ID: "100000000000000003",
     WACK_ORGANIZER_SANDBOX_CHANNEL_ID: target.audience,
   };
@@ -79,7 +94,8 @@ export async function paths() {
       });
       traces.push(path);
     }
-    await exportsFor(db, target.audience, traces);
+    await exportsFor(db, target.audience, traces, "Export");
+    await exportsFor(db, away, traces, "ExportAway");
     return traces;
   } finally {
     db.close();
@@ -94,14 +110,19 @@ type Path = {
   state: { phase: string; same?: boolean; member?: boolean; runs?: number };
   action?: string;
 }[];
-async function exportsFor(db: ReturnType<typeof createClient>, audience: string, traces: Path[]) {
+async function exportsFor(
+  db: ReturnType<typeof createClient>,
+  audience: string,
+  traces: Path[],
+  action: string,
+) {
   const job = {
     parent: audience,
     thread: audience,
     owner: "100000000000000005",
     organizer: true,
     source: "100000000000000006",
-    session: "session",
+    session: "session-" + audience,
     turn: "turn",
   };
   const stored = await stageFiles(db, { ...job, workspace: "native" }, "export", [
@@ -117,11 +138,25 @@ async function exportsFor(db: ReturnType<typeof createClient>, audience: string,
       job,
       { session: job.session, turn: job.turn, files: stored.value.files },
       db,
-      async (_, cap) => !revoked || cap !== "workspace.native",
+      async (auth, cap) =>
+        recheckCapability(auth, cap, async (path) => {
+          if (path === "/users/@me") return { id: process.env.DISCORD_BOT_CLIENT_ID, bot: true };
+          if (path === "/channels/" + audience)
+            return { id: audience, type: 0, guild_id: guildId, permission_overwrites: [] };
+          if (path === "/guilds/" + guildId + "/roles")
+            return [
+              { id: guildId, permissions: "1024" },
+              { id: organizerRole, permissions: "0" },
+            ];
+          if (path === "/guilds/" + guildId + "/members/" + job.owner)
+            return { user: { id: job.owner }, roles: revoked ? [] : [organizerRole] };
+          assert.fail(path);
+        }),
     );
+    assert.equal(answer.isOk(), mode === "original");
     const path = [...completed];
     if (revoked) path.push({ state: { phase: "completed", member: false }, action: "Revoke" });
-    path.push({ state: { phase: answer.isOk() ? "attached" : "withheld" }, action: "Export" });
+    path.push({ state: { phase: answer.isOk() ? "attached" : "withheld" }, action });
     traces.push(path);
   }
 }

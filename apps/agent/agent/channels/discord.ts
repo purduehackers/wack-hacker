@@ -132,7 +132,7 @@ async function amend(session: Session, view: SessionView, op: Amendment) {
   )
     return rejected;
   const recorded = await Result.tryPromise(async () => {
-    await session.emitData(updateKind, { ...op, staff: !!op.staff });
+    await session.emitData(updateKind, { ...op });
     const tail = await Array.fromAsync(
       session.stream({ follow: false, startIndex: position(view) }),
     );
@@ -182,8 +182,7 @@ async function inspect(
             entry.owner === op.owner &&
             entry.parent === op.parent &&
             entry.thread === op.thread &&
-            entry.organizer === op.organizer &&
-            !!entry.staff === !!op.staff,
+            entry.organizer === op.organizer,
         )
         .map(({ revision, text }) => ({ revision: revision + 1, text })),
       question: question === "closed" ? undefined : question,

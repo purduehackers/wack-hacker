@@ -34,8 +34,6 @@ export const subject = z.strictObject({
   parent: snowflake,
   thread: snowflake,
   organizer: z.boolean(),
-  // A member may investigate on behalf of the organization in a public session.
-  staff: z.boolean().optional(),
 });
 export type Subject = z.output<typeof subject>;
 
@@ -147,10 +145,5 @@ export const response = z.discriminatedUnion("kind", [
 
 /** A change of access or speaker starts a separate context, even in the same thread. */
 export function address(s: Subject): string {
-  return [
-    s.parent,
-    s.thread,
-    s.owner,
-    s.organizer ? "organizer" : s.staff ? "staff" : "public",
-  ].join("/");
+  return [s.parent, s.thread, s.owner, s.organizer ? "organizer" : "public"].join("/");
 }

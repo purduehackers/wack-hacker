@@ -37,19 +37,14 @@ const author = { id: bot, bot: true, username: "Wack" };
 const message = { id: receipt, author, content: announce.content, channel_id: parent, nonce };
 const audit = { id: receipt, reason, user_id: bot };
 const view = String(permission.ViewChannel);
-const previous = process.env.WACK_GRANT_ROLE_IDS;
 
 usePolicyFixture();
 beforeEach(() => {
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({
     [parent]: { ...channelPolicy(parent), capabilities: ["organization.write"] },
   });
-  process.env.WACK_GRANT_ROLE_IDS = botRole + ", " + roleId;
 });
-afterEach(() => {
-  if (previous === undefined) delete process.env.WACK_GRANT_ROLE_IDS;
-  else process.env.WACK_GRANT_ROLE_IDS = previous;
-});
+afterEach(() => {});
 
 function role(id: string, position: number, permissions = 0n) {
   return { id, position, permissions: String(permissions), name: id, managed: false };
@@ -197,7 +192,6 @@ test("only the authenticated bot in the rollout can act", async () => {
   process.env.DISCORD_BOT_CLIENT_ID = bot;
   process.env.DISCORD_CHANNEL_IDS = user;
   expect((await box.run(announce)).status).toBe("failed");
-  process.env.ORGANIZER_CHANNEL_IDS = "";
   expect((await box.run(announce)).status).toBe("failed");
   expect(box.writes).toHaveLength(0);
 });
@@ -212,7 +206,6 @@ test("both applications accept a verified requester regardless of room", async (
     [parent, devver],
   ] as const) {
     process.env.DISCORD_CHANNEL_IDS = channel;
-    process.env.ORGANIZER_CHANNEL_IDS = channel;
     process.env.DISCORD_BOT_CLIENT_ID = botId;
     process.env.WACK_CHANNEL_POLICY = JSON.stringify({ [channel]: policy });
     await using box = await fixture(channel, botId);
@@ -233,8 +226,7 @@ test("both applications accept a verified requester regardless of room", async (
 test("a changed policy or failed check at the dispatch boundary cannot release a write", async () => {
   await using box = await fixture();
   const revoked = await box.run(grant, async () => {
-    delete process.env.WACK_GRANT_ROLE_IDS;
-    return true;
+    return false;
   });
   expect(revoked.status).toBe("failed");
   const disabled = await box.run(topic, async () => {
@@ -276,12 +268,10 @@ test("a topic compares the full previous value and requires an exact update resp
   );
 });
 
-test("an allowlist never grants managed, privileged, protected, or channel-specific access", async () => {
+test("the provider never grants managed, privileged, protected, or channel-specific access", async () => {
   await using box = await fixture();
-  delete process.env.WACK_GRANT_ROLE_IDS;
-  expect((await box.run(grant)).status).toBe("failed");
+
   box.roles.push(role(projectServices, 1));
-  process.env.WACK_GRANT_ROLE_IDS = [guildId, organizerRole, projectServices, roleId].join(",");
   for (const protectedId of [guildId, organizerRole, projectServices])
     expect((await box.run({ ...grant, roleId: protectedId })).status).toBe("failed");
   box.candidate.managed = true;

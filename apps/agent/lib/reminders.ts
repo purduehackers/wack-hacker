@@ -5,8 +5,8 @@ import { Result } from "better-result";
 import { Cron } from "croner";
 import { z } from "zod";
 
-import { channelPolicy, discordId, participates } from "./policy.ts";
-import { plans, routineDigest } from "./routines.ts";
+import { discordId, participates } from "./policy.ts";
+import { plans, reminderPlan, reminderDigest } from "./routines.ts";
 
 const grace = 15 * 60_000;
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -37,21 +37,23 @@ const recurring = z.strictObject({
 const schedule = z.discriminatedUnion("type", [once, recurring]);
 type Schedule = z.output<typeof schedule>;
 const message = z.string().trim().min(1).max(2000);
-const create = z.strictObject({ action: z.literal("create"), text: message, schedule });
+const channelId = discordId.exactOptional();
+const create = z.strictObject({ channelId, action: z.literal("create"), text: message, schedule });
 const edit = z.strictObject({
+  channelId,
   action: z.literal("edit"),
   id: identifier,
   revision,
   text: message,
   schedule,
 });
-const cancel = z.strictObject({ action: z.literal("cancel"), id: identifier, revision });
+const cancel = z.strictObject({ channelId, action: z.literal("cancel"), id: identifier, revision });
 export const reminderChange = z.discriminatedUnion("action", [create, edit, cancel]);
 export const reminderInput = z.discriminatedUnion("action", [
   create,
   edit,
   cancel,
-  z.strictObject({ action: z.literal("list") }),
+  z.strictObject({ channelId, action: z.literal("list") }),
 ]);
 export type ReminderChange = z.output<typeof reminderChange>;
 
@@ -77,27 +79,15 @@ type Stored = z.output<typeof stored>;
 
 /** A schedule cannot follow its owner to a new channel or outlive its approved policy. */
 export function reminderScope(owner: string, parent: string) {
-  const config = plans()[parent];
-  const policy = channelPolicy(parent);
-  const allowed =
-    config?.routines.includes("reminder") &&
-    !config.optOuts.includes(owner) &&
-    participates(parent) &&
-    policy.environment === "organizer" &&
-    policy.initiative === "assist" &&
-    policy.dailyBudget > 0 &&
-    policy.capabilities.includes("organization.read") &&
-    policy.capabilities.includes("organization.write") &&
-    policy.capabilities.includes("public.read") &&
-    policy.capabilities.includes("public.create");
+  const config = reminderPlan(plans()[parent]);
+  const allowed = participates(parent) && !config.optOuts.includes(owner);
   return scope.safeParse(
-    allowed &&
-      config && {
-        bot: process.env.DISCORD_BOT_CLIENT_ID,
-        owner,
-        parent,
-        policyHash: routineDigest(policy, config),
-      },
+    allowed && {
+      bot: process.env.DISCORD_BOT_CLIENT_ID,
+      owner,
+      parent,
+      policyHash: reminderDigest(config),
+    },
   ).data;
 }
 
@@ -140,6 +130,7 @@ export async function saveReminder(
   let receipt: Awaited<ReturnType<typeof insert>>;
   if (
     parsed &&
+    (!parsed.channelId || parsed.channelId === target.parent) &&
     (parsed.action === "create" || parsed.revision < 2_147_483_647) &&
     digest.safeParse(actionId).success &&
     active(target)

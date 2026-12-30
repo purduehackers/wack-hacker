@@ -26,15 +26,6 @@ const channel = {
   initiative: "assist",
   dailyBudget: 2,
   cooldownSeconds: 900,
-  capabilities: [
-    "public.read",
-    "public.create",
-    "organization.read",
-    "organization.draft",
-    "organization.write",
-    "memory.propose",
-    "memory.review",
-  ],
 } satisfies ChannelPolicy;
 const plan = {
   revision: 1,

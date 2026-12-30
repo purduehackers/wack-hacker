@@ -6,7 +6,7 @@ import { sentry, sentryCall, sentryOrg } from "./client.ts";
 export const remove_member_from_platform = defineTool({
   description:
     "Remove a member from the Sentry organization by their member ID. Resolve the member ID via list_members first — never remove on ambiguous input.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     member_id: z.string().describe("Sentry member ID (not the user's email)"),
   }),

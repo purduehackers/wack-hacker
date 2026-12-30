@@ -1,4 +1,4 @@
-/** @fileoverview An Eve session owns one generation. Prepared artifacts contain seed bytes only. */
+/** @fileoverview A Discord requester owns one workspace across sessions. Prepared artifacts contain seed bytes only. */
 
 import { Result } from "better-result";
 import { SandboxSessionGoneError, type SandboxProviderImplementation } from "eve/sandbox/provider";
@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { toSandbox } from "./boundary.ts";
 import { InvalidInput } from "./failure.ts";
-import { workspaceScope } from "./operation.ts";
+import { workspaceScope, workspaceOwner } from "./operation.ts";
 import { createConnection } from "./session.ts";
 import { capture, restore, snapshotSchema } from "./snapshot.ts";
 import type { WorkspaceStore } from "./store.ts";
@@ -56,7 +56,7 @@ export function durableBashImplementation(
       if (!artifact.success) return toSandbox(Result.err(invalid()));
       const database = store();
       const record = await toSandbox(
-        await database.open(workspaceScope(ctx.session.id), artifact.data.snapshot),
+        await database.open(workspaceScope(workspaceOwner(ctx.session)), artifact.data.snapshot),
       );
       const state: State = { version: 2, scope: record.scope, generation: record.generation };
       const { connection } = createConnection(record.snapshot, {
@@ -66,26 +66,28 @@ export function durableBashImplementation(
       return { connection, state };
     },
     async resume(ctx, _artifact, input) {
-      const state = await toSandbox(validateState(ctx.session.id, input));
+      const owner = workspaceOwner(ctx.session);
+      const legacy = input.scope === workspaceScope(ctx.session.id);
+      const state = await toSandbox(validateState(legacy ? ctx.session.id : owner, input));
       const database = store();
       const read = await database.read(state.scope, state.generation);
       if (Result.isError(read) && read.error.reason === "stale")
         return toSandbox(Result.err(new SandboxSessionGoneError("Workspace generation ended.")));
       const record = await toSandbox(read);
-      return createConnection(record.snapshot, { store: database, reference: state }).connection;
+      const personal = legacy
+        ? await toSandbox(await database.open(workspaceScope(owner), record.snapshot))
+        : record;
+      return createConnection(personal.snapshot, { store: database, reference: personal })
+        .connection;
     },
     /** Eve skips prewarming with zero idle delay. Virtual commands own no idle processes. */
     async onSessionIdle() {},
     async onSessionEnd(ctx, input, { reason }) {
-      if (!input && !configured()) return;
-      const generation = input && (await toSandbox(validateState(ctx.session.id, input)));
-      await toSandbox(
-        await store().delete(
-          workspaceScope(ctx.session.id),
-          generation?.generation,
-          reason !== "deleted",
-        ),
-      );
+      if (!input || !configured() || reason !== "deleted") return;
+      // Deleting one session must leave its owner's cross-session workspace intact.
+      if (input.scope !== workspaceScope(ctx.session.id)) return;
+      const state = await toSandbox(validateState(ctx.session.id, input));
+      await toSandbox(await store().delete(state.scope, state.generation, false));
     },
   };
 }

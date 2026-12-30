@@ -15,7 +15,6 @@ export const bot = "100000000000000004";
 export function usePolicyFixture() {
   const isolated = {
     DISCORD_CHANNEL_IDS: pilot.parent,
-    ORGANIZER_CHANNEL_IDS: pilot.parent,
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_BOT_TOKEN: "",
     WACK_CHANNEL_POLICY: "{}",

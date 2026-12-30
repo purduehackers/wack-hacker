@@ -7,12 +7,9 @@ import {
   guildId,
   hasCapability,
   isConnectionUrl,
-  organizerAudience,
   organizerRole,
-  parentChannel,
   projectServices,
   recheckCapability,
-  roles,
   sessionCapability,
 } from "../lib/access.ts";
 import { wireNull } from "../lib/wire.ts";
@@ -70,7 +67,6 @@ test("the project service audience exception cannot grant user access or move to
   const client = "1587315053214965762";
   process.env.DISCORD_BOT_CLIENT_ID = client;
   process.env.DISCORD_CHANNEL_IDS = channel;
-  process.env.ORGANIZER_CHANNEL_IDS = channel;
   const actor = discordAuth({ ...pilot, parent: channel, thread: channel });
   const permissions = [guildId, organizerRole, projectServices].map((id) => ({
     id,
@@ -81,12 +77,6 @@ test("the project service audience exception cannot grant user access or move to
     ...[organizerRole, projectServices].map((id) => ({ id, type: 0, deny: "0", allow: "1024" })),
   ];
   const room = { id: channel, type: 0, guild_id: guildId, permission_overwrites: entries };
-  const acl = parentChannel.parse(room).permission_overwrites;
-  const known = roles.parse(permissions);
-  expect(organizerAudience(acl, known, client, channel)).toBe(true);
-  expect(organizerAudience(acl, known, client, pilot.parent)).toBe(false);
-  expect(organizerAudience(acl, known, pilot.owner, channel)).toBe(false);
-  expect(organizerAudience(acl, known.slice(0, 2), client, channel)).toBe(false);
   const granted = [projectServices, organizerRole];
   const data = new Map<string, unknown>([
     ["/users/@me", { id: client, bot: true }],

@@ -14,7 +14,7 @@ import { nativeRequest, organizerRequest } from "../../agent/lib/sandbox/native-
 import { type openNative } from "../../agent/lib/sandbox/native-provider.ts";
 import { reconcileNative, retireComputer } from "../../agent/lib/sandbox/native-store.ts";
 import { runNative } from "../../agent/lib/sandbox/native.ts";
-import { hash, workspaceScope } from "../../agent/lib/sandbox/operation.ts";
+import { hash, workspaceOwner, workspaceScope } from "../../agent/lib/sandbox/operation.ts";
 import { WorkspaceStore } from "../../agent/lib/sandbox/store.ts";
 import native from "../../agent/tools/native.ts";
 import { discordAuth } from "../../lib/access.ts";
@@ -514,7 +514,7 @@ test("imports pin binary and text data in the same session and cannot overwrite"
     { name: "binary", content: "\0", mode: 0o644 },
     { name: "large", content: "x".repeat(16_385), mode: 0o644 },
   ];
-  const created = await store.open(workspaceScope("workspace"), {
+  const created = await store.open(workspaceScope(workspaceOwner(caller().session)), {
     version: 1,
     entries: entries.map(({ name, content, mode }) => ({
       kind: "file",
@@ -525,7 +525,7 @@ test("imports pin binary and text data in the same session and cannot overwrite"
     })),
   });
   expect(Result.isOk(created)).toBe(true);
-  const ctx = caller("foreign");
+  const ctx = caller("foreign", discordAuth({ ...pilot, owner: "100000000000000099" }));
   expect(
     (await runNative({ task }, { ...ctx, session: { ...ctx.session, id: "foreign" } }, services))
       .status,

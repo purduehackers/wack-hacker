@@ -149,7 +149,6 @@ export function command(job: Running, stop = false): z.output<typeof operation> 
     thread,
     organizer,
     session,
-    ...(job.staff && { staff: true }),
   };
   if (stop && job.turn) return { ...scope, action: "stop", turn: job.turn };
   return { ...scope, action: "read" };
@@ -243,7 +242,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     channel,
     thread,
     organizer,
-    staff: job.staff,
+
     at,
     branch,
     objective,
@@ -290,7 +289,7 @@ export async function remember(ledger: Ledger, job: Final, replyId?: string) {
         thread,
         owner,
         organizer,
-        staff: job.staff,
+
         session,
         turn,
         action: "finish",
@@ -314,7 +313,7 @@ export async function remember(ledger: Ledger, job: Final, replyId?: string) {
       channel,
       thread,
       organizer,
-      staff: job.staff,
+
       at,
       branch,
       objective,

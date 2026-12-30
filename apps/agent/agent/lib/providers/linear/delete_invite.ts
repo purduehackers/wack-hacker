@@ -5,7 +5,7 @@ import { linear } from "./client.ts";
 
 export const delete_invite = defineTool({
   description: "Revoke a pending invite by ID. Use list_invites first to find the ID.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     id: z.string().describe("Invite UUID to revoke"),
   }),

@@ -137,7 +137,6 @@ function transport(inline: boolean) {
           DISCORD_BOT_TOKEN: "fixture",
           DISCORD_BOT_CLIENT_ID: bot,
           DISCORD_CHANNEL_IDS: event === "retire" ? [] : [parent],
-          ORGANIZER_CHANNEL_IDS: [],
           REDIS_URL: url,
           EVE_SERVICE_URL: endpoint.url.href,
           AGENT_INGRESS_SECRET: secret,

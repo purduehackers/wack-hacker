@@ -6,7 +6,7 @@ import { env, username } from "./constants.ts";
 
 export const remove_org_member = defineTool({
   description: `Remove a user from the purduehackers organization. This revokes all their access to org repos.`,
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     username: username.describe("GitHub username to remove"),
   }),

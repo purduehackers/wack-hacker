@@ -1,13 +1,7 @@
 /** @fileoverview Eve authenticates the speaker. Discord owns current membership and visibility. */
 
 import { DISCORD_IDS } from "@wack/discord/constants.ts";
-import {
-  discordRead,
-  guildId,
-  organizerAudience as audience,
-  recheckMember,
-  type DiscordReader,
-} from "@wack/discord/members.ts";
+import { discordRead, guildId, recheckMember, type DiscordReader } from "@wack/discord/members.ts";
 import type { DynamicContext } from "eve/connections";
 import type { SessionAuthContext } from "eve/context";
 import { z } from "zod";
@@ -17,7 +11,6 @@ import {
   capability,
   type Capability,
   type Audience,
-  channelPolicy,
   discordId,
   effectiveCapabilities,
   participates,
@@ -34,16 +27,6 @@ export {
   roles,
 } from "@wack/discord/members.ts";
 
-/** Use the application authenticated by Discord for both deployments. */
-export function organizerAudience(
-  entries: Parameters<typeof audience>[0],
-  guildRoles: Parameters<typeof audience>[1],
-  bot: string,
-  parentId?: string,
-) {
-  return audience(entries, guildRoles, bot, parentId, process.env.DISCORD_BOT_CLIENT_ID);
-}
-
 const coordinates = z.object({
   authenticator: z.literal("discord"),
   principalType: z.literal("user"),
@@ -51,7 +34,7 @@ const coordinates = z.object({
   attributes: z.object({
     guildId: z.literal(guildId),
     organizer: z.literal(["true", "false"]),
-    staff: z.literal("true").optional(),
+
     channelId: discordId,
     threadId: discordId,
   }),
@@ -61,7 +44,7 @@ type Session = DynamicContext["session"]["auth"];
 
 /** Only the gateway's authenticated delivery may set these attributes. */
 export function discordAuth(
-  subject: Pick<Subject, "owner" | "parent" | "thread" | "organizer" | "staff">,
+  subject: Pick<Subject, "owner" | "parent" | "thread" | "organizer">,
 ): SessionAuthContext {
   return {
     authenticator: "discord",
@@ -70,7 +53,6 @@ export function discordAuth(
     attributes: {
       guildId,
       organizer: String(subject.organizer),
-      ...(subject.staff && { staff: "true" }),
       channelId: subject.parent,
       threadId: subject.thread,
     },
@@ -89,8 +71,6 @@ export function capabilities(auth: Credentials): Capability[] {
   return effectiveCapabilities({
     principal: { kind: "member", userId: subject.principalId },
     organizer: team,
-    channel: channelPolicy(channelId, settings, team),
-    audience: team ? "organizers" : "public",
     workflow: capability.options,
     provider: capability.options,
   });
@@ -117,7 +97,6 @@ export function sessionCapability(auth: Session, name: Capability): boolean {
     current.attributes.channelId === initiator.attributes.channelId &&
     current.attributes.threadId === initiator.attributes.threadId &&
     current.attributes.organizer === initiator.attributes.organizer &&
-    current.attributes.staff === initiator.attributes.staff &&
     hasCapability(initiator, name) &&
     hasCapability(current, name)
   );
@@ -137,7 +116,7 @@ function currentAccess(
       thread: threadId,
       organizer: false,
       history,
-      review: review || organizer === "true" || subject.attributes.staff === "true",
+      review: review || organizer === "true",
     },
     read,
     process.env.DISCORD_BOT_CLIENT_ID,
@@ -194,7 +173,7 @@ export async function adminAllowed(actor: string, read: DiscordReader = discordR
     decide(
       member?.roles.includes(DISCORD_IDS.roles.ADMIN) ? "admin" : "member",
       "admin",
-      "allow",
+      "read",
       member?.user.id === actor,
     ) === "allow"
   );

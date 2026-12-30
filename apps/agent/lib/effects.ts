@@ -1,17 +1,22 @@
-/** @fileoverview A tool can choose the payload. Only the gateway can select the destination. */
+/** @fileoverview A tool can choose the payload. The approved destination is bound to the receipt. */
 
 import { z } from "zod";
 
-import { guildId, organizerRole, projectServices } from "./access.ts";
+import { adminAllowed, discordAuth, recheckCapability } from "./access.ts";
 import type { ActionRecord, ActionRequest, settlement } from "./approvals.ts";
-import { channelIds, discordId } from "./policy.ts";
+import { actionRisk, allowedRole, decide, discordId } from "./policy.ts";
 import type { Subject } from "./wire.ts";
 
 const text = z.string().refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value.replaceAll("\n", "")));
 export const effect = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("announce"), content: text.trim().min(1).max(1800) }),
+  z.strictObject({
+    kind: z.literal("announce"),
+    channelId: discordId.exactOptional(),
+    content: text.trim().min(1).max(1800),
+  }),
   z.strictObject({
     kind: z.literal("topic"),
+    channelId: discordId.exactOptional(),
     previous: text.max(1024),
     topic: text.trim().min(1).max(1024),
   }),
@@ -23,18 +28,37 @@ export type EffectResult = z.output<typeof settlement> | { status: "unknown" };
 
 type Bound = Pick<ActionRecord, "sessionId" | "turnId" | "callId" | "interactionId" | "expiresAt">;
 
-/** An explicit list limits a gateway with broad Discord permissions. */
-export function allowedRole(roleId: string) {
-  if ([guildId, organizerRole, projectServices].includes(roleId)) return false;
-  return channelIds.safeParse(process.env.WACK_GRANT_ROLE_IDS).data?.includes(roleId) ?? false;
+/** Bind the channel the requester approved, defaulting to the originating parent. */
+export function destination(parent: string, input: Effect) {
+  return "roleId" in input ? parent : (input.channelId ?? parent);
 }
 
-/** Neither organizer can be the intended beneficiary of a role change. */
-export function permittedEffect(scope: Subject, input: Effect, actor: string) {
+function operation(input: Effect) {
+  return "roleId" in input ? "membership" : input.kind === "announce" ? "communication" : "write";
+}
+
+/** Both the approval worker and writer check actor, recipient and explicit target. */
+export async function checkEffect(
+  scope: Subject,
+  input: Effect,
+  actor: string,
+  check = recheckCapability,
+) {
+  const grant = "roleId" in input;
+  const target = destination(scope.parent, input);
+  const permitted =
+    !grant ||
+    (allowedRole(input.roleId) && input.memberId !== scope.owner && input.memberId !== actor);
+  const role =
+    grant && (await adminAllowed(actor)) ? "admin" : scope.organizer ? "organizer" : "member";
+  if (decide(role, "team", operation(input), permitted) === "deny") return false;
+  if (!(await check(discordAuth({ ...scope, owner: actor }), "organization.write"))) return false;
   return (
-    scope.organizer &&
-    (!("roleId" in input) ||
-      (input.memberId !== scope.owner && actor !== input.memberId && allowedRole(input.roleId)))
+    target === scope.parent ||
+    check(
+      discordAuth({ ...scope, owner: actor, parent: target, thread: target }),
+      "organization.write",
+    )
   );
 }
 
@@ -47,17 +71,18 @@ export function effectRequest(scope: Subject, input: Effect, ids: Bound): Action
     interactionId: ids.interactionId,
     expiresAt: ids.expiresAt,
     principalId: scope.owner,
-    destination: scope.parent,
+    destination: destination(scope.parent, input),
     provider: "discord",
     tool: "organizer_action",
     revision: 1,
-    risk: "roleId" in input ? "high-impact" : input.kind === "announce" ? "communication" : "write",
+    risk: actionRisk(operation(input)),
     args: input,
   };
 }
 
 /** Use an unambiguous heading and a separate preview of the exact new text. */
-export function effectPrompt(parent: string, input: Effect) {
+export function effectPrompt(origin: string, input: Effect) {
+  const parent = destination(origin, input);
   switch (input.kind) {
     case "announce":
       return "Post in channel " + parent + " without mentions\n\n" + input.content;

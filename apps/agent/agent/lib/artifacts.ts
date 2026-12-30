@@ -13,7 +13,7 @@ import { artifacts, staged, stageFiles, type OutputFile } from "../../lib/artifa
 import { database } from "../../lib/database.ts";
 import { subject } from "../../lib/wire.ts";
 import { runNative, organizerComputer } from "./sandbox/native.ts";
-import { hash, workspaceScope } from "./sandbox/operation.ts";
+import { hash, workspaceOwner, workspaceScope } from "./sandbox/operation.ts";
 import { WorkspaceStore } from "./sandbox/store.ts";
 
 export const publication = z.strictObject({
@@ -69,7 +69,7 @@ export async function publishArtifact(
     ctx,
     async (db) => {
       if (!publication.safeParse(input).success) return [];
-      if (!native) return workspaceFiles(input, ctx.session.id, db);
+      if (!native) return workspaceFiles(input, workspaceOwner(ctx.session), db);
       const [, , , project, ...parts] = input.filePath.split("/");
       if (!project) return [];
       const result = await runNative(

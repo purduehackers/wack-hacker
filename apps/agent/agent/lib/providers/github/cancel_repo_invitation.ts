@@ -6,7 +6,7 @@ import { env, repoField, resourceId } from "./constants.ts";
 
 export const cancel_repo_invitation = defineTool({
   description: "Revoke a pending collaborator invitation by ID.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     repo: repoField,
     invitation_id: resourceId.describe("Invitation ID"),

@@ -27,8 +27,15 @@ Check ==
      THEN (IF scope = "admin" THEN "approval" ELSE "allowed") ELSE "denied"
   /\ UNCHANGED <<role,scope,owner,moved>>
 
+\* A team change has already been approved by its owner. Recheck before dispatch.
+Execute ==
+  /\ phase = "start" /\ scope = "team" /\ owner /\ role # "routine"
+  /\ phase' = IF (role # "member" \/ Fault = "stale-write") /\ (~moved \/ Fault # "write-room")
+               THEN "executed" ELSE "denied"
+  /\ UNCHANGED <<role,scope,owner,moved>>
+
 Terminal == phase # "start"
-Next == Move \/ Revoke \/ Check \/ (Terminal /\ UNCHANGED vars)
+Next == Move \/ Revoke \/ Check \/ Execute \/ (Terminal /\ UNCHANGED vars)
 Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ WF_vars(Check)
 Eligible == owner /\ role # "routine" /\

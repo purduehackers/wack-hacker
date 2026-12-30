@@ -8,7 +8,7 @@ import { z, json as jsonType } from "zod";
 import { discordAuth, discordRead, guildId } from "../../../lib/access.ts";
 import { discordHistory, historyAccess } from "../../../lib/history.ts";
 import { mcpFailure } from "../../../lib/mcp.ts";
-import { discordId } from "../../../lib/policy.ts";
+import { allowedRole, discordId } from "../../../lib/policy.ts";
 import type { Subject } from "../../../lib/wire.ts";
 import type { OperationInfo } from "./catalog.ts";
 import { inServer } from "./discord.ts";
@@ -103,6 +103,11 @@ const internal =
 async function discordScope(op: OperationInfo, input: Input, scope: Subject, signal: AbortSignal) {
   const { name } = op;
   if (input.guild_id !== undefined && input.guild_id !== guildId) return false;
+  if (
+    (name === "edit_role" || name === "delete_role") &&
+    (!isString(input.role_id) || !allowedRole(input.role_id))
+  )
+    return false;
   if (name === "list_archived_threads" && input.visibility && input.visibility !== "public")
     return false;
   if (

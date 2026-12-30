@@ -77,7 +77,7 @@ export function localDay(now: number) {
 
 /** Bind approved jobs to every channel and routine setting, including opt-outs. */
 export function routineDigest(channel: ChannelPolicy, config: Plan) {
-  const { environment, initiative, memory, capabilities, cooldownSeconds, dailyBudget } = channel;
+  const { environment, initiative, memory, cooldownSeconds, dailyBudget } = channel;
   const { revision, routines, optOuts } = config;
   return createHash("sha256")
     .update(
@@ -87,7 +87,6 @@ export function routineDigest(channel: ChannelPolicy, config: Plan) {
           initiative,
           memory,
           ...(channel.projectScope && { projectScope: channel.projectScope }),
-          capabilities,
           cooldownSeconds,
           dailyBudget,
         } satisfies ChannelPolicy,
@@ -141,29 +140,42 @@ function eligibleTrigger(kind: Trigger, job: Occurrence, channel: ChannelPolicy)
   if (
     !triggerKey(job) ||
     job.expiresAt !== job.scheduledAt + duration[kind] ||
-    channel.initiative !== "assist" ||
     (job.sourceId && kind !== "provider-event")
   )
     return false;
-  const internal =
-    channel.environment === "organizer" && channel.capabilities.includes("organization.read");
-  if (kind === "provider-event")
-    return !job.speakerId && internal && channel.capabilities.includes("organization.draft");
-  if (!job.speakerId) return false;
-  if (kind === "reminder") return internal && channel.capabilities.includes("organization.write");
-  return (
-    (internal || (channel.environment === "project" && channel.memory === "project")) &&
-    channel.memory !== "ephemeral" &&
-    channel.capabilities.includes("memory.propose")
-  );
+  if (kind === "reminder") return !!job.speakerId;
+  if (channel.initiative !== "assist") return false;
+  return kind === "provider-event"
+    ? !job.speakerId
+    : !!job.speakerId && channel.memory !== "ephemeral";
+}
+
+/** An explicit reminder uses the owner's approval, independently of unsolicited participation. */
+export function reminderPlan(config?: Plan): Plan {
+  return {
+    revision: config?.revision ?? 1,
+    routines: ["reminder"],
+    optOuts: config?.optOuts ?? [],
+  };
+}
+
+/** Explicit reminders follow the approved schedule revision and notification preferences. */
+export function reminderDigest(config: Plan) {
+  return createHash("sha256")
+    .update(JSON.stringify(reminderPlan(config)))
+    .digest("hex");
 }
 
 /** Routines act as themselves. An approved post stays in its configured audience. */
 export function authorized(job: Occurrence, config: Plan | undefined, channel: ChannelPolicy) {
+  if (job.routineId === "reminder") config = reminderPlan(config);
   if (!config || !config.routines.includes(job.routineId)) return false;
-  if (config.revision !== job.policyRevision || routineDigest(channel, config) !== job.policyHash)
-    return false;
+  const digest =
+    job.routineId === "reminder" ? reminderDigest(config) : routineDigest(channel, config);
+  if (config.revision !== job.policyRevision || digest !== job.policyHash) return false;
   if (job.speakerId && config.optOuts.includes(job.speakerId)) return false;
+  if (job.routineId === "reminder") return eligibleTrigger("reminder", job, channel);
+  if (!["suggest", "assist"].includes(channel.initiative) || channel.dailyBudget <= 0) return false;
   const principal: Principal = {
     kind: "routine",
     routineId: job.routineId,
@@ -171,8 +183,6 @@ export function authorized(job: Occurrence, config: Plan | undefined, channel: C
   };
   const capabilities = effectiveCapabilities({
     principal,
-    audience: channel.environment === "organizer" ? "organizers" : "public",
-    channel,
     workflow: publicAccess,
     provider: publicAccess,
   });
@@ -182,22 +192,8 @@ export function authorized(job: Occurrence, config: Plan | undefined, channel: C
   const suffix = job.routineId === "unanswered-help" ? job.sourceId : localDay(job.scheduledAt);
   if (!suffix || job.occurrenceId !== [job.routineId, job.destinationId, suffix].join(":"))
     return false;
-  if (job.routineId === "unanswered-help")
-    return (
-      !!job.sourceId &&
-      !!job.speakerId &&
-      (["help", "project"].includes(channel.environment) ||
-        (channel.environment === "organizer" &&
-          channel.capabilities.includes("organization.read") &&
-          channel.capabilities.includes("organization.draft")))
-    );
-  return (
-    channel.initiative === "assist" &&
-    !job.sourceId &&
-    !job.speakerId &&
-    (channel.environment === "project" ||
-      (job.routineId === "hack-night-reminder" && channel.environment === "community"))
-  );
+  if (job.routineId === "unanswered-help") return !!job.sourceId && !!job.speakerId;
+  return channel.initiative === "assist" && !job.sourceId && !job.speakerId;
 }
 
 /** Pin the source revision and the complete policy before the first durable claim. */
@@ -207,6 +203,7 @@ export function triggered(
   config: Plan | undefined,
   channel: ChannelPolicy,
 ) {
+  if (kind === "reminder") config = reminderPlan(config);
   const { destinationId, scheduledAt, key, speakerId, sourceId } = signal;
   return occurrence
     .refine((job) => authorized(job, config, channel))
@@ -217,7 +214,8 @@ export function triggered(
       scheduledAt,
       expiresAt: scheduledAt + duration[kind],
       policyRevision: config?.revision,
-      policyHash: config && routineDigest(channel, config),
+      policyHash:
+        config && (kind === "reminder" ? reminderDigest(config) : routineDigest(channel, config)),
       speakerId,
       sourceId,
     }).data;

@@ -86,7 +86,6 @@ test("reviewed decisions travel between matching organizer rooms only while sour
   const destination = { ...subject, parent: sibling, thread: sibling };
   const ids = [subject.parent, sibling].join(",");
   process.env.DISCORD_CHANNEL_IDS = ids;
-  process.env.ORGANIZER_CHANNEL_IDS = ids;
   const settings = channelPolicies.parse(process.env.WACK_CHANNEL_POLICY);
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({
     ...settings,
@@ -118,7 +117,6 @@ test("a member preference belongs to its speaker across conversations", async ()
 test("project deadlines survive team recall in another conversation", async () => {
   const { db, subject } = await fixture();
   configure(subject.parent, true);
-  process.env.ORGANIZER_CHANNEL_IDS = subject.parent;
   const deadline = Date.now() + 60_000;
   const ref = await approved(db, subject, decision, deadline);
   expect(await stillVisible(subject, [ref], visible, db)).toBe(true);

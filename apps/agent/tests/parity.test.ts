@@ -8,6 +8,7 @@ import baseline from "../../../docs/production-features.json" with { type: "json
 import { definitions } from "../../bot/register-commands.ts";
 import { catalog, operations } from "../agent/lib/providers/catalog.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
+import { decide } from "../lib/policy.ts";
 import { wireNull } from "../lib/wire.ts";
 
 const option = z.object({
@@ -64,8 +65,10 @@ test("onboarding separates workspace access from team assignment and retains Buf
   ] as const) {
     for (const key of [workspace, team]) {
       const operation = remote.get(key) ?? catalog.get(key);
-      expect(operation?.spec.access.minRole, key).toBe("admin");
-      expect(operation?.spec.access.risk, key).toBe("destructive");
+      const effect = operation?.spec.access.risk;
+      expect(effect, key).toBe("membership");
+      expect(decide("organizer", "team", effect), key).toBe("deny");
+      expect(decide("admin", "team", effect), key).toBe("ask_second_admin");
     }
   }
   expect(catalog.get("buffer_metric_snapshots")?.spec.access.risk).toBe("read");

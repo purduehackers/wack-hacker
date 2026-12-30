@@ -8,6 +8,7 @@ import { sessionCapability } from "../../lib/access.ts";
 import { actionStore } from "../../lib/actions.ts";
 import {
   operatorAllowed,
+  operatorDecision,
   operationRequest,
   requester,
   approved,
@@ -36,11 +37,11 @@ async function execute(op: Operation, input: unknown, ctx: ToolContext) {
   const scope = requester(ctx.session, op);
   const failure = { error: "Could not verify this operation." };
   if (!scope || ctx.abortSignal.aborted) return failure;
-  const check = (actor: string) => operatorAllowed(op, scope, actor);
+  const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, input);
   if (op.spec.access.risk === "read") {
     if (!(await check(scope.owner))) return failure;
     const output = await Result.tryPromise(() => invoke(op, input, ctx));
-    if (Result.isError(output)) return failure;
+    if (Result.isError(output) || !(await check(scope.owner))) return failure;
     return Result.isOk(output.value) ? output.value.value : { error: output.value.error };
   }
   const store = actionStore();
@@ -72,13 +73,13 @@ function integration(op: Operation) {
     description: op.spec.description,
     inputSchema: op.spec.input,
     approval: {
-      async request({ session, abortSignal }) {
+      async request({ session, abortSignal, toolInput }) {
         const scope = requester(session, op);
-        if (!scope || abortSignal.aborted || !configured(op)) return "denied";
-        if (op.spec.access.risk === "read") return "not-applicable";
-        return actionStore() && (await operatorAllowed(op, scope, scope.owner))
-          ? "user-approval"
-          : "denied";
+        if (!scope || abortSignal.aborted) return "denied";
+        const decision = await operatorDecision(op, scope, scope.owner, undefined, toolInput);
+        if (decision === "deny") return "denied";
+        if (decision === "allow") return "not-applicable";
+        return actionStore() ? "user-approval" : "denied";
       },
       async response(ctx) {
         return Result.isOk(await approved(ctx)) ? { status: "allowed" } : rejected;

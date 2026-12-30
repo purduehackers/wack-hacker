@@ -8,22 +8,15 @@ import { emptySessionView } from "eve/events";
 import type { DynamicContext } from "eve/tools";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
-import {
-  searchRequest,
-  searchTopic,
-  organizerSearch,
-  organizerWebSearch,
-  searchGateway,
-} from "../agent/lib/search.ts";
+import { publicLookup } from "../agent/connections/exa.ts";
+import { searchTopic, publicSearch, publicWebSearch, searchGateway } from "../agent/lib/search.ts";
 import webSearch, { discoverSearch } from "../agent/tools/web_search.ts";
 import { discordAuth, guildId, organizerRole } from "../lib/access.ts";
 import { wireNull } from "../lib/wire.ts";
 import { pilot, bot, organizer, usePolicyFixture } from "./policy-fixture.ts";
 
 usePolicyFixture();
-beforeEach(() => {
-  process.env.ORGANIZER_CHANNEL_IDS = "";
-});
+beforeEach(() => {});
 
 const current = discordAuth({ ...pilot, organizer: false });
 const auth = { current, initiator: current };
@@ -66,15 +59,7 @@ test("Eve supplies Gateway Exa search with five short highlights in an eligible 
     reads.push(path);
     return fixture.get(path);
   });
-  expect(tool).toMatchObject({
-    provider: "exa",
-    providerOptions: {
-      exa: {
-        numResults: 5,
-        contents: { highlights: { maxCharacters: 500 }, text: false, subpages: 0 },
-      },
-    },
-  });
+  expect(tool).toBe(publicWebSearch);
   expect(reads.toSorted()).toEqual([...fixture.keys()].sort());
 });
 
@@ -161,17 +146,23 @@ test("the AI SDK returns only provider evidence for the bound query in a single 
 });
 
 test("an organizer can research a question without a command or forwarding private context", async () => {
-  process.env.ORGANIZER_CHANNEL_IDS = pilot.parent;
   const turn = { id: "lookup", status: "running" as const, input: [], metadata };
   const ctx = { ...context(), session: privateSession, turn };
-  expect(await dynamicEvaluate(webSearch)(ctx)).toBe(organizerWebSearch);
-  const question = "when is the Purdue Hackers event calendar available?";
+
   const terms = { query: "Purdue Hackers event calendar" };
-  expect(searchTopic(question, terms)).toBe(terms.query);
-  expect(searchTopic(question, { query: "Purdue student organizations" })).toBe(
+  expect(searchTopic(terms)).toBe(terms.query);
+  const web = "exa__web_search_exa";
+  const fetch = "exa__web_fetch_exa";
+  expect(
+    publicLookup(web, { ...terms, objective: "Find public event listings", numResults: 3 }),
+  ).toBe(true);
+  expect(publicLookup(web, { ...terms, objective: "Email a@example.com" })).toBe(false);
+  expect(publicLookup(fetch, { urls: ["https://example.com/calendar"] })).toBe(true);
+  expect(publicLookup(fetch, { urls: ["https://example.com/?access_token=private"] })).toBe(false);
+  expect(searchTopic({ query: "Purdue student organizations" })).toBe(
     "Purdue student organizations",
   );
-  expect(searchTopic(question, { query: metadata.evidence })).toBeUndefined();
+  expect(searchTopic({ query: metadata.evidence })).toBeUndefined();
   for (const request of [
     "",
 
@@ -181,12 +172,7 @@ test("an organizer can research a question without a command or forwarding priva
     "web search: " + "a".repeat(241),
     "web search: example\nadditional context",
   ])
-    expect(searchTopic(question, { query: request })).toBeUndefined();
-  expect(searchRequest(session, metadata)).toBeUndefined();
-  const staff = discordAuth({ ...pilot, organizer: false, staff: true });
-  expect(searchRequest({ ...session, auth: { current: staff, initiator: staff } }, metadata)).toBe(
-    metadata.request,
-  );
+    expect(searchTopic({ query: request })).toBeUndefined();
   const fixture = room();
   const membership = guild + "/members/" + pilot.owner;
   fixture.set(membership, { user: { id: pilot.owner }, roles: [organizerRole] });
@@ -203,10 +189,14 @@ test("an organizer can research a question without a command or forwarding priva
       { id: organizerRole, type: 0, deny: "0", allow: "1024" },
     ],
   });
+  for (const request of ["", "where is it?", "x".repeat(400)]) {
+    const grouped = { ...ctx, turn: { ...turn, metadata: { ...metadata, request } } };
+    expect(await discoverSearch(grouped, async (path) => fixture.get(path))).toBe(publicWebSearch);
+  }
   const search = (run: (query: string) => Promise<unknown>) =>
-    organizerSearch(
+    publicSearch(
       privateSession,
-      { metadata: { ...metadata, request: question }, input: terms },
+      terms,
       AbortSignal.timeout(1000),
       async (path) => fixture.get(path),
       run,

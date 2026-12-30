@@ -6,7 +6,7 @@ import { env, teamSlug, username } from "./constants.ts";
 
 export const add_team_member = defineTool({
   description: `Add a user to a team or update their team role. Role can be "member" (default) or "maintainer".`,
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     team_slug: teamSlug,
     username,

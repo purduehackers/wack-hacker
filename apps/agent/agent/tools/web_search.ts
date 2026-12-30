@@ -2,46 +2,18 @@
 
 import { discordSnapshot } from "@wack/discord/members.ts";
 import { defineDynamic, type DynamicContext } from "eve/tools";
-import { webSearch } from "eve/tools/web_search";
 
-import {
-  discordRead,
-  recheckCapability,
-  sessionCapability,
-  type DiscordReader,
-} from "../../lib/access.ts";
+import { discordRead, recheckCapability, type DiscordReader } from "../../lib/access.ts";
 import { discordId } from "../../lib/policy.ts";
 import { wireNull } from "../../lib/wire.ts";
-import { exa, searchRequest, organizerWebSearch } from "../lib/search.ts";
-
-const search = webSearch({
-  provider: "exa",
-  providerOptions: { exa },
-});
-
-function allowed({ session, turn }: DynamicContext, parent: string) {
-  const caller = session.auth.current;
-
-  return (
-    turn?.status === "running" &&
-    !session.parent &&
-    !session.schedule &&
-    !!caller &&
-    caller.attributes.organizer === "false" &&
-    caller.attributes.staff !== "true" &&
-    caller.attributes.channelId === parent &&
-    sessionCapability(session.auth, "public.read")
-  );
-}
+import { canSearch, publicWebSearch } from "../lib/search.ts";
 
 /** Share only this turn's Discord snapshot across the audience and member checks. */
 export async function discoverSearch(ctx: DynamicContext, read: DiscordReader = discordRead) {
   const { session, turn } = ctx;
   const actor = session.auth.current;
   const parent = discordId.safeParse(actor?.attributes.channelId).data;
-  if (turn?.status === "running" && searchRequest(session, turn.metadata))
-    return organizerWebSearch;
-  if (!turn || !actor || !parent || !allowed(ctx, parent)) return wireNull;
+  if (turn?.status !== "running" || !actor || !parent || !canSearch(session)) return wireNull;
   const eligible = await ctx.memo(
     [turn.id, actor.principalId, parent, actor.attributes.threadId],
     async ({ abortSignal }) => {
@@ -50,7 +22,9 @@ export async function discoverSearch(ctx: DynamicContext, read: DiscordReader = 
       return (await recheckCapability(actor, "public.read", snapshot)) && !abortSignal.aborted;
     },
   );
-  return eligible && allowed(ctx, parent) ? search : wireNull;
+  return eligible && canSearch(session) && session.auth.current?.principalId === actor.principalId
+    ? publicWebSearch
+    : wireNull;
 }
 
 export default defineDynamic((ctx) =>

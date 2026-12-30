@@ -28,7 +28,7 @@ export const publishMedia = defineDomainTool({
     "TURSO_DATABASE_URL",
     "DISCORD_BOT_TOKEN",
   ],
-  access: { risk: "write", confirm: "self" },
+  access: { risk: "write" },
   input: z.union([
     z.strictObject({ attachment: z.int().min(1).max(10) }),
     z.strictObject({ artifactId: artifactIdSchema }),

@@ -9,7 +9,7 @@ import { afterSeason, findTarget, saveMarker } from "./saving.ts";
 export const save_post = defineTool({
   description:
     "Publish a Commit Overflow update to the site by reacting 🟩 as Wack Hacker on the owner's behalf, then wait briefly for the bot's ✅. Only the thread owner or an organizer may ask. Omit `message` to save the owner's newest unmarked update in the current project thread.",
-  access: { risk: "write", minRole: "public" },
+  access: { risk: "write" },
   requires: "DISCORD_BOT_TOKEN",
   input: z.strictObject({
     message: z

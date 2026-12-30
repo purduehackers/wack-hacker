@@ -7,11 +7,12 @@ import type { DomainAccessDescriptor } from "./lib/policy/domain-tools.ts";
 
 const rules = {
   read: { risk: "read" },
-  adminRead: { risk: "read", minRole: "admin" },
+  adminRead: { risk: "read", resource: "admin" },
   write: { risk: "write" },
-  adminWrite: { risk: "write", minRole: "admin" },
-  review: { risk: "destructive", confirm: "second-party" },
-  adminReview: { risk: "destructive", minRole: "admin", confirm: "second-party" },
+  adminWrite: { risk: "write", resource: "admin" },
+  membership: { risk: "membership" },
+  destructive: { risk: "destructive" },
+  adminDestructive: { risk: "destructive", resource: "admin" },
 } as const satisfies Record<string, DomainAccessDescriptor>;
 
 const args = z.record(z.string(), jsonType());
@@ -36,12 +37,12 @@ allow("buffer", {
   read: `get_account get_aggregated_post_metrics get_channel get_post get_post_template list_assets list_channels list_idea_groups
 list_ideas list_post_templates list_posts`,
   write: `create_idea create_post_template update_post_template upload_asset`,
-  review: `create_post edit_post`,
-  adminReview: `delete_post delete_post_template`,
+  destructive: `create_post edit_post`,
+  adminDestructive: `delete_post delete_post_template`,
 });
 
 allow("cloudflare", {
-  review: `execute`,
+  destructive: `execute`,
   read: `d1_studio dns_records docs search whoami workers_diagram`,
 });
 
@@ -52,7 +53,7 @@ deleteMedia deleteMicrogrants deleteRsvps deleteShelter updateEmails
 updateEvents updateHackNightSessions updateMicrogrants updateRsvps updateShelter`,
   read: `findEmails findEvents findHackNightSessions findMedia findMicrogrants findRsvps
 findShelter`,
-  adminReview: `createUsers deleteUsers updateUsers createServiceAccounts deleteServiceAccounts updateServiceAccounts`,
+  membership: `createUsers deleteUsers updateUsers createServiceAccounts deleteServiceAccounts updateServiceAccounts`,
   adminRead: `findUsers findServiceAccounts`,
 });
 
@@ -69,7 +70,8 @@ delete_message delete_sticker delete_thread delete_webhook edit_channel edit_emo
 edit_event edit_message edit_sticker edit_thread edit_webhook
 follow_announcement_channel pin_message remove_all_reactions remove_reaction set_nickname unpin_message update_auto_mod_rule`,
   adminWrite: `clear_timeout create_invite delete_invite timeout_member unban_member update_guild`,
-  adminReview: `create_role delete_role edit_role ban_member kick_member bulk_delete_messages`,
+  membership: `create_role delete_role edit_role ban_member kick_member`,
+  adminDestructive: `bulk_delete_messages`,
 });
 
 allow("figma", {
@@ -78,7 +80,7 @@ get_variable_defs`,
 });
 
 allow("github", {
-  review: `actions_run_trigger merge_pull_request delete_file`,
+  destructive: `actions_run_trigger merge_pull_request delete_file`,
   write: `add_issue_comment create_or_update_file create_pull_request
 create_repository issue_write label_write projects_write
 pull_request_review_write update_issue_comment update_pull_request`,
@@ -99,11 +101,11 @@ CreateIssueLabel CreateProject CreateProjectMilestone CreateProjectUpdate Delete
 DeleteIssue DeleteIssueLabel EditComment PostComment RestoreIssue RestoreProject SetReminder
 UpdateCycle UpdateCustomerRequest UpdateDocument UpdateInitiative UpdateInitiativeUpdate UpdateIssue
 UpdateIssueLabel UpdateProject UpdateProjectMilestone UpdateProjectUpdate`,
-  review: `DeleteProject`,
+  destructive: `DeleteProject`,
   read: `ListCustomerRequests ListCycles ListInitiativeUpdates ListInitiativesInView ListIssueLabels
 ListTeams ListIssues ListProjectUpdates ListProjects ListTeamMembers ListUsers QueryInitiativeActivity
 QueryIssueActivity QueryProjectActivity RetrieveEntities SearchEntities SuggestIssueProperties`,
-  adminReview: `AddTeamMember RemoveTeamMember UpdateTeamMemberRole`,
+  membership: `AddTeamMember RemoveTeamMember UpdateTeamMemberRole`,
 });
 
 allow("notion", {
@@ -117,7 +119,7 @@ API-update-a-block API-update-page-markdown`,
 allow("resend", {
   read: `get-broadcast get-contact get-domain get-email list-broadcasts list-contacts list-domains
 list-emails list-segments`,
-  review: `create-broadcast create-contact send-broadcast send-email update-contact`,
+  destructive: `create-broadcast create-contact send-broadcast send-email update-contact`,
 });
 
 allow("sentry", {
@@ -130,7 +132,7 @@ search_logs search_metrics search_replays search_traces whoami`,
 });
 
 allow("vercel", {
-  review: `approve_rolling_release_stage assign_alias complete_rolling_release create_global_config_token create_project_env create_sdk_key edit_project_env pause_project remove_record request_promote request_rollback unpause_project update_attack_challenge_mode`,
+  destructive: `approve_rolling_release_stage assign_alias complete_rolling_release create_global_config_token create_project_env create_sdk_key edit_project_env pause_project remove_record request_promote request_rollback unpause_project update_attack_challenge_mode`,
   write: `cancel_deployment create_global_config delete_session_snapshot extend_session_timeout invalidate_by_src_images
 invalidate_by_tags issue_cert kill_session_command patch_global_config_items stop_session update_global_config verify_project_domain`,
   read: `artifact_query filter_project_envs get_active_attack_status get_agent_run get_alias

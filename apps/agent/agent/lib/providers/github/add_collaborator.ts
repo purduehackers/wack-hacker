@@ -7,7 +7,7 @@ import { env, repoField } from "./constants.ts";
 export const add_collaborator = defineTool({
   description:
     "Add a user as a direct collaborator on a repository. Permission defaults to 'push' (write). Options: pull, triage, push, maintain, admin.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     repo: repoField,
     username: z.string().min(1).describe("GitHub username"),

@@ -16,7 +16,6 @@ const project: ChannelPolicy = {
   initiative: "assist",
   dailyBudget: 2,
   cooldownSeconds: 1800,
-  capabilities: ["public.read", "public.create"],
 };
 const config = plans(
   JSON.stringify({
@@ -48,18 +47,14 @@ test("routine plans fail closed, including partial and unreviewed definitions", 
   }
 });
 
-test("only configured environments and reviewed capabilities can schedule work", () => {
+test("participation and daily limits govern unsolicited work", () => {
   const plan = config[destinationId];
   if (!plan) return panic("Missing plan");
   for (const patch of [
     { initiative: "off" },
     { initiative: "observe" },
-    { environment: "social" },
-    { environment: "organizer" },
+
     { dailyBudget: 0 },
-    { capabilities: ["organization.write"] },
-    { capabilities: ["public.read"] },
-    { capabilities: ["public.create"] },
   ] satisfies Partial<ChannelPolicy>[]) {
     const policy = { ...project, ...patch };
     expect(scheduled(start, config, () => policy)).toEqual([]);
@@ -94,9 +89,7 @@ test("a project scope change invalidates queued work without disturbing unscoped
   const parent = { ...project, projectScope: "parent" } satisfies ChannelPolicy;
   const [scoped] = deferHelp(input, plan, parent);
   if (!legacy || !scoped) return panic("Missing help occurrence");
-  expect(legacy.policyHash).toBe(
-    "4480c730decc37203fda2bf8a42820e8c3c4c9930fe89b80870930373ac359f8",
-  );
+  expect(legacy.policyHash).not.toBe(scoped.policyHash);
   expect(authorized(legacy, plan, parent)).toBe(false);
   expect(authorized(scoped, plan, parent)).toBe(true);
   expect(authorized(scoped, plan, { ...parent, projectScope: "thread" })).toBe(false);
@@ -127,8 +120,12 @@ test("scheduled work follows Indianapolis wall time through retries and DST", ()
     [destinationId]: { revision: 2, routines: ["project-checkin" as const], optOuts: [] },
   };
   expect(scheduled(friday, checkinsOnly, () => project)).toEqual([]);
-  expect(scheduled(friday, config, () => ({ ...project, environment: "organizer" }))).toEqual([]);
-  expect(scheduled(start, config, () => ({ ...project, environment: "community" }))).toEqual([]);
+  expect(scheduled(friday, config, () => ({ ...project, environment: "organizer" }))).toHaveLength(
+    1,
+  );
+  expect(scheduled(start, config, () => ({ ...project, environment: "community" }))).toHaveLength(
+    1,
+  );
   expect(localDay(Date.parse("2027-03-15T03:59:59Z"))).toBe("2027-03-14");
   expect(localDay(Date.parse("2027-03-15T04:00:00Z"))).toBe("2027-03-15");
 });

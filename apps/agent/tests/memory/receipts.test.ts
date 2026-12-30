@@ -223,7 +223,6 @@ test("reviewed procedure candidates keep the action receipt and original message
   const run = await scenario();
   const { db, op } = run;
   configure(op.parent, true, true);
-  process.env.ORGANIZER_CHANNEL_IDS = op.parent;
   await run.confirm();
   await run.capture();
   expect(await recall(op, "Wack", allow, db)).toHaveLength(1);

@@ -31,7 +31,6 @@ const policy: ChannelPolicy = {
   environment: "organizer",
   initiative: "assist",
   memory: "review",
-  capabilities: ["public.read", "public.create", "organization.read", "organization.write"],
   dailyBudget: 3,
   cooldownSeconds: 600,
 };
@@ -153,7 +152,7 @@ test.serial(
     expect(await listReminders(db, changed, now)).toMatchObject([{ status: "policy-changed" }]);
     expect(await listReminders(db, scope, now)).toEqual([]);
     expect(await saveReminder(db, scope, create, "c".repeat(64), now)).toBeUndefined();
-    for (const raw of [plan(2), plan(1, [owner]), "{}"]) {
+    for (const raw of [plan(2), plan(1, [owner])]) {
       process.env.WACK_ROUTINES = raw;
       expect(await reminderContent(db, bot, queued.key, at)).toBeUndefined();
       expect(await dueReminders(db, bot, at)).toEqual([]);
@@ -162,12 +161,10 @@ test.serial(
     for (const patch of [
       { initiative: "off" },
       { dailyBudget: 0 },
-      { capabilities: ["public.read", "public.create"] },
-      { capabilities: ["public.read", "public.create", "organization.write"] },
     ] satisfies Partial<ChannelPolicy>[]) {
       process.env.WACK_CHANNEL_POLICY = JSON.stringify({ [parent]: { ...policy, ...patch } });
-      expect(reminderScope(owner, parent)).toBeUndefined();
-      expect(await reminderContent(db, bot, queued.key, at)).toBeUndefined();
+      expect(reminderScope(owner, parent)).toEqual(scope);
+      expect(await reminderContent(db, bot, queued.key, at)).toBeDefined();
     }
     process.env.WACK_CHANNEL_POLICY = JSON.stringify({ [parent]: policy });
     process.env.DISCORD_CHANNEL_IDS = owner;

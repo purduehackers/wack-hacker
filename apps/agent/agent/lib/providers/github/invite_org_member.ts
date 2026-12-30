@@ -6,7 +6,7 @@ import { env, username } from "./constants.ts";
 
 export const invite_org_member = defineTool({
   description: `Invite a GitHub user to the purduehackers organization or update their role. Role can be "admin" or "member" (default).`,
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     username: username.describe("GitHub username to invite"),
     role: z.enum(["admin", "member"]).optional().describe("Org role (default: member)"),

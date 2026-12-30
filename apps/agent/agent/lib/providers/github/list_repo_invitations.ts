@@ -7,7 +7,7 @@ import { env, perPageField, repoField } from "./constants.ts";
 export const list_repo_invitations = defineTool({
   description:
     "List pending collaborator invitations for a repository. Returns inviter, invitee, permission, and URL.",
-  access: { risk: "read", minRole: "admin" },
+  access: { risk: "read", resource: "admin" },
   input: z.strictObject({
     repo: repoField,
     per_page: perPageField,

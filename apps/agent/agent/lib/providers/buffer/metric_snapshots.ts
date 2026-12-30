@@ -9,7 +9,7 @@ import { defineDomainTool } from "../lib/policy/domain-tools.ts";
 export const metric_snapshots = defineDomainTool({
   description:
     "Read Wack Hacker's stored daily Buffer observations. Use postId and metric for a chart-ready time series. Missing readings are null. Current cumulative post metrics are not daily accrued engagement or account follower totals. No snapshots means no observed history. Returns an authorized chart dataset when requested; rowsPath snapshots.*.posts.*.",
-  access: { risk: "read", minRole: "organizer" },
+  access: { risk: "read" },
   requires: ["BUFFER_ORGANIZATION_IDS"],
   input: z.strictObject({
     organizationId: z.string().min(1),

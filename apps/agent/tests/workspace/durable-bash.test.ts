@@ -105,7 +105,15 @@ test("prepared files survive stop and resume, raw commands cannot publish change
   await expect(connection.removePath({ path })).rejects.toThrow();
   await connection.stop();
   await expect(connection.readFile({ path })).rejects.toThrow();
-  await expect(provider.resume(session("other"), artifact, state)).rejects.toThrow();
+  const other = discordAuth({ ...pilot, owner: "100000000000000099" });
+  const foreign = session("other");
+  await expect(
+    provider.resume(
+      { ...foreign, session: { ...foreign.session, auth: { current: other, initiator: other } } },
+      artifact,
+      state,
+    ),
+  ).rejects.toThrow();
   const resumed = await provider.resume(session(), artifact, state);
   expect(await resumed.readFile({ path })).toEqual(new Uint8Array(seed.content));
 });
@@ -141,10 +149,12 @@ test("Eve can stage immutable attachments and skills without bypassing the workf
   expect(await connection.readFile({ path: instruction.path })).toBe(wireNull);
 });
 
-test("terminal cleanup fences late calls and stale deletion cannot remove a new generation", async () => {
+test("session deletion preserves personal files and workspace deletion fences late calls", async () => {
   const { connection, provider, state, artifact, store, pin } = await fixture();
   const reference = await pin();
   await provider.onSessionEnd(session(), state, { reason: "deleted" });
+  expect((await provider.start(session("other"), undefined, artifact)).state).toEqual(state);
+  expect((await store.delete(state.scope, state.generation, false)).isOk()).toBe(true);
   await expect(provider.resume(session(), artifact, state)).rejects.toBeInstanceOf(
     SandboxSessionGoneError,
   );
@@ -163,7 +173,7 @@ test("terminal cleanup fences late calls and stale deletion cannot remove a new 
   expect(await next.connection.readFile({ path })).toEqual(new Uint8Array(seed.content));
   await provider.onSessionEnd(session(), wireNull, { reason: "expired" });
   await provider.onSessionEnd(session(), next.state, { reason: "expired" });
-  await expect(provider.start(session(), undefined, artifact)).rejects.toThrow();
+  expect((await provider.start(session("other"), undefined, artifact)).state).toEqual(next.state);
 });
 
 test("append replays the recorded result after later edits or reconnect, with no second append", async () => {
@@ -229,7 +239,6 @@ test("unauthorized, steered, cancelled, or mismatched calls fail before executio
   const member = discordAuth({ ...pilot, organizer: false });
   const outsider = { ...organizer, attributes: { ...organizer.attributes, guildId: "other" } };
   for (const caller of [
-    { ...owner, session: session("other").session },
     { ...owner, session: { ...current, auth: { ...current.auth, current: member } } },
     { ...owner, session: { ...current, auth: { ...current.auth, current: outsider } } },
     { ...owner, session: { ...current, auth: { ...current.auth, steeredBy: [member] } } },
@@ -259,7 +268,18 @@ test("an idle connection can resume without losing edits", async () => {
   checked(await runOperation(store, ref, action, tool("idle"), "run"));
   expect(await resumed.readFile({ path })).toEqual(new TextEncoder().encode("seedX"));
   await provider.onSessionEnd(session(), state, { reason: "completed" });
-  await expect(resumed.readFile({ path })).rejects.toThrow();
+  const next = session("other");
+  const moved = discordAuth({
+    ...pilot,
+    parent: "100000000000000099",
+    thread: "100000000000000099",
+  });
+  const reopened = await provider.start(
+    { ...next, session: { ...next.session, auth: { current: moved, initiator: moved } } },
+    undefined,
+    artifact,
+  );
+  expect(await reopened.connection.readFile({ path })).toEqual(new TextEncoder().encode("seedX"));
 });
 
 test("an unconfigured text session never needs a database connection", async () => {

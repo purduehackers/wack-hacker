@@ -5,7 +5,7 @@ import { linear } from "./client.ts";
 
 export const unsuspend_user = defineTool({
   description: "Restore a suspended user's access.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     id: z.string().describe("User UUID to unsuspend"),
   }),

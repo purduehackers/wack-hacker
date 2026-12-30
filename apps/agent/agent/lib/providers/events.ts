@@ -50,7 +50,7 @@ const thread = z.object({
   owner_id: discordId,
 });
 const slug = z.string().trim().toLowerCase().refine(isEventSlug);
-const access = { risk: "write", confirm: "self" } as const;
+const access = { risk: "write" } as const;
 const requires = ["DISCORD_BOT_TOKEN", "DISCORD_BOT_CLIENT_ID", "REDIS_URL"];
 const failed = {
   error:
@@ -61,13 +61,7 @@ function context(ctx: ToolContext) {
   const auth = ctx.session.auth.current;
   const config = policySettings.safeParse(process.env).data;
   const bot = process.env.DISCORD_BOT_CLIENT_ID;
-  if (
-    !auth ||
-    !bot ||
-    !config ||
-    !includesChannel(config.DISCORD_CHANNEL_IDS, channelId) ||
-    config.ORGANIZER_CHANNEL_IDS.includes(channelId)
-  )
+  if (!auth || !bot || !config || !includesChannel(config.DISCORD_CHANNEL_IDS, channelId))
     return Result.err(failed);
   const renew = async () =>
     !ctx.abortSignal.aborted && recheckCapability(auth, "organization.write");

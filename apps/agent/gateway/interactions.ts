@@ -7,6 +7,7 @@ import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../lib/access.ts";
+import { approvalMatches, permits } from "../lib/policy.ts";
 import { approval, type Approval, decision } from "../lib/wire.ts";
 import { executeEffect } from "./effects.ts";
 import type { Ledger } from "./ledger.ts";
@@ -93,7 +94,7 @@ export class Interactions {
 
   #enabled(job: Running, capability?: Approval["capability"]) {
     if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return false;
-    return capability === "public.create" || job.organizer;
+    return permits(job.organizer, capability === "public.create" ? "public" : "organizers");
   }
 
   async #save(job: Running, before: string | undefined, after: Card) {
@@ -277,7 +278,7 @@ export class Interactions {
     const actor = button.user.id;
     if (
       !eligible(record, button, this.#now()) ||
-      (actor === job.owner) !== (record.review === "requester") ||
+      !approvalMatches(actor === job.owner, record.review === "second-party") ||
       this.#submitting.has(source)
     )
       return false;
@@ -312,7 +313,7 @@ export class Interactions {
       parent,
       thread,
       organizer,
-      staff: job.staff,
+
       action: "respond",
       actor,
       id,

@@ -16,7 +16,6 @@ import { pilot, usePolicyFixture } from "./policy-fixture.ts";
 usePolicyFixture();
 beforeEach(() => {
   delete process.env.CMS_MCP_TOKEN;
-  process.env.ORGANIZER_CHANNEL_IDS = "";
 });
 
 const current = discordAuth({ ...pilot, organizer: false });

@@ -5,7 +5,7 @@ import { sentry, sentryCall, sentryOrg } from "./client.ts";
 
 export const add_team_member = defineTool({
   description: "Add an organization member to a Sentry team.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     member_id: z.string().describe("Organization member ID"),
     team_slug: z.string().describe("Team slug"),

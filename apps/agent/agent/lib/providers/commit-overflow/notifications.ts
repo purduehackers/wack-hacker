@@ -6,7 +6,7 @@ import { toolContext } from "./context.ts";
 export const get_notifications = defineDomainTool({
   description: "Check my Commit Overflow daily reminder preference.",
   input: z.strictObject({}),
-  access: { risk: "read", minRole: "public" },
+  access: { risk: "read" },
   requires: "REDIS_URL",
   async execute(_input, ctx) {
     const c = toolContext(ctx);
@@ -18,7 +18,7 @@ export const get_notifications = defineDomainTool({
 export const set_notifications = defineDomainTool({
   description: "Enable or mute my own daily Commit Overflow reminders.",
   input: z.strictObject({ enabled: z.boolean() }),
-  access: { risk: "write", minRole: "public" },
+  access: { risk: "write" },
   requires: "REDIS_URL",
   async execute({ enabled }, ctx) {
     const c = toolContext(ctx);

@@ -10,7 +10,12 @@ import { toSandbox } from "./boundary.ts";
 import { authorized, denied, runOperation, type PinnedWorkspace } from "./effects.ts";
 import { workspaceStore } from "./environment.ts";
 import { InvalidInput } from "./failure.ts";
-import { commandResultSchema, writeResultSchema, workspaceScope } from "./operation.ts";
+import {
+  commandResultSchema,
+  writeResultSchema,
+  workspaceOwner,
+  workspaceScope,
+} from "./operation.ts";
 import type { WorkspaceFileInput } from "./workflow-steps.ts";
 
 function invalid(issue: string) {
@@ -32,7 +37,7 @@ export async function resolveWorkspace(ctx: WorkflowStepToolContext): Promise<Pi
   if (!["bash", "write_file"].includes(ctx.toolName) || !(await allowed(ctx)))
     return toSandbox(Result.err(denied()));
   await ctx.getSandbox();
-  return toSandbox(await workspaceStore().reference(workspaceScope(ctx.session.id)));
+  return toSandbox(await workspaceStore().reference(workspaceScope(workspaceOwner(ctx.session))));
 }
 
 /** Always return the recorded command output to the workflow, even after a lost commit response. */

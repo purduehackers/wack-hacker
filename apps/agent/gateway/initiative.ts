@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 
+import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { includesChannel } from "@wack/discord/ids.ts";
 import type { LanguageModel } from "ai";
 import { Result } from "better-result";
@@ -16,9 +17,9 @@ import {
 } from "discord.js";
 import { z } from "zod";
 
-import { guildId, organizerAudience, organizerRole } from "../lib/access.ts";
+import { guildId, organizerRole } from "../lib/access.ts";
 import { database } from "../lib/database.ts";
-import { channelPolicy, discordId, type ChannelPolicy } from "../lib/policy.ts";
+import { decide, channelPolicy, discordId, type ChannelPolicy } from "../lib/policy.ts";
 import { routineLeaseMs, RoutineStore, type Claim } from "../lib/routine-store.ts";
 import {
   authorized,
@@ -105,7 +106,7 @@ export async function budget(
 async function destination(
   client: Client<true>,
   job: Pick<Occurrence, "destinationId" | "speakerId">,
-  internal: boolean,
+  requireOrganizer: boolean,
 ) {
   const result = await Result.tryPromise(async () => {
     const room = await client.channels.fetch(job.destinationId, { force: true });
@@ -115,29 +116,11 @@ async function destination(
       room.guildId !== guildId
     )
       return "unavailable" as const;
-    const directory = await room.guild.roles.fetch();
+    await room.guild.roles.fetch();
     const bot = await room.guild.members.fetch({ user: client.user.id, force: true });
     const canView = PermissionFlagsBits.ViewChannel;
-    if (
-      bot.id !== client.user.id ||
-      !room.permissionsFor(bot).has(permissions) ||
-      room.permissionsFor(room.guild.roles.everyone).has(canView) === internal
-    )
+    if (bot.id !== client.user.id || !room.permissionsFor(bot).has(permissions))
       return "unavailable" as const;
-    if (internal) {
-      const rules = room.permissionOverwrites.cache.map((entry) => ({
-        id: entry.id,
-        type: entry.type,
-        allow: entry.allow.bitfield,
-        deny: entry.deny.bitfield,
-      }));
-      const guildRoles = directory.map((role) => ({
-        id: role.id,
-        permissions: role.permissions.bitfield,
-        ...(role.tags?.botId && { tags: { bot_id: role.tags.botId } }),
-      }));
-      if (!organizerAudience(rules, guildRoles, bot.id, room.id)) return "unavailable" as const;
-    }
     if (job.speakerId) {
       const author = await room.guild.members.fetch({ user: job.speakerId, force: true });
       if (
@@ -145,7 +128,13 @@ async function destination(
         author.pending ||
         author.user?.bot ||
         !room.permissionsFor(author).has(canView) ||
-        (internal && !author.roles.cache.has(organizerRole))
+        (requireOrganizer &&
+          decide(
+            author.roles.cache.has(organizerRole) || author.roles.cache.has(DISCORD_IDS.roles.ADMIN)
+              ? "organizer"
+              : "member",
+            "team",
+          ) !== "allow")
       )
         return "unavailable" as const;
     }
@@ -277,8 +266,6 @@ export class Initiative {
   #live(parent: string) {
     return (
       includesChannel(this.#config.DISCORD_CHANNEL_IDS, parent) &&
-      this.#config.ORGANIZER_CHANNEL_IDS.includes(parent) ===
-        (this.#policy(parent).environment === "organizer") &&
       this.#client.user.id === this.#config.DISCORD_BOT_CLIENT_ID
     );
   }
@@ -327,12 +314,7 @@ export class Initiative {
       return;
     const policy = this.#policy(destinationId);
     if (
-      policy.environment !== "organizer" ||
       policy.initiative !== "assist" ||
-      !policy.capabilities.includes("organization.draft") ||
-      !policy.capabilities.includes("organization.read") ||
-      !policy.capabilities.includes("public.read") ||
-      !policy.capabilities.includes("public.create") ||
       !(await budget(this.#ledger, { destinationId }, policy, now)) ||
       !(await this.#ledger.renew()) ||
       !(await store.providerCheck(destinationId, now, notified))
@@ -434,7 +416,7 @@ export class Initiative {
 
   /** The normal recovery heartbeat also picks up occurrences enqueued by Eve. */
   async sweep() {
-    if (this.#busy || this.#now() < this.#next || !Object.keys(this.#plans()).length) return;
+    if (this.#busy || this.#now() < this.#next) return;
     this.#busy = true;
     this.#next = this.#now() + 10_000;
     const result = await Result.tryPromise(async () => {
@@ -455,23 +437,22 @@ export class Initiative {
   async #run(store: RoutineStore, job: Claim) {
     const policy = this.#policy(job.destinationId);
     if (!this.#current(job)) return store.advance(job, "cancelled", this.#now(), "policy changed");
-    if (!(await budget(this.#ledger, job, policy, this.#now())))
+    if (job.routineId !== "reminder" && !(await budget(this.#ledger, job, policy, this.#now())))
       return store.advance(job, "skipped", this.#now(), "participation limit");
     if (!(await store.advance(job, "investigating", this.#now()))) return false;
-    const room = await destination(this.#client, job, policy.environment === "organizer");
+    const room = await destination(this.#client, job, job.routineId === "reminder");
     if (room === "unavailable")
       return store.advance(job, "cancelled", this.#now(), "access revoked");
     const evidence = await this.#evidence(room, job);
     if (!evidence.text) return store.advance(job, "skipped", this.#now(), "no longer needed");
     if (!this.#current(job)) return store.advance(job, "cancelled", this.#now(), "policy changed");
     let content = evidence.research ?? evidence.text;
-    if (evidence.prompt && job.routineId === "reminder" && policy.environment === "organizer")
+    if (evidence.prompt && job.routineId === "reminder")
       content = await scheduledText(evidence.text, job.scheduledAt, this.#model, evidence.research);
     if (job.routineId === "unanswered-help" && !evidence.research) {
       const prepared = await assistance(
         evidence.text,
         evidence.discussion ?? "",
-        policy.environment === "organizer",
         this.#model,
         policy.initiative === "suggest",
       );
@@ -487,7 +468,7 @@ export class Initiative {
 
   async #submit(store: RoutineStore, job: Claim, evidence: Evidence, content: string) {
     if (!this.#current(job)) return store.advance(job, "cancelled", this.#now(), "policy changed");
-    const internal = this.#policy(job.destinationId).environment === "organizer";
+    const internal = job.routineId === "reminder";
     const room = await destination(this.#client, job, internal);
     if (room === "unavailable" || !(await this.#ledger.renew()))
       return store.advance(job, "cancelled", this.#now(), "access revoked");
@@ -501,7 +482,10 @@ export class Initiative {
     )
       return store.advance(job, "skipped", this.#now(), "evidence changed");
     if (!this.#current(job)) return store.advance(job, "cancelled", this.#now(), "policy changed");
-    if (!(await budget(this.#ledger, job, this.#policy(job.destinationId), this.#now(), true)))
+    if (
+      job.routineId !== "reminder" &&
+      !(await budget(this.#ledger, job, this.#policy(job.destinationId), this.#now(), true))
+    )
       return store.advance(job, "skipped", this.#now(), "participation limit");
     const submittedAt = this.#now();
     if (!(await store.advance(job, "submitted", submittedAt))) return false;

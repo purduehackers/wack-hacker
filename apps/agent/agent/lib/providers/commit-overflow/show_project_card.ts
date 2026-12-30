@@ -12,7 +12,7 @@ import { readProfile } from "./site.ts";
 export const show_project_card = defineTool({
   description:
     "Show a member's Commit Overflow profile card as a Discord embed under the reply: total commits, commit days, and current and longest streaks.",
-  access: { risk: "read", minRole: "public" },
+  access: { risk: "read" },
   requires: ["COMMIT_OVERFLOW_SECRET", "DISCORD_BOT_TOKEN"],
   input: z.strictObject({ member: pfpInputSchema.shape.member }),
   execute: ({ member }, ctx) =>

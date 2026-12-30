@@ -6,7 +6,7 @@ import { TEAM } from "./constants.ts";
 
 export const remove_project_member = defineTool({
   description: "Remove a member from a project.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     project_id_or_name: z.string(),
     uid: z.string(),

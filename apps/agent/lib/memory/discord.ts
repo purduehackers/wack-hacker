@@ -1,6 +1,5 @@
 /** @fileoverview Revalidate the source at recall and delivery, including edits made while Wack was offline. */
 
-import { includesChannel } from "@wack/discord/ids.ts";
 import { Result } from "better-result";
 import type { Client } from "discord.js";
 import { z } from "zod";
@@ -11,37 +10,13 @@ import {
   discordRead,
   type DiscordReader,
   guildId,
-  organizerAudience,
-  organizerRole,
   parentChannel,
   recheckCapability,
-  roles,
 } from "../access.ts";
 import { historyAccess } from "../history.ts";
 import type { SourceCheck } from "../memory.ts";
-import { channelIds, discordId, channelPolicy } from "../policy.ts";
+import { discordId, participates } from "../policy.ts";
 import type { Subject } from "../wire.ts";
-
-async function equivalent(destination: string, parent: string, read: DiscordReader) {
-  if (parent === destination) return true;
-  const [from, to] = await Promise.all(
-    [parent, destination].map(
-      async (id) => parentChannel.safeParse(await read("/channels/" + id)).data,
-    ),
-  );
-  if (!from || !to || from.id !== parent || to.id !== destination) return false;
-  const flags = (1n << 10n) | (1n << 16n);
-  const viewers = (entries: typeof from.permission_overwrites) =>
-    entries
-      .filter((e) => e.id !== process.env.DISCORD_BOT_CLIENT_ID && (e.allow | e.deny) & flags)
-      .map((e) => [e.type, e.id, e.allow & flags, e.deny & flags].join("/"))
-      .sort()
-      .join(",");
-  return (
-    from.permission_overwrites.some((e) => e.id === organizerRole && !!(e.allow & 1024n)) &&
-    viewers(from.permission_overwrites) === viewers(to.permission_overwrites)
-  );
-}
 
 // Only original messages and replies can supply evidence. A forward has a different author.
 const message = z.object({
@@ -105,54 +80,24 @@ async function publicSibling(parent: string, channel: string, read: DiscordReade
   return source?.parent_id === parent && source.id === channel;
 }
 
-/** Verify the destination class independently of any individual caller's authority. */
+/** The schedule uses the bot's access. Recall checks the requester's access to the originals again. */
 export async function audienceCheck(parent: string, read: DiscordReader = discordRead) {
-  const restricted = channelIds.safeParse(process.env.ORGANIZER_CHANNEL_IDS ?? "").data;
-  const allowed =
-    process.env.DISCORD_CHANNEL_IDS === undefined
-      ? [parent]
-      : channelIds.safeParse(process.env.DISCORD_CHANNEL_IDS).data;
   const expected = discordId.safeParse(process.env.DISCORD_BOT_CLIENT_ID).data;
-  if (!expected || !restricted || !allowed || !includesChannel(allowed, parent)) return false;
-  const [identity, room, permissions] = await Promise.all([
-    read("/users/@me"),
-    read("/channels/" + parent),
-    read("/guilds/" + guildId + "/roles"),
-  ]);
-  const source = parentChannel.safeParse(room).data;
-  const guildRoles = roles.safeParse(permissions).data;
-  if (botIdentity.safeParse(identity).data?.id !== expected || source?.id !== parent || !guildRoles)
-    return false;
-  const entries = source.permission_overwrites;
-  if (restricted.includes(parent)) return organizerAudience(entries, guildRoles, expected, parent);
-  const everyone = guildRoles.find((entry) => entry.id === guildId);
-  if (!everyone) return false;
-  const overwrite = entries.find((entry) => entry.id === guildId && entry.type === 0);
-  const flags = (everyone.permissions & ~(overwrite?.deny ?? 0n)) | (overwrite?.allow ?? 0n);
-  const required = (1n << 10n) | (1n << 16n);
-  return (flags & required) === required;
+  if (!expected || !participates(parent)) return false;
+  const [identity, room] = await Promise.all([read("/users/@me"), read("/channels/" + parent)]);
+  return (
+    botIdentity.safeParse(identity).data?.id === expected &&
+    parentChannel.safeParse(room).data?.id === parent
+  );
 }
 
 /** A routine has no human principal. Check the source audience afresh for each pass. */
-export function scheduledSourceCheck(
-  read: DiscordReader = discordRead,
-  anchor?: string,
-): SourceCheck {
+export function scheduledSourceCheck(read: DiscordReader = discordRead): SourceCheck {
   const permissions = new Map<string, Promise<boolean>>();
   return async (ref) => {
     const parent = discordId.safeParse(ref.parent).data;
     if (!parent) return false;
-    const check =
-      permissions.get(parent) ??
-      (async () => {
-        if (!(await audienceCheck(parent, read))) return false;
-        return (
-          !anchor ||
-          parent === anchor ||
-          (channelPolicy(parent).environment === "organizer" &&
-            (await equivalent(anchor, parent, read)))
-        );
-      })();
+    const check = permissions.get(parent) ?? audienceCheck(parent, read);
     permissions.set(parent, check);
     const result = await Result.tryPromise(() => check);
     return Result.isOk(result) && result.value && originalMessage(ref, read);

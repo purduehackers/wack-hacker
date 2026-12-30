@@ -1,8 +1,10 @@
 /** @fileoverview The requester determines evidence access. Actions have separate grants. */
 
 import { Engine, module as rules } from "@rayhanadev/verdex";
+import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { includesChannel } from "@wack/discord/ids.ts";
 import { discordId, channelIds } from "@wack/discord/ids.ts";
+import { guildId, organizerRole, projectServices } from "@wack/discord/members.ts";
 import { Result } from "better-result";
 import { z } from "zod";
 
@@ -27,10 +29,6 @@ const policy = z.strictObject({
   initiative: z.enum(["off", "observe", "suggest", "assist"]),
   memory: z.enum(["ephemeral", "review", "project"]),
   projectScope: z.enum(["thread", "parent"]).optional(),
-  capabilities: z
-    .array(capability)
-    .refine((values) => values.length === new Set(values).size)
-    .default(["public.read", "public.create"]),
   cooldownSeconds: z.int().nonnegative(),
   dailyBudget: z.int().nonnegative(),
 });
@@ -41,39 +39,97 @@ export type Principal =
 const audience = z.enum(["public", "organizers"]);
 export type Audience = z.output<typeof audience>;
 
-const role = z.enum(["member", "organizer", "admin"]);
+const role = z.enum(["member", "organizer", "admin", "routine"]);
 const resource = z.enum(["public", "personal", "team", "admin"]);
-const approval = z.enum(["allow", "ask_requester", "ask_second_organizer", "ask_second_admin"]);
-const input = z.strictObject({ role, resource, approval, target: z.boolean() });
+const effect = z.enum([
+  "read",
+  "write",
+  "communication",
+  "destructive",
+  "membership",
+  "dns",
+  "blast",
+]);
+const input = z.strictObject({ role, resource, effect, target: z.boolean() });
 type Role = z.output<typeof role>;
 type Resource = z.output<typeof resource>;
-type Approval = z.output<typeof approval>;
+type Effect = z.output<typeof effect>;
 const grants = {
   member: ["public", "personal"],
   organizer: ["public", "personal", "team"],
   admin: ["public", "personal", "team", "admin"],
+  routine: ["public"],
 } satisfies Record<Role, Resource[]>;
-const access = new Engine().add(
-  rules("access", { input })
-    .default("decision", "deny")
-    .complete("decision", ({ input: request }) => {
-      return request.target && grants[request.role].some((value) => value === request.resource)
-        ? request.approval
-        : "deny";
-    }),
-);
 
-/** The caller supplies a verified role and the adapter supplies ownership and effect. */
-export function decide(
-  actor: Role,
-  scope: Resource,
-  approvalRule: Approval = "allow",
-  target = true,
-) {
+/** Both the durable receipt and the live decision use these same effect facts. */
+const independent = (op: Effect) => op === "destructive" || op === "membership" || op === "blast";
+const access = new Engine()
+  .add(
+    rules("access", { input })
+      .default("decision", "deny")
+      .complete("decision", ({ input: op }) => {
+        const admin = op.resource === "admin" || op.effect === "membership" || op.effect === "dns";
+        const needed = admin ? "admin" : op.effect === "blast" ? "team" : op.resource;
+        if (!op.target || !grants[op.role].some((value) => value === needed)) return "deny";
+        if (op.effect === "read") return "allow";
+        if (op.role === "routine") return "deny";
+        if (independent(op.effect)) return admin ? "ask_second_admin" : "ask_second_organizer";
+        return "ask_requester";
+      }),
+  )
+  .add(
+    rules("change", { input: z.strictObject({ effect }) })
+      .default("risk", "high-impact")
+      .complete("risk", ({ input: op }) =>
+        independent(op.effect)
+          ? "high-impact"
+          : op.effect === "communication"
+            ? "communication"
+            : "write",
+      ),
+  )
+  .add(
+    rules("roleTarget", { input: z.strictObject({ id: discordId }) })
+      .default("valid", false)
+      .complete(
+        "valid",
+        ({ input: target }) =>
+          ![guildId, organizerRole, projectServices, DISCORD_IDS.roles.ADMIN].some(
+            (id) => id === target.id,
+          ),
+      ),
+  )
+  .add(
+    rules("approval", { input: z.strictObject({ same: z.boolean(), independent: z.boolean() }) })
+      .default("valid", false)
+      .complete("valid", ({ input: approval }) => approval.same !== approval.independent),
+  );
+
+/** The adapter describes the actual effect. It cannot select its approver. */
+export function decide(actor: Role, scope: Resource, operation: Effect = "read", target = true) {
   const result = access.evaluate("access.decision", {
-    input: { role: actor, resource: scope, approval: approvalRule, target },
+    input: { role: actor, resource: scope, effect: operation, target },
   });
   return result.ok && result.decision.defined ? result.decision.result : "deny";
+}
+
+/** Serialize the policy for an eligible caller. Execution still checks the live actor. */
+export function actionRisk(operation: Exclude<Effect, "read">) {
+  const checked = access.evaluate("change.risk", { input: { effect: operation } });
+  const risk = checked.ok && checked.decision.defined ? checked.decision.result : undefined;
+  return risk === "write" || risk === "communication" ? risk : "high-impact";
+}
+
+/** The bot never manages its own trust anchors or service roles. */
+export function allowedRole(id: string) {
+  const checked = access.evaluate("roleTarget.valid", { input: { id } });
+  return checked.ok && checked.decision.defined && checked.decision.result;
+}
+
+/** Approval identity is independent of the provider and must survive a restart. */
+export function approvalMatches(same: boolean, independent: boolean) {
+  const checked = access.evaluate("approval.valid", { input: { same, independent } });
+  return checked.ok && checked.decision.defined && checked.decision.result;
 }
 
 /** Discovery and replies follow the same role. */
@@ -89,12 +145,19 @@ export const channelPolicies = z
     const parsed = Result.try((): unknown => JSON.parse(raw));
     return Result.isOk(parsed) ? parsed.value : raw;
   })
-  .pipe(z.record(discordId, policy));
+  .pipe(
+    z.record(
+      discordId,
+      z.preprocess((entry) => {
+        if (!(entry instanceof Object) || !Object.hasOwn(entry, "capabilities")) return entry;
+        return Object.fromEntries(Object.entries(entry).filter(([key]) => key !== "capabilities"));
+      }, policy),
+    ),
+  );
 
 export const policySettings = z
   .object({
     DISCORD_CHANNEL_IDS: channelIds.refine((ids) => ids.length > 0).default(["*"]),
-    ORGANIZER_CHANNEL_IDS: channelIds.default([]),
     WACK_CHANNEL_POLICY: channelPolicies.optional(),
   })
   .refine(
@@ -110,7 +173,6 @@ export const policySettings = z
 
 interface PolicySettings {
   DISCORD_CHANNEL_IDS: readonly string[];
-  ORGANIZER_CHANNEL_IDS: readonly string[];
   WACK_CHANNEL_POLICY?: z.output<typeof channelPolicies> | undefined;
 }
 
@@ -118,20 +180,17 @@ interface PolicySettings {
 export function channelPolicy(
   parent: string,
   settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
-  _legacy = false,
 ): ChannelPolicy {
   const defaults: ChannelPolicy = {
     environment: "community",
     initiative: "off",
     memory: "ephemeral",
-    capabilities: [],
     cooldownSeconds: 0,
     dailyBudget: 0,
   };
   if (!settings || !includesChannel(settings.DISCORD_CHANNEL_IDS, parent)) return defaults;
   return {
     ...defaults,
-    capabilities: ["public.read", "public.create"],
     ...settings.WACK_CHANNEL_POLICY?.[parent],
   };
 }
@@ -147,8 +206,6 @@ export function participates(
 interface Scope {
   principal: Principal;
   organizer?: boolean;
-  audience: Audience;
-  channel: ChannelPolicy;
   workflow: readonly Capability[];
   provider: readonly Capability[];
 }
@@ -168,23 +225,21 @@ const resources = {
 
 /** A scheduled responsibility has a fixed public grant and cannot inherit a speaker. */
 export function effectiveCapabilities(scope: Scope): Capability[] {
-  const { principal, channel } = scope;
+  const { principal } = scope;
   return capability.options.filter((name) => {
     if (!scope.workflow.includes(name) || !scope.provider.includes(name)) return false;
     if (principal.kind === "routine")
       return (
-        channel.capabilities.includes(name) &&
+        decide("routine", resources[name]) === "allow" &&
         (name === "public.read" || name === "public.create") &&
         !!principal.routineId &&
-        !!principal.occurrenceId &&
-        ["suggest", "assist"].includes(channel.initiative) &&
-        channel.dailyBudget > 0
+        !!principal.occurrenceId
       );
     return (
       decide(
         scope.organizer ? "organizer" : "member",
         resources[name],
-        "allow",
+        "read",
         discordId.safeParse(principal.userId).success,
       ) === "allow"
     );

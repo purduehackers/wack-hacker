@@ -29,6 +29,7 @@ import {
 } from "../../lib/memory/changes.ts";
 import { restSourceCheck } from "../../lib/memory/discord.ts";
 import { review } from "../../lib/memory/store.ts";
+import { actionRisk } from "../../lib/policy.ts";
 import { type Decision, subject, type Subject } from "../../lib/wire.ts";
 
 const closed = "closed";
@@ -56,7 +57,7 @@ function request(
     destination: scope.thread,
     provider: "memory",
     tool: "review_memory",
-    risk: "write",
+    risk: actionRisk("write"),
     revision: hit.revision,
     args: boundChange(hit, decision),
   };

@@ -427,9 +427,8 @@ test("an organizer can open and cite another room from public until their role i
     ),
   ).toBe(true);
 
-  process.env.ORGANIZER_CHANNEL_IDS = "";
   process.env.WACK_CHANNEL_POLICY = "{}";
-  const actor = discordAuth({ ...pilot, organizer: false, staff: true });
+  const actor = discordAuth({ ...pilot, organizer: true });
   const shared = { current: actor, initiator: actor };
   const signal = AbortSignal.timeout(1000);
   const targeted = { question: query.question, lead: { channel: privateRoom, text: "irons" } };

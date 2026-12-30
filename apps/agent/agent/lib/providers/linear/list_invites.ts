@@ -5,7 +5,7 @@ import { linear } from "./client.ts";
 
 export const list_invites = defineTool({
   description: "List all pending workspace invites with email, role, who sent it, and expiry date.",
-  access: { risk: "read", minRole: "admin" },
+  access: { risk: "read", resource: "admin" },
   input: z.strictObject({}),
   execute: async () => {
     const r = await linear.organizationInvites();

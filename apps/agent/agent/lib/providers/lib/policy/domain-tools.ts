@@ -1,17 +1,11 @@
 import type { ToolDefinition } from "eve/tools";
 import type { z } from "zod";
 
-interface CapabilityDescriptor {
-  risk: "read" | "write" | "destructive";
-  minRole: "public" | "organizer" | "admin";
-  confirmation: "none" | "self" | "second-party";
+export interface DomainAccessDescriptor {
+  readonly risk: "read" | "write" | "destructive" | "membership";
+  readonly resource?: "admin";
+  readonly reason?: string;
 }
-
-export type DomainAccessDescriptor = Pick<CapabilityDescriptor, "risk"> &
-  Partial<Pick<CapabilityDescriptor, "minRole">> & {
-    readonly confirm?: CapabilityDescriptor["confirmation"];
-    readonly reason?: string;
-  };
 
 /** Eve adds this provider operation to its catalog after the policy check. */
 export type DomainToolSpec<I extends z.ZodType = z.ZodType, O = unknown> = Pick<

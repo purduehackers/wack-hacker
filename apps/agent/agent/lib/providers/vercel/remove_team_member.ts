@@ -6,7 +6,7 @@ import { TEAM } from "./constants.ts";
 
 export const remove_team_member = defineTool({
   description: "Remove a member from the active team.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({ uid: z.string(), newDefaultTeamId: z.string().optional() }),
   execute: async ({ uid, newDefaultTeamId }) => {
     const result = await vercel().teams.removeTeamMember({

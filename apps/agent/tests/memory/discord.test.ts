@@ -262,7 +262,7 @@ test("sibling evidence needs a verified public thread of the source parent", asy
   }
 });
 
-test("consolidation checks the bot and parent audience once per pass, without a member role", async () => {
+test("consolidation checks the bot and source parent once per pass, without a member role", async () => {
   await using box = fixture();
   configure(parent, false, true);
   const check = box.scheduled();
@@ -275,21 +275,16 @@ test("consolidation checks the bot and parent audience once per pass, without a 
   expect(await box.scheduled()({ ...item, parent })).toBe(false);
   box.auth.child.parent_id = parent;
   box.auth.overwrites.push({ id: author, type: 1, allow: view, deny: "0" });
-  expect(await box.scheduled()({ ...item, parent })).toBe(false);
+  expect(await box.scheduled()({ ...item, parent })).toBe(true);
   box.auth.overwrites.pop();
   box.auth.responses.set("/users/@me", { id: requester, bot: true });
   expect(await box.scheduled()({ ...item, parent })).toBe(false);
 });
 
-test("public schedules require public visibility and history access", async () => {
+test("consolidation can verify an original in either channel and stops after deletion", async () => {
   await using box = fixture();
   configure(parent, true, true);
-  expect(await box.scheduled()({ ...item, parent })).toBe(false);
-  const everyone = box.auth.overwrites.find((entry) => entry.id === guildId);
-  if (!everyone) return panic("Missing everyone role");
-  everyone.deny = "0";
-  everyone.allow = view;
   expect(await box.scheduled()({ ...item, parent })).toBe(true);
-  everyone.deny = history;
+  box.auth.responses.delete("/channels/" + item.channel + "/messages/" + item.source);
   expect(await box.scheduled()({ ...item, parent })).toBe(false);
 });

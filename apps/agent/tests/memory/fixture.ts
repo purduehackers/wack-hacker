@@ -18,7 +18,6 @@ afterEach(() => {
 export function configure(parent: string, project = false, shared = false) {
   const values = {
     DISCORD_CHANNEL_IDS: parent,
-    ORGANIZER_CHANNEL_IDS: project ? "" : parent,
     WACK_CHANNEL_POLICY: JSON.stringify({
       [parent]: {
         environment: project ? "project" : "organizer",

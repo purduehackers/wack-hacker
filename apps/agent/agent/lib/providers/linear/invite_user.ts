@@ -7,7 +7,7 @@ import { INVITE_ROLE } from "./constants.ts";
 export const invite_user = defineTool({
   description:
     "Send a workspace invite by email. Role can be admin, member (default), or guest. Guest users only see teams they're explicitly added to.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     email: z.email().describe("Email address to invite"),
     role: z

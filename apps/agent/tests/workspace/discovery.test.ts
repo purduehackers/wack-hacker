@@ -62,7 +62,6 @@ test("both tools require a matching principal, an allowed workspace and durable 
       expect(await select(context(organizer))).toBe(wireNull);
     }
     process.env.TURSO_DATABASE_URL = "libsql://workspace.invalid";
-    process.env.ORGANIZER_CHANNEL_IDS = "";
     const project = context(member);
     const same = {
       ...project,

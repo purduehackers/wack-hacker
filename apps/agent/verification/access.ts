@@ -22,15 +22,6 @@ function trace(staff: boolean, room: boolean, internal: boolean, change?: "Revok
   const grants = effectiveCapabilities({
     principal: { kind: "member", userId: "100000000000000001" },
     organizer: staff,
-    audience: room ? "organizers" : "public",
-    channel: {
-      environment: room ? "organizer" : "community",
-      initiative: "off",
-      memory: "ephemeral",
-      capabilities: room ? capability.options : ["public.read"],
-      cooldownSeconds: 0,
-      dailyBudget: 0,
-    },
     workflow: capability.options,
     provider: capability.options,
   });

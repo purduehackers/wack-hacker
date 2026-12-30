@@ -42,7 +42,6 @@ const policy: ChannelPolicy = {
   environment: "organizer",
   initiative: "assist",
   memory: "review",
-  capabilities: capability.options,
   cooldownSeconds: 60,
   dailyBudget: 2,
 };
@@ -53,7 +52,7 @@ function configure(overrides: Partial<ChannelPolicy> = {}) {
 
 test("changing channel metadata never changes role grants", () => {
   const member = discordAuth({ ...pilot, organizer: false });
-  const publicGrants: ChannelPolicy["capabilities"] = [
+  const publicGrants: ReturnType<typeof capabilities> = [
     "public.read",
     "public.create",
     "history.search",
@@ -62,11 +61,11 @@ test("changing channel metadata never changes role grants", () => {
     "memory.propose",
   ];
   for (const environment of ["social", "help", "project", "organizer", "community"] as const) {
-    configure({ environment, capabilities: [] });
+    configure({ environment });
     expect(capabilities(organizer)).toEqual(capability.options);
     expect(capabilities(member)).toEqual(publicGrants);
   }
-  expect(channelPolicy(other).capabilities).toEqual([]);
+  expect(channelPolicy(other).initiative).toBe("off");
 });
 
 test("invalid, unknown or unscoped pilot settings fail closed", () => {
@@ -74,27 +73,19 @@ test("invalid, unknown or unscoped pilot settings fail closed", () => {
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_BOT_TOKEN: "fake",
     DISCORD_CHANNEL_IDS: parent,
-    ORGANIZER_CHANNEL_IDS: parent,
     EVE_SERVICE_URL: "https://example.org",
     AGENT_INGRESS_SECRET: "s".repeat(32),
     REDIS_URL: "redis://127.0.0.1",
     WACK_CHANNEL_POLICY: JSON.stringify({ [parent]: policy }),
   };
   expect(settings.safeParse(env).data?.WACK_CHANNEL_POLICY?.[parent]).toEqual(policy);
-  expect(settings.safeParse({ ...env, ORGANIZER_CHANNEL_IDS: other }).success).toBe(true);
-  expect(settings.safeParse({ ...env, ORGANIZER_CHANNEL_IDS: "" }).success).toBe(true);
   for (const raw of [
     "invalid",
     "[]",
     JSON.stringify({ notAnId: policy }),
-    ...[
-      { dailyBudget: -1 },
-      { cooldownSeconds: 1.5 },
-      { capabilities: ["organization.delete"] },
-      { capabilities: ["public.read", "public.read"] },
-      { write: true },
-      { initiative: "auto" },
-    ].map((override) => JSON.stringify({ [parent]: { ...policy, ...override } })),
+    ...[{ dailyBudget: -1 }, { cooldownSeconds: 1.5 }, { write: true }, { initiative: "auto" }].map(
+      (override) => JSON.stringify({ [parent]: { ...policy, ...override } }),
+    ),
   ]) {
     process.env.WACK_CHANNEL_POLICY = raw;
     expect(settings.safeParse({ ...env, WACK_CHANNEL_POLICY: raw }).success).toBe(false);
@@ -105,8 +96,6 @@ test("invalid, unknown or unscoped pilot settings fail closed", () => {
 test("workflow, provider, routine and personal limits survive room changes", () => {
   const base = {
     organizer: true,
-    audience: "public" as const,
-    channel: policy,
     workflow: capability.options,
     provider: capability.options,
   };
@@ -128,13 +117,15 @@ test("workflow, provider, routine and personal limits survive room changes", () 
   expect(
     effectiveCapabilities({
       ...base,
-      principal: routine,
-      channel: { ...policy, initiative: "off" },
+      principal: { ...routine, occurrenceId: "" },
     }),
   ).toEqual([]);
-  expect(decide("admin", "personal", "allow", false)).toBe("deny");
+  expect(decide("admin", "personal", "read", false)).toBe("deny");
   expect(decide("organizer", "admin")).toBe("deny");
-  expect(decide("admin", "admin", "ask_second_admin")).toBe("ask_second_admin");
+  expect(decide("admin", "admin", "membership")).toBe("ask_second_admin");
+  expect(decide("organizer", "team", "dns")).toBe("deny");
+  expect(decide("admin", "team", "dns")).toBe("ask_requester");
+  expect(decide("organizer", "team", "blast")).toBe("ask_second_organizer");
 });
 
 const rolesPath = "/guilds/" + guildId + "/roles";
@@ -318,7 +309,7 @@ test("an unavailable permission check blocks the virtual workspace before and af
 
 test("native Eve approval hooks bind the qualified name and reject extra arguments and stale authority", async () => {
   const ctx = context(discordAuth({ ...pilot, organizer: false }));
-  configure({ capabilities: ["public.read"] });
+  configure();
   const scheduled = { ...ctx, session: { ...ctx.session, schedule: { definition: "weekly" } } };
   expect(await dynamicEvaluate(cms)(scheduled)).toBe(wireNull);
   const publicRead = await dynamicEvaluate(cms)(ctx);
@@ -329,7 +320,7 @@ test("native Eve approval hooks bind the qualified name and reject extra argumen
   expect(await check({ ...call, toolInput: { locale: "all" } })).toBe("denied");
   expect(await check({ ...call, toolName: "cms__updateEvents" })).toBe("denied");
   expect(await check({ ...call, abortSignal: AbortSignal.abort() })).toBe("denied");
-  configure({ capabilities: [] });
+  configure();
   expect(await check(call)).toBe("approved");
   configure();
   delete process.env.CMS_MCP_TOKEN;
@@ -337,7 +328,6 @@ test("native Eve approval hooks bind the qualified name and reject extra argumen
 });
 
 test("CMS can only find the next published event", async () => {
-  process.env.ORGANIZER_CHANNEL_IDS = "";
   const current = discordAuth({ ...pilot, organizer: false });
   const ctx = context(current);
   const available = await dynamicEvaluate(cms)(ctx);
@@ -383,7 +373,6 @@ test("private fields and provider errors cannot enter the public CMS projection"
 });
 
 test("organizers have the same evidence and write permissions in public until revoked", async () => {
-  process.env.ORGANIZER_CHANNEL_IDS = "";
   const { records, read } = discordFixture();
   records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
   const current = discordAuth(pilot);

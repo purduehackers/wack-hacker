@@ -16,7 +16,7 @@ import { findTarget, withdrawGrant } from "./saving.ts";
 export const unsave_post = defineTool({
   description:
     "Take a Commit Overflow update off the site by removing every 🟩 on it: Wack Hacker's own and, where Discord allows, other members'. Only the thread owner or an organizer may ask. Omit `message` to unsave the newest marked update in the current project thread.",
-  access: { risk: "write", minRole: "public" },
+  access: { risk: "write" },
   requires: "DISCORD_BOT_TOKEN",
   input: z.strictObject({
     message: z

@@ -44,7 +44,6 @@ async function consolidate(db: Client, subject: Subject) {
   configure(subject.parent, false, true);
   const ids = [subject.parent, otherParent, sibling].join(",");
   process.env.DISCORD_CHANNEL_IDS = ids;
-  process.env.ORGANIZER_CHANNEL_IDS = ids;
   const policy = channelPolicies.parse(process.env.WACK_CHANNEL_POLICY)[subject.parent];
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({
     [subject.parent]: policy,

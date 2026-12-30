@@ -15,7 +15,7 @@ import {
 } from "../../../lib/access.ts";
 import { actionStore, type ActionRequest } from "../../../lib/actions.ts";
 import { request, mayDecide } from "../../../lib/approvals.ts";
-import { decide } from "../../../lib/policy.ts";
+import { actionRisk, decide } from "../../../lib/policy.ts";
 import { subject, type Subject } from "../../../lib/wire.ts";
 import type { PendingProposal } from "../interaction-policy.ts";
 import { operations, configured, permission, type OperationInfo } from "./catalog.ts";
@@ -25,7 +25,7 @@ import { blast, remote } from "./policy.ts";
 import { cloudAction } from "./scope.ts";
 
 /** Redis and session history cannot establish fresh administrator access. */
-export async function operatorAllowed(
+export async function operatorDecision(
   op: OperationInfo,
   scope: Subject,
   actor: string,
@@ -36,11 +36,17 @@ export async function operatorAllowed(
     !configured(op) ||
     !(await recheckCapability(discordAuth({ ...scope, owner: actor }), permission(op), read))
   )
-    return false;
-  const admin = op.spec.access.minRole === "admin" || dnsChange(op, payload);
-  if (admin && !(await adminAllowed(actor, read))) return false;
-  const resource = admin ? "admin" : permission(op).startsWith("organization.") ? "team" : "public";
-  return decide(admin ? "admin" : scope.organizer ? "organizer" : "member", resource) !== "deny";
+    return "deny";
+  const { resource, effect } = operationFacts(op, payload);
+  const member = scope.organizer ? "organizer" : "member";
+  const decision = decide(member, resource, effect);
+  if (decision !== "deny" || !(await adminAllowed(actor, read))) return decision;
+  return decide("admin", resource, effect);
+}
+
+/** Check the actor again at reservation and at dispatch, using the original arguments. */
+export async function operatorAllowed(...args: Parameters<typeof operatorDecision>) {
+  return (await operatorDecision(...args)) !== "deny";
 }
 
 type Coordinates = Pick<
@@ -48,26 +54,19 @@ type Coordinates = Pick<
   "sessionId" | "turnId" | "callId" | "interactionId" | "expiresAt"
 >;
 function dnsChange(op: OperationInfo, input: unknown) {
+  if (op.key === "vercel__remove_record") return true;
   if (op.key !== "cloudflare__execute") return false;
   const call = cloudAction(input);
   return !!call && call.method !== "GET" && call.path.split("/")[3] === "dns_records";
 }
 
-/** The validated payload determines whether this change needs a second person. */
-function operationRisk(op: OperationInfo, input: z.JSONType) {
-  const dns = dnsChange(op, input);
-  const admin = op.spec.access.minRole === "admin" || dns;
-  const second =
-    !dns &&
-    (blast(op, input) ||
-      op.spec.access.risk === "destructive" ||
-      op.spec.access.confirm === "second-party");
-  const decision = decide(
-    admin ? "admin" : "organizer",
-    admin ? "admin" : "team",
-    second ? (admin ? "ask_second_admin" : "ask_second_organizer") : "ask_requester",
-  );
-  return decision === "ask_requester" ? "write" : "high-impact";
+/** Describe actual provider behavior, including side effects inside generic calls. */
+function operationFacts(op: OperationInfo, input: unknown) {
+  const { access } = op.spec;
+  const resource =
+    access.resource ?? (permission(op).startsWith("organization.") ? "team" : "public");
+  const effect = dnsChange(op, input) ? "dns" : blast(op, input) ? "blast" : access.risk;
+  return { resource, effect } as const;
 }
 
 /** Use a provider-qualified name and validated JSON in the fingerprint. */
@@ -77,6 +76,7 @@ export function operationRequest(
   input: z.JSONType,
   ids: Coordinates,
 ): ActionRequest {
+  const { effect } = operationFacts(op, input);
   return {
     ...ids,
     principalId: scope.owner,
@@ -84,7 +84,7 @@ export function operationRequest(
     tool: "integrations",
     destination: scope.parent,
     revision: 1,
-    risk: operationRisk(op, input),
+    risk: actionRisk(effect === "read" ? "write" : effect),
     args: { operation: op.key, input },
   };
 }
@@ -103,8 +103,7 @@ export async function providerProposal(
     ? (await discordOperations()).get(call.name)
     : (operations.get(call.name) ?? remote.get(call.name));
   if (!op) return attachment ? "unavailable" : "closed";
-  if (op.spec.access.risk === "read" || (!scope.organizer && permission(op) !== "public.create"))
-    return "closed";
+  if (op.spec.access.risk === "read") return "closed";
   const parsed = op.spec.input.safeParse(call.input);
   if (!parsed.success) return "closed";
   const store = actionStore();
@@ -149,7 +148,6 @@ export function requester(session: SessionInfo, op: OperationInfo) {
         parent: auth.attributes.channelId,
         thread: auth.attributes.threadId,
         organizer: auth.attributes.organizer === "true",
-        staff: auth.attributes.staff === "true",
       },
   ).data;
 }

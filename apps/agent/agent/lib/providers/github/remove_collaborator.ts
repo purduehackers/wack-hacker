@@ -6,7 +6,7 @@ import { env, repoField } from "./constants.ts";
 
 export const remove_collaborator = defineTool({
   description: "Remove a collaborator from a repository. Revokes their direct access.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     repo: repoField,
     username: z.string().min(1).describe("GitHub username to remove"),

@@ -11,7 +11,7 @@ import { database } from "../../../lib/database.ts";
 import { nativeExport, nativeProgram, nativeRequest, type NativeTask } from "./native-program.ts";
 import { openNative, type NativeTarget } from "./native-provider.ts";
 import { bindComputer, reserveNative, settleNative, type NativeOperation } from "./native-store.ts";
-import { hash } from "./operation.ts";
+import { hash, workspaceOwner } from "./operation.ts";
 import { WorkspaceStore } from "./store.ts";
 
 type Caller = Pick<ToolContext, "session" | "toolName" | "callId" | "abortSignal">;
@@ -147,7 +147,7 @@ export async function runNative(
         signal,
         authorize,
       },
-      session.id,
+      workspaceOwner(session),
       services,
     ),
   );

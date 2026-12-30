@@ -132,7 +132,6 @@ async function fixture(organizer = true, grant = "memory.review") {
     DISCORD_BOT_TOKEN: "test",
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_CHANNEL_IDS: [subject.parent],
-    ORGANIZER_CHANNEL_IDS: [subject.parent],
     REDIS_URL: target.href,
     EVE_SERVICE_URL: service.server.url.href,
     AGENT_INGRESS_SECRET: service.secret,
@@ -417,7 +416,6 @@ review(
 
 review("a member does not acquire review access through channel configuration", async () => {
   await using box = await fixture(false);
-  box.settings.ORGANIZER_CHANNEL_IDS = [subject.parent];
   await box.worker().sync(box.job, proposal, 1);
   expect(box.posts).toHaveLength(0);
 });
@@ -511,7 +509,6 @@ for (const interruption of ["lost provider reply", "lost SQL receipt"])
           environment: "organizer",
           memory: "ephemeral",
           initiative: "off",
-          capabilities: ["organization.write"],
           cooldownSeconds: 0,
           dailyBudget: 0,
         },

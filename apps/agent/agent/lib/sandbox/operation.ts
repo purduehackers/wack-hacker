@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 
 import { panic } from "better-result";
+import type { SandboxSessionContext } from "eve/sandbox/provider";
 import { z } from "zod";
 
 import { limits } from "./snapshot.ts";
@@ -41,7 +42,28 @@ export function hash(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-/** Session IDs are unique across the deployment. Never reuse the v1 namespace. */
+/** Use the authenticated owner for durable files and the original call for each receipt. */
+export function workspaceOwner(session: SandboxSessionContext["session"]) {
+  const { initiator, current, steeredBy } = session.auth;
+  if (
+    !current ||
+    current.authenticator !== "discord" ||
+    current.principalType !== "user" ||
+    current.principalId !== initiator?.principalId ||
+    current.attributes.guildId !== initiator.attributes.guildId ||
+    steeredBy?.length ||
+    session.parent
+  )
+    return panic("Missing workspace owner");
+  return JSON.stringify([
+    "personal",
+    process.env.DISCORD_BOT_CLIENT_ID,
+    current.attributes.guildId,
+    current.principalId,
+  ]);
+}
+
+/** The hash also accepts a legacy session key when resuming an old checkpoint. */
 export function workspaceScope(sessionId: string): string {
   if (!sessionId) return panic("Missing workspace session ID");
   return hash(JSON.stringify(["wack-durable-bash-v2", sessionId]));

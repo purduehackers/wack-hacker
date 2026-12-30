@@ -321,7 +321,7 @@ export async function dream(
     const selected = await checkEvidence(
       db,
       pending,
-      check ?? scheduledSourceCheck(undefined, pending[0]?.parent_id),
+      check ?? scheduledSourceCheck(),
       memoryLimits.candidates + memoryLimits.existing,
     );
     if (!selected.some((item) => item.status === "candidate")) return false;

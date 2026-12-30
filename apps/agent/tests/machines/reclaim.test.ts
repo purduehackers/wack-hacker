@@ -52,7 +52,6 @@ function transfer(box: ReturnType<typeof fixture>, afterSend: boolean) {
     DISCORD_BOT_CLIENT_ID: "100000000000000006",
     DISCORD_BOT_TOKEN: "fixture",
     DISCORD_CHANNEL_IDS: [job.parent],
-    ORGANIZER_CHANNEL_IDS: [job.parent],
     REDIS_URL: box.url,
     EVE_SERVICE_URL: "http://127.0.0.1:3000",
     AGENT_INGRESS_SECRET: crypto.randomUUID(),

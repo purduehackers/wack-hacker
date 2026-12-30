@@ -18,8 +18,8 @@ import { z } from "zod";
 
 import { guildId } from "../lib/access.ts";
 import { runDiscord } from "../lib/discord-mcp.ts";
-import { allowedRole, effect, type Effect, type EffectResult } from "../lib/effects.ts";
-import { discordId, participates } from "../lib/policy.ts";
+import { effect, type Effect, type EffectResult } from "../lib/effects.ts";
+import { allowedRole, discordId, participates } from "../lib/policy.ts";
 import {
   announcementNonce,
   observedAnnouncement,

@@ -18,6 +18,7 @@ import { publicCalendar } from "../calendar.ts";
 import {
   approved,
   operatorAllowed,
+  operatorDecision,
   operationRequest,
   rejected,
   requester,
@@ -53,12 +54,7 @@ export function connection(
   return defineMcpClientConnection({
     description,
     url,
-    instanceKey: [
-      domain,
-      url,
-      session.auth.current?.attributes.organizer,
-      session.auth.current?.attributes.staff,
-    ].join(":"),
+    instanceKey: [domain, url, session.auth.current?.attributes.organizer].join(":"),
     protocolVersionDiscovery: false,
     tools: { allow },
     ...(credentials && { auth: credentials }),
@@ -80,12 +76,13 @@ export function connection(
           !input ||
           op.domain !== domain ||
           !allow.includes(op.name) ||
-          call.abortSignal.aborted ||
-          !(await operatorAllowed(op, scope, scope.owner, undefined, input)) ||
-          !(await validScope(op, input, scope, call.abortSignal))
+          call.abortSignal.aborted
         )
           return "denied";
-        if (op.spec.access.risk === "read")
+        const decision = await operatorDecision(op, scope, scope.owner, undefined, input);
+        if (decision === "deny" || !(await validScope(op, input, scope, call.abortSignal)))
+          return "denied";
+        if (decision === "allow")
           return call.toolAnnotations?.destructiveHint && op.key !== "vercel__artifact_query"
             ? "denied"
             : "approved";
@@ -109,7 +106,7 @@ export function connection(
           },
         ).data;
         if (
-          !scope?.organizer ||
+          !scope ||
           !op ||
           op.domain !== domain ||
           !allow.includes(op.name) ||

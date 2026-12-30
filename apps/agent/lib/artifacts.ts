@@ -262,7 +262,6 @@ export async function deliveryFiles(
     (!virtual || (await recheck(auth, "workspace.virtual"))) &&
     (!native ||
       (job.organizer &&
-        job.parent === process.env.WACK_ORGANIZER_SANDBOX_CHANNEL_ID &&
         (await recheck(auth, "workspace.native")) &&
         (await recheck(auth, "organization.read"))));
   const result = await Result.tryPromise(async () => {

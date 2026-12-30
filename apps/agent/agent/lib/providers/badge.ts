@@ -41,7 +41,7 @@ const artwork = z
 export const submitBadge = defineDomainTool({
   description:
     "Submit the SVG on this mention in a badge workshop thread for review. If there are two files the second is the stamp. Use only for explicit submissions.",
-  access: { risk: "write", minRole: "public", confirm: "self" },
+  access: { risk: "write" },
   requires: [
     "BADGES_API_SECRET",
     "BADGES_URL",

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 import { z, json } from "zod";
 
-import { discordId as actor } from "./policy.ts";
+import { approvalMatches, discordId as actor } from "./policy.ts";
 
 const identifier = z.string().min(1).max(256);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -99,8 +99,6 @@ export const request = coordinates.extend({ args: argsSchema }).transform(({ arg
 export function mayDecide(record: Approval, actorId: string) {
   return (
     actor.safeParse(actorId).success &&
-    (record.risk === "high-impact"
-      ? actorId !== record.principalId
-      : actorId === record.principalId)
+    approvalMatches(actorId === record.principalId, record.risk === "high-impact")
   );
 }

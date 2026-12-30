@@ -55,8 +55,8 @@ const message = z.object({
 export async function historyAccess(auth: SessionAuthContext, channel: string, read = discordRead) {
   if (!discordId.safeParse(channel).success) return false;
   if (channel === auth.attributes.channelId || channel === auth.attributes.threadId) return true;
-  const staff = auth.attributes.organizer === "true" || auth.attributes.staff === "true";
-  return readableHistory(channel, auth.principalId, permits(staff, "organizers"), read);
+  const team = auth.attributes.organizer === "true";
+  return readableHistory(channel, auth.principalId, permits(team, "organizers"), read);
 }
 
 export const archiveRow = z.object({

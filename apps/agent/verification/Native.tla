@@ -55,11 +55,19 @@ Export ==
   /\ \E intact \in BOOLEAN:
       /\ phase' = IF (intact \/ Fault = "digest") /\ (member \/ Fault = "audience")
                   THEN "attached" ELSE "withheld"
-      /\ violation' = (violation \/ (phase' = "attached" /\ (~member \/ ~intact)))
+      /\ violation' = (violation \/ ((phase' = "attached") # (member /\ intact)))
+  /\ UNCHANGED <<member, same, active, runs, saved>>
+
+ExportAway ==
+  /\ phase = "completed"
+  /\ \E intact \in BOOLEAN:
+      /\ phase' = IF (intact \/ Fault = "digest") /\ (member \/ Fault = "audience") /\ Fault # "channel"
+                  THEN "attached" ELSE "withheld"
+      /\ violation' = (violation \/ ((phase' = "attached") # (member /\ intact)))
   /\ UNCHANGED <<member, same, active, runs, saved>>
 
 Advance == Reserve \/ Dispatch \/ Decline \/ Snapshot \/ Lose
-Next == Advance \/ Export \/ Revoke \/ Contend \/ Retry \/ UNCHANGED vars
+Next == Advance \/ Export \/ ExportAway \/ Revoke \/ Contend \/ Retry \/ UNCHANGED vars
 Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ WF_vars(Advance)
 Safe == ~violation /\ runs <= 1 /\ active <= 1 /\ (phase = "completed" => saved)

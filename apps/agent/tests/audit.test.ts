@@ -22,7 +22,7 @@ const peer = "100000000000000009";
 const auth = { current: organizer, initiator: organizer };
 const session = { id: "thread-session", auth };
 const allow = async () => true;
-const error = { error: "I couldn't verify your action log for this private thread." };
+const error = { error: "I couldn't verify your action log." };
 const source = "100000000000000010";
 const speaker = { ...pilot, source: "100000000000000011" };
 const task = { ...pilot, source, at: 1000 };
@@ -227,11 +227,10 @@ test("only the requester's private, unambiguous receipt question can trigger a c
   expect(status(task, "requester", question, { ...checked, source: peer })).toBe(
     "I can't confirm that happened.",
   );
-  process.env.ORGANIZER_CHANNEL_IDS = "";
   expect(auditCommand(speaker, task, question)).toEqual(op);
 });
 
-test("the organizer sees only their own session in this thread, including actions on this parent", async () => {
+test("the organizer sees their own receipts across channels and sessions", async () => {
   using box = await fixture();
   const note = await box.add();
   expect(Result.isOk(await box.store.decide(note, owner, false, allow))).toBe(true);
@@ -263,6 +262,23 @@ test("the organizer sees only their own session in this thread, including action
   await box.add({ destination: parent });
   const entries = [
     {
+      tool: "review_memory",
+      risk: "write",
+      status: "pending",
+      updatedAt: new Date(7000).toISOString(),
+      decidedBy: "none",
+    } as const,
+    ...[5000, 4000].map(
+      (time) =>
+        ({
+          tool: "reminder",
+          risk: "communication",
+          status: "pending",
+          updatedAt: new Date(time).toISOString(),
+          decidedBy: "none",
+        }) as const,
+    ),
+    {
       tool: "reminder",
       risk: "communication",
       status: "pending",
@@ -287,7 +303,7 @@ test("the organizer sees only their own session in this thread, including action
   expect(await box.query({})).toEqual({ actions: entries });
   expect(await box.query({ limit: 1 })).toEqual({ actions: entries.slice(0, 1) });
   expect(await box.query({ tool_name: "organizer_action", decision: "confirmed" })).toEqual({
-    actions: entries.slice(1, 2),
+    actions: entries.slice(4, 5),
   });
   expect(await box.query({ decision: "unknown" })).toEqual({ actions: [] });
 });
@@ -335,7 +351,7 @@ test("a cancelled request or a new speaker cannot inherit the requester's log", 
   expect(await queryAuditLog(session, {}, AbortSignal.abort(), box.db, box.read)).toEqual(error);
 });
 
-test("only an authorized private thread can discover the audit reader", async () => {
+test("organizers can inspect their own audit history in the parent and thread", async () => {
   using cleanup = new DisposableStack();
   const ctx: DynamicContext = {
     session,
@@ -362,11 +378,11 @@ test("only an authorized private thread can discover the audit reader", async ()
   expect(await evaluate(ctx)).toMatchObject({
     annotations: { readOnlyHint: true },
   });
-  for (const current of [
-    discordAuth({ ...pilot, thread: parent }),
-    discordAuth({ ...pilot, organizer: false }),
-    wireNull,
-  ])
+  const root = discordAuth({ ...pilot, thread: parent });
+  expect(
+    await evaluate({ ...ctx, session: { ...session, auth: { current: root, initiator: root } } }),
+  ).not.toBe(wireNull);
+  for (const current of [discordAuth({ ...pilot, organizer: false }), wireNull])
     expect(
       await evaluate({ ...ctx, session: { ...session, auth: { current, initiator: current } } }),
     ).toBe(wireNull);

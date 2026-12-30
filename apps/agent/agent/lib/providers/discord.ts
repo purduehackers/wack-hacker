@@ -39,18 +39,24 @@ function matches(scope: Destination, channelId: unknown) {
   );
 }
 
+function targetIds(input: Args) {
+  const ids = targets.flatMap((field) => [input[field]].flat());
+  if (Array.isArray(input.actions))
+    for (const action of input.actions) {
+      const metadata = argumentsSchema.safeParse(action).data?.metadata;
+      ids.push(argumentsSchema.safeParse(metadata).data?.channel_id);
+    }
+  return [...new Set(ids.filter((id) => id != undefined))];
+}
+
 /** Channel, webhook and invite endpoints accept global identifiers without a guild argument. */
 async function inGuild(client: MCPClient, args: Args, signal: AbortSignal, scope: Destination) {
   if (!discordDestination(scope, args)) return false;
   const call = (name: string, input: Args) => discordCall(client, name, input, signal);
-  for (const field of targets) {
-    const value = args[field];
-    for (const id of Array.isArray(value) ? value : [value]) {
-      if (id == undefined) continue;
-      const result = await call("get_channel", { channel_id: id });
-      if (Result.isError(result) || channel.safeParse(result.value.channel).data?.id !== id)
-        return false;
-    }
+  for (const id of targetIds(args)) {
+    const result = await call("get_channel", { channel_id: id });
+    if (Result.isError(result) || channel.safeParse(result.value.channel).data?.id !== id)
+      return false;
   }
   if (args.webhook_id) {
     const result = await call("list_guild_webhooks", { guild_id: guildId });
@@ -201,7 +207,7 @@ export async function discordOperations() {
 
 /** Check channel, webhook and invite ownership before calling the MCP. */
 export async function inServer(input: Args, signal: AbortSignal, scope: Destination) {
-  if (![...targets, "webhook_id", "code"].some((key) => input[key] !== undefined))
+  if (!targetIds(input).length && input.webhook_id === undefined && input.code === undefined)
     return discordDestination(scope, input);
   const result = await withDiscord(signal, async (client) =>
     Result.ok(await inGuild(client, input, signal, scope)),
@@ -223,22 +229,7 @@ export const mediaTools = new Set([
 /** Topic and announcement changes use the gateway's compare-and-set and nonce handling. */
 export function discordDestination(scope: Destination, input: Args) {
   if (Object.hasOwn(input, "topic")) return false;
-  if (
-    Array.isArray(input.actions) &&
-    !input.actions.every((action) => {
-      const metadata = argumentsSchema.safeParse(action).data?.metadata;
-      const id = argumentsSchema.safeParse(metadata).data?.channel_id;
-      return id === undefined || id === scope.parent || id === scope.thread;
-    })
-  )
-    return false;
-  return targets.every((key) => {
-    const id = input[key];
-    return (
-      id === undefined ||
-      (Array.isArray(id) ? id.every((value) => matches(scope, value)) : matches(scope, id))
-    );
-  });
+  return targetIds(input).every((id) => matches(scope, id));
 }
 
 /** A guild-wide list can contain private channels even when its request has no channel argument. */

@@ -3,10 +3,10 @@
 import { Result } from "better-result";
 import type { Client } from "discord.js";
 
-import { adminAllowed, discordAuth, recheckCapability } from "../lib/access.ts";
+import { recheckCapability } from "../lib/access.ts";
 import { actionStore, type ActionRecord, type ActionStore } from "../lib/actions.ts";
 import { mayDecide, request as fingerprint } from "../lib/approvals.ts";
-import { effect, effectPrompt, effectRequest, permittedEffect } from "../lib/effects.ts";
+import { effect, effectPrompt, effectRequest, checkEffect } from "../lib/effects.ts";
 import type { Approval } from "../lib/wire.ts";
 import { perform, reconcile } from "./effect-provider.ts";
 import type { Running } from "./work.ts";
@@ -62,10 +62,7 @@ export async function executeEffect(
     record.fingerprint !== fingerprint.safeParse(input).data?.fingerprint
   )
     return false;
-  const allowed = async (actor: string) =>
-    (!("roleId" in payload) || (await adminAllowed(actor))) &&
-    permittedEffect(job, payload, actor) &&
-    check(discordAuth({ ...job, owner: actor }), "organization.write");
+  const allowed = (actor: string) => checkEffect(job, payload, actor, check);
   const fresh = async () =>
     (await allowed(job.owner)) &&
     (approverId === job.owner || (await allowed(approverId))) &&
@@ -76,7 +73,7 @@ export async function executeEffect(
       : await store.dispatch(input, allowed, async (id) =>
           send(
             client,
-            job.parent,
+            input.destination,
             payload,
             id,
             async () => (await fresh()) && Date.now() < record.expiresAt,
@@ -85,7 +82,7 @@ export async function executeEffect(
   if (Result.isError(reserved) || reserved.value.status === "executing") return false;
   if (reserved.value.status === "unknown" && (await fresh())) {
     // The sole recovery path is a read of the provider. Missing evidence leaves the write quarantined.
-    const result = await inspect(client, job.parent, payload, record.id, fresh);
+    const result = await inspect(client, input.destination, payload, record.id, fresh);
     if (result.status === "confirmed") await store.reconcile(record.id, result);
   }
   return true;

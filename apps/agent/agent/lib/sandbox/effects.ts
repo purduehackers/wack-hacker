@@ -11,6 +11,7 @@ import {
   hash,
   operationIdentity,
   operationPayload,
+  workspaceOwner,
   workspaceScope,
   type OperationResult,
   type RecordedOperation,
@@ -118,7 +119,7 @@ export async function runOperation(
     !authorized(ctx) ||
     ctx.toolName !== action.tool ||
     !workflowRunId ||
-    reference.scope !== workspaceScope(ctx.session.id)
+    reference.scope !== workspaceScope(workspaceOwner(ctx.session))
   )
     return Result.err(denied());
   const current = await store.read(reference.scope, reference.generation);

@@ -29,7 +29,6 @@ function configure(cleanup: DisposableStack) {
   const environment = {
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_CHANNEL_IDS: parent,
-    ORGANIZER_CHANNEL_IDS: "",
     TURSO_DATABASE_URL: "",
     TURSO_AUTH_TOKEN: "",
     WACK_ROUTINES: JSON.stringify({ [parent]: { revision: 1, routines: ["project-checkin"] } }),

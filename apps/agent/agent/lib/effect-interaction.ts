@@ -4,19 +4,15 @@ import { Result } from "better-result";
 import type { SessionInfo, SessionAuthContext } from "eve/context";
 import type { Interaction } from "eve/events";
 
-import {
-  adminAllowed,
-  discordAuth,
-  recheckCapability,
-  sessionCapability,
-} from "../../lib/access.ts";
+import { sessionCapability } from "../../lib/access.ts";
 import { actionStore, type ActionRecord } from "../../lib/actions.ts";
 import { request } from "../../lib/approvals.ts";
 import {
   effect,
   effectPrompt,
   effectRequest,
-  permittedEffect,
+  checkEffect,
+  destination,
   type Effect,
   type EffectResult,
 } from "../../lib/effects.ts";
@@ -44,10 +40,7 @@ export function effectScope(session: SessionInfo) {
 
 /** Validate membership, grant policy and audience for the requester and any second approver. */
 export function effectCheck(scope: Subject, value: Effect) {
-  return async (actor: string) =>
-    (!("roleId" in value) || (await adminAllowed(actor))) &&
-    permittedEffect(scope, value, actor) &&
-    recheckCapability(discordAuth({ ...scope, owner: actor }), "organization.write");
+  return (actor: string) => checkEffect(scope, value, actor);
 }
 
 type Proposal = PendingProposal & { payload: Effect };
@@ -117,7 +110,7 @@ export async function effectDecision(
     record.interactionId === call.interactionId &&
     record.principalId === principal.principalId &&
     record.approverId === actor.principalId &&
-    record.destination === principal.attributes.channelId &&
+    record.destination === destination(String(principal.attributes.channelId), payload) &&
     (record.status === "denied") === (decision === "deny") &&
     canResume(record) &&
     request.safeParse({ ...record, args: payload }).data?.fingerprint === record.fingerprint

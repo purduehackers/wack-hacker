@@ -106,7 +106,7 @@ export function inScope(subject: Subject, item: MemoryRow) {
       decide(
         role,
         "personal",
-        "allow",
+        "read",
         item.owner_id === subject.owner && item.scope_id === subject.owner,
       ) === "allow"
     );
@@ -122,7 +122,7 @@ export function inScope(subject: Subject, item: MemoryRow) {
     decide(
       role,
       team ? "team" : "public",
-      "allow",
+      "read",
       item.scope_id === guildId && item.organizer === Number(team),
     ) === "allow"
   );

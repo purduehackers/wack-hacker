@@ -1,4 +1,4 @@
-/** @fileoverview An organizer may inspect only their own action receipts in this Eve thread. */
+/** @fileoverview An organizer may inspect only their own action receipts across conversations. */
 
 import type { Client } from "@libsql/client";
 import { Result } from "better-result";
@@ -35,7 +35,7 @@ const entry = z.object({
     .transform((at) => new Date(at).toISOString()),
   decidedBy: z.enum(["requester", "second organizer", "none"]),
 });
-const unavailable = { error: "I couldn't verify your action log for this private thread." };
+const unavailable = { error: "I couldn't verify your action log." };
 type Session = DynamicContext["session"];
 const coordinates = z.object({
   owner: discordId,
@@ -50,8 +50,6 @@ function scope(session: Session) {
     current &&
     !session.parent &&
     !session.schedule &&
-    current.attributes.organizer === "true" &&
-    current.attributes.channelId !== current.attributes.threadId &&
     sessionCapability(session.auth, "organization.read");
   return coordinates.safeParse(
     allowed && {
@@ -63,7 +61,7 @@ function scope(session: Session) {
   ).data;
 }
 
-/** Discord effects and reminders target the parent. Their originating Eve session must also match. */
+/** Personal history spans conversations. A turn control still pins the original session. */
 async function logRows(
   session: Session,
   input: unknown,
@@ -96,19 +94,14 @@ async function logRows(
           CASE WHEN approver_id IS NULL THEN 'none' WHEN approver_id = principal_id
           THEN 'requester' ELSE 'second organizer' END AS decidedBy
         FROM action_records
-        WHERE principal_id=? AND session_id=? AND turn_id=coalesce(?,turn_id)
-          AND ((provider='memory' AND tool='review_memory' AND destination=?)
-            OR ((provider='discord' AND tool='organizer_action' OR provider='integration' AND tool='integrations') AND destination=?)
-            OR (provider='reminders' AND tool='reminder' AND destination=?))
+        WHERE principal_id=? AND tool IN ('organizer_action','reminder','review_memory','integrations') AND (? IS NULL OR (session_id=? AND turn_id=?))
           AND tool=coalesce(?,tool) AND status=coalesce(?,status)
         ORDER BY updated_at DESC, id DESC LIMIT ?`,
       args: [
         caller.owner,
+        turn ?? wireNull,
         caller.sessionId,
         turn ?? wireNull,
-        caller.thread,
-        caller.parent,
-        caller.parent,
         query.tool_name ?? wireNull,
         query.decision ?? wireNull,
         query.limit ?? 10,
@@ -205,7 +198,6 @@ export async function auditTurn(
     record.sessionId !== sessionId ||
     record.turnId !== turnId ||
     record.principalId !== op.owner ||
-    record.destination !== op.parent ||
     !(await recheckCapability(current, "organization.read", read)) ||
     signal.aborted
   )
@@ -219,7 +211,7 @@ export async function auditTurn(
 const audit = defineTool({
   annotations: { readOnlyHint: true },
   description:
-    "Read the requesting organizer's own action decisions in this private thread, newest update first. Only confirmed records have receipts. A confirmed reminder means the schedule changed. It does not prove a post went out. Never repeat an unknown action.",
+    "Read the requesting organizer's own action decisions across conversations, newest update first. Only confirmed records have receipts. A confirmed reminder means the schedule changed. It does not prove a post went out. Never repeat an unknown action.",
   inputSchema: filters,
   execute(input, ctx) {
     return queryAuditLog(ctx.session, input, ctx.abortSignal);

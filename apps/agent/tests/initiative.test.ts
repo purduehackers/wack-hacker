@@ -208,13 +208,11 @@ async function fixture(cleanup: AsyncDisposableStack) {
     memory: "ephemeral",
     dailyBudget: 2,
     cooldownSeconds: 300,
-    capabilities: ["public.read", "public.create"],
   };
   const settings: Settings = {
     DISCORD_BOT_TOKEN: "test",
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_CHANNEL_IDS: [destinationId],
-    ORGANIZER_CHANNEL_IDS: [],
     EVE_SERVICE_URL: "http://127.0.0.1",
     AGENT_INGRESS_SECRET: crypto.randomUUID(),
     REDIS_URL: target.href,
@@ -252,9 +250,7 @@ async function privateFixture(cleanup: AsyncDisposableStack, kind: "provider-eve
   const plan = box.config[destinationId];
   if (!plan) return panic("Expected a test plan");
   plan.routines = [kind];
-  box.settings.ORGANIZER_CHANNEL_IDS = [destinationId];
   box.policy.environment = "organizer";
-  box.policy.capabilities.push("organization.read", "organization.draft", "organization.write");
   box.state.privateRoom = true;
   return box;
 }
@@ -336,20 +332,12 @@ redisTest("a human answer while preparing assistance cancels the unsent reply", 
   expect((await box.store.read(box.job.occurrenceId))?.reason).toBe("evidence changed");
 });
 
-for (const scenario of [
-  "deleted",
-  "revoked",
-  "changed",
-  "opt-out",
-  "disabled",
-  "organizer",
-] as const)
+for (const scenario of ["deleted", "revoked", "changed", "opt-out", "disabled"] as const)
   redisTest("proactive help fails closed when " + scenario, async () => {
     await using cleanup = new AsyncDisposableStack();
     const box = await fixture(cleanup);
     await box.restart().observe(box.original);
     if (scenario === "deleted") box.recent.clear();
-    if (scenario === "organizer") box.settings.ORGANIZER_CHANNEL_IDS.push(destinationId);
     if (scenario === "disabled") box.policy.initiative = "off";
     box.state.onRefresh = (count) => {
       if (count !== 2) return;
@@ -619,7 +607,7 @@ redisTest(
 );
 
 for (const failure of ["new listing", "answered", "public", "unexpected reader", "outage"] as const)
-  redisTest("a provider draft cannot survive " + failure, async () => {
+  redisTest("a provider draft revalidates the workflow after " + failure, async () => {
     await using cleanup = new AsyncDisposableStack();
     const box = await privateFixture(cleanup, "provider-event");
     let reads = 0;
@@ -645,19 +633,26 @@ for (const failure of ["new listing", "answered", "public", "unexpected reader",
     };
     box.clock.now += 90_000;
     await worker.sweep();
-    expect(box.writes).toHaveLength(0);
+    const unchanged = failure === "public" || failure === "unexpected reader";
+    expect(box.writes).toHaveLength(Number(unchanged));
     const status = await box.store.read("provider-event:" + destinationId + ":" + finding.key);
-    expect(status?.phase).toBe("cancelled");
+    expect(status?.phase).toBe(unchanged ? "completed" : "cancelled");
   });
 
-for (const mode of ["approved", "revoked", "cancelled"] as const)
+for (const mode of ["approved", "public", "revoked", "cancelled"] as const)
   redisTest("a " + mode + " custom reminder rechecks the exact owner and revision", async () => {
     await using cleanup = new AsyncDisposableStack();
     const box = await privateFixture(cleanup, "reminder");
+    if (mode === "public") {
+      box.state.privateRoom = false;
+      box.policy.environment = "community";
+      box.policy.initiative = "off";
+      box.policy.dailyBudget = 0;
+      delete box.config[destinationId];
+    }
     const environment = {
       DISCORD_BOT_CLIENT_ID: bot,
       DISCORD_CHANNEL_IDS: destinationId,
-      ORGANIZER_CHANNEL_IDS: destinationId,
       WACK_CHANNEL_POLICY: JSON.stringify({ [destinationId]: box.policy }),
       WACK_ROUTINES: JSON.stringify(box.config),
     };
@@ -719,7 +714,7 @@ for (const mode of ["approved", "revoked", "cancelled"] as const)
     await box.restart().sweep();
     await box.restart().sweep();
     const status = await box.store.read(job.occurrenceId);
-    if (mode === "approved") {
+    if (mode === "approved" || mode === "public") {
       expect(box.writes).toHaveLength(1);
       expect(box.writes.at(0)?.content).toBe(action.text);
       expect(status?.phase).toBe("completed");
@@ -734,7 +729,6 @@ redisTest("a lost commitment thread never exposes its text in the parent", async
   const box = await fixture(cleanup);
   box.policy.environment = "project";
   box.policy.memory = "project";
-  box.policy.capabilities.push("memory.propose");
   const plan = box.config[destinationId];
   if (!plan) return panic("Missing plan");
   plan.routines = ["commitment-due"];

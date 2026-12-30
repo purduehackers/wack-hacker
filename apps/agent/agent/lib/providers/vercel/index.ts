@@ -7,7 +7,7 @@ export { list_project_members } from "./list_project_members.ts";
 export { remove_project_member } from "./remove_project_member.ts";
 export { remove_team_member } from "./remove_team_member.ts";
 
-const access = { risk: "destructive", minRole: "admin" } as const;
+const access = { risk: "membership" } as const;
 
 export const invite_team_member = defineDomainTool({
   description:

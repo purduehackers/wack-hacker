@@ -8,7 +8,7 @@ import { sentry, sentryCall, sentryOrg } from "./client.ts";
 export const add_member_to_platform = defineTool({
   description:
     "Invite a new member to the Sentry organization by email. Role defaults to 'member'; other roles include 'admin', 'manager', 'owner', 'billing'. Optionally assign to teams by slug. Never fabricate emails — confirm the exact address first.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     email: z.email().describe("Email to invite"),
     role: z

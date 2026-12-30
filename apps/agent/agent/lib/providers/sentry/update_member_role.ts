@@ -6,7 +6,7 @@ import { sentry, sentryCall, sentryOrg } from "./client.ts";
 export const update_member_role = defineTool({
   description:
     "Update a Sentry organization member's role. Common roles: owner, manager, admin, member, billing.",
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     member_id: z.string().describe("Organization member ID"),
     role: z

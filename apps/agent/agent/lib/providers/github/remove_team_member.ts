@@ -6,7 +6,7 @@ import { env, teamSlug, username } from "./constants.ts";
 
 export const remove_team_member = defineTool({
   description: `Remove a user from a team. They keep org membership but lose team-specific repo access.`,
-  access: { risk: "destructive", minRole: "admin" },
+  access: { risk: "membership" },
   input: z.strictObject({
     team_slug: teamSlug,
     username,
