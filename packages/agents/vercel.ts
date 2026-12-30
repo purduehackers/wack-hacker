@@ -1,6 +1,10 @@
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { withEve } from "eve/vercel";
 
-/** Vercel runs the config from packages/agents and compiles it into a temporary directory. */
+// Vercel compiles this file into a temporary directory before running the service build.
+const agentRoot = dirname(fileURLToPath(import.meta.resolve("@wack/agent/package.json")));
 const project = await withEve(
   {
     daemons: {
@@ -23,7 +27,7 @@ const project = await withEve(
       },
     },
   },
-  { root: "../../apps/agent" },
+  { root: agentRoot },
 );
 const vercel = {
   ...project,
