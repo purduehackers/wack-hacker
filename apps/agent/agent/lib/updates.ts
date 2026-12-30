@@ -21,8 +21,9 @@ import { memoryLimits, memoryRef, type MemoryRef } from "../../lib/memory.ts";
 import { restSourceCheck } from "../../lib/memory/discord.ts";
 import { availableMemories } from "../../lib/memory/recall.ts";
 import { amendment, type Amendment, origin as discordOrigin, subject } from "../../lib/wire.ts";
-import { archiveEvent, guardHistory } from "./alexandria.ts";
+import { archiveEvent, archiveTool, guardHistory } from "./alexandria.ts";
 import { project } from "./progress.ts";
+import { remote } from "./providers/policy.ts";
 
 export const updateKind = "discord.amendment";
 export const stepKind = "discord.amendment.step";
@@ -204,6 +205,19 @@ async function background(ctx: HarnessRequestContext) {
 
 /** Project the owner's current instructions once into each model context without editing history. */
 export const updates = defineHarness({
+  /** MCP failures can include provider data even when the normal projection never runs. */
+  toolResult(ctx, below) {
+    if (
+      (ctx.toolName === archiveTool || remote.has(ctx.toolName)) &&
+      (ctx.outcome === "error" || !ctx.authoredProjection)
+    )
+      return {
+        type: "error-text",
+        value:
+          "No verified evidence from this tool. Try another source. Never repeat an uncertain write.",
+      };
+    return below();
+  },
   turnContext(ctx, below) {
     const turn = ctx.turn?.id;
     if (turn)

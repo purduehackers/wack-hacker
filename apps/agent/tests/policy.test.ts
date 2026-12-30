@@ -9,10 +9,13 @@ import { emptySessionView } from "eve/events";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import cms, { publicEvent } from "../agent/connections/cms.ts";
+import { withheld } from "../agent/lib/providers/catalog.ts";
+import { publicEvidence } from "../agent/lib/providers/connection.ts";
 import { resolveWorkspace, runWorkspaceCommand } from "../agent/lib/sandbox/workflow-service.ts";
 import { settings } from "../gateway/settings.ts";
 import {
   capabilities,
+  canDisclose,
   discordAuth,
   discordRead,
   guildId,
@@ -63,12 +66,22 @@ test("existing pilots remain reactive, and writes require explicit policy", () =
   configure();
   expect(hasCapability(organizer, "organization.write")).toBe(true);
   const member = discordAuth({ ...pilot, organizer: false });
-  expect(capabilities(member)).toEqual(["public.read", "public.create", "workspace.native"]);
+  expect(capabilities(member)).toEqual([
+    "public.read",
+    "public.create",
+    "history.search",
+    "workspace.native",
+  ]);
   process.env.ORGANIZER_CHANNEL_IDS = "";
   expect(capabilities(organizer)).toEqual([]);
   expect(capabilities(member)).toEqual([]);
   configure({ environment: "help" });
-  expect(capabilities(member)).toEqual(["public.read", "public.create", "workspace.native"]);
+  expect(capabilities(member)).toEqual([
+    "public.read",
+    "public.create",
+    "history.search",
+    "workspace.native",
+  ]);
 });
 
 test("invalid, unknown or unscoped pilot settings fail closed", () => {
@@ -119,6 +132,7 @@ test("a pilot changed to social no longer shares organizer sessions", () => {
   expect(capabilities(discordAuth({ ...pilot, organizer: false }))).toEqual([
     "public.read",
     "public.create",
+    "history.search",
     "workspace.native",
   ]);
 });
@@ -143,6 +157,8 @@ test("workflow, provider and audience are independent ceilings on a principal", 
   expect(effectiveCapabilities({ ...scope, audience: "public" })).toEqual([
     "public.read",
     "public.create",
+    "history.search",
+    "organization.read",
     "workspace.native",
   ]);
   const routine = {
@@ -162,6 +178,7 @@ test("only project policy offers bounded public proposals, never review or organ
   expect(capabilities(member)).toEqual([
     "public.read",
     "public.create",
+    "history.search",
     "workspace.virtual",
     "workspace.native",
     "memory.propose",
@@ -243,12 +260,8 @@ test("project review checks the live organizer role without granting it to the p
   expect(hasCapability(current, "memory.review")).toBe(false);
   expect(await recheckCapability(current, "memory.review", read)).toBe(true);
   expect(await recheckCapability(organizer, "memory.review", read)).toBe(false);
-  for (const name of [
-    "history.search",
-    "organization.read",
-    "organization.draft",
-    "organization.write",
-  ] as const)
+  expect(await recheckCapability(current, "history.search", read)).toBe(true);
+  for (const name of ["organization.read", "organization.draft", "organization.write"] as const)
     expect(await recheckCapability(current, name, read)).toBe(false);
   for (const [path, value] of [
     [userPath, { user: { id: owner }, roles: [] }],
@@ -497,4 +510,26 @@ test("private fields and provider errors cannot enter the public CMS projection"
     { ...event, eventType: "workshop" },
   ])
     expect(publicEvent(invalid).type).toBe("error-text");
+});
+
+test("a live organizer can look up records in public without acquiring a private reply surface", async () => {
+  process.env.ORGANIZER_CHANNEL_IDS = "";
+  const { records, read } = discordFixture();
+  records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
+  const current = discordAuth({ ...pilot, organizer: false, staff: true });
+  expect(await recheckCapability(current, "organization.read", read)).toBe(true);
+  expect(canDisclose(current, "organizers")).toBe(false);
+  expect(canDisclose(current, "public")).toBe(true);
+  expect(hasCapability(current, "organization.write")).toBe(false);
+  expect(publicEvidence("cms__findEmails", { email: "restricted" })).toEqual({ error: withheld });
+  expect(
+    publicEvidence("github__search_repositories", {
+      items: [
+        { private: true, full_name: "purduehackers/restricted" },
+        { private: false, full_name: "purduehackers/example", internal: "omit" },
+      ],
+    }),
+  ).toEqual({ urls: ["https://github.com/purduehackers/example"] });
+  records.set(userPath, { user: { id: owner }, roles: [] });
+  expect(await recheckCapability(current, "organization.read", read)).toBe(false);
 });

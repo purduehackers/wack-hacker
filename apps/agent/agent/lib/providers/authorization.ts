@@ -31,17 +31,9 @@ export async function operatorAllowed(
   actor: string,
   read = discordRead,
 ) {
-  const readsMessages =
-    op.domain === "discord" &&
-    ["fetch_messages", "get_message", "search_messages"].includes(op.name);
   if (
     !configured(op) ||
-    !(await recheckCapability(
-      discordAuth({ ...scope, owner: actor }),
-      permission(op),
-      read,
-      readsMessages,
-    ))
+    !(await recheckCapability(discordAuth({ ...scope, owner: actor }), permission(op), read))
   )
     return false;
   if (op.spec.access.minRole !== "admin") return true;
@@ -137,6 +129,7 @@ export function requester(session: SessionInfo, op: OperationInfo) {
         parent: auth.attributes.channelId,
         thread: auth.attributes.threadId,
         organizer: auth.attributes.organizer === "true",
+        staff: auth.attributes.staff === "true",
       },
   ).data;
 }

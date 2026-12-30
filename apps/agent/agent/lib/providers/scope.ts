@@ -1,11 +1,14 @@
 /** @fileoverview Enforce organization boundaries that a provider's schema alone cannot express. */
 
 import { assertAccountScope } from "@wack/buffer/client.ts";
+import { discordSnapshot } from "@wack/discord/members.ts";
 import { Result } from "better-result";
 import { z, json as jsonType } from "zod";
 
-import { guildId } from "../../../lib/access.ts";
+import { discordAuth, discordRead, guildId } from "../../../lib/access.ts";
+import { discordHistory, historyAccess } from "../../../lib/history.ts";
 import { mcpFailure } from "../../../lib/mcp.ts";
+import { discordId } from "../../../lib/policy.ts";
 import type { Subject } from "../../../lib/wire.ts";
 import type { OperationInfo } from "./catalog.ts";
 import { inServer } from "./discord.ts";
@@ -90,6 +93,26 @@ function credentialField(input: z.JSONType): boolean {
 }
 const internal =
   /^(?:password|apiKey|apiKeyIndex|enableAPIKey|salt|hash|resetPasswordToken|resetPasswordExpiration|sessions|lockUntil|loginAttempts|filePath|overrideLock|overwriteExistingFiles)$/iu;
+async function discordScope(name: string, input: Input, scope: Subject, signal: AbortSignal) {
+  if (discordHistory.has("discord__" + name)) {
+    if (input.guild_id !== undefined && input.guild_id !== guildId) return false;
+    const rooms = z.array(discordId).min(1).max(25).safeParse([input.channel_id].flat()).data;
+    if (!rooms) return false;
+    const snapshot = discordSnapshot(discordRead);
+    const allowed = await Promise.all(
+      rooms.map((channel) => historyAccess(discordAuth(scope), channel, "investigate", snapshot)),
+    );
+    return allowed.every(Boolean) && !signal.aborted;
+  }
+  return (
+    (input.guild_id === undefined || input.guild_id === guildId) &&
+    !Object.hasOwn(input, "permissions") &&
+    !Object.hasOwn(input, "permission_overwrites") &&
+    (name !== "list_archived_threads" || !input.visibility || input.visibility === "public") &&
+    inServer(input, signal, scope)
+  );
+}
+
 /** Retain the originating Discord destination and provider account at dispatch. */
 export async function validScope(
   { domain, name }: OperationInfo,
@@ -100,15 +123,7 @@ export async function validScope(
   if (signal.aborted) return false;
   switch (domain) {
     case "discord":
-      return (
-        (input.guild_id === undefined || input.guild_id === guildId) &&
-        !Object.hasOwn(input, "permissions") &&
-        !Object.hasOwn(input, "permission_overwrites") &&
-        (name !== "search_messages" ||
-          (Array.isArray(input.channel_id) && input.channel_id.length > 0)) &&
-        (name !== "list_archived_threads" || !input.visibility || input.visibility === "public") &&
-        inServer(input, signal, scope)
-      );
+      return discordScope(name, input, scope, signal);
     case "github":
       return github(name, input);
     case "cloudflare":

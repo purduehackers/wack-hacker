@@ -4,6 +4,7 @@ import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { channelIds, includesChannel } from "@wack/discord/ids.ts";
 
 import { credentials, hasCredentials } from "../../../lib/connections.ts";
+import { discordHistory } from "../../../lib/history.ts";
 import { submitBadge } from "./badge.ts";
 import * as buffer from "./buffer/index.ts";
 import * as cms from "./cms/index.ts";
@@ -49,6 +50,9 @@ for (const [domain, tools] of Object.entries(registry)) {
   }
 }
 
+export const withheld =
+  "No public evidence to share here. Try a public source or continue in an organizer room.";
+
 /** Public media is a root operation, separate from the provider registry inventory. */
 export const operations = new Map(catalog);
 operations.set("create_phack_link", {
@@ -87,7 +91,9 @@ export function configured(
 }
 
 /** Commit Overflow checks the project and post owner for each member operation. */
-export function permission({ domain, spec }: OperationInfo) {
+export function permission({ domain, spec, key }: OperationInfo) {
+  if (discordHistory.has(key)) return "history.search";
+  if (key === "discord__list_events") return "public.read";
   const read = spec.access.risk === "read";
   if (domain === "commit-overflow" || domain === "badges")
     return read ? "public.read" : "public.create";

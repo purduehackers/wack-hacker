@@ -1,5 +1,6 @@
-/** @fileoverview Only public Discord conversations may offer model-managed search queries to Exa. */
+/** @fileoverview Treat the web as a public destination for every caller. */
 
+import { discordSnapshot } from "@wack/discord/members.ts";
 import { defineDynamic, type DynamicContext } from "eve/tools";
 import { webSearch } from "eve/tools/web_search";
 
@@ -12,7 +13,7 @@ import {
 import { audienceCheck } from "../../lib/memory/discord.ts";
 import { channelIds, discordId } from "../../lib/policy.ts";
 import { wireNull } from "../../lib/wire.ts";
-import { exa, explicitQuery, organizerWebSearch } from "../lib/search.ts";
+import { exa, searchRequest, organizerWebSearch } from "../lib/search.ts";
 
 const search = webSearch({
   provider: "exa",
@@ -40,19 +41,14 @@ export async function discoverSearch(ctx: DynamicContext, read: DiscordReader = 
   const { session, turn } = ctx;
   const actor = session.auth.current;
   const parent = discordId.safeParse(actor?.attributes.channelId).data;
-  if (turn?.status === "running" && explicitQuery(session, turn.metadata))
+  if (turn?.status === "running" && searchRequest(session, turn.metadata))
     return organizerWebSearch;
   if (!turn || !actor || !parent || !allowed(ctx, parent)) return wireNull;
   const eligible = await ctx.memo(
     [turn.id, actor.principalId, parent, actor.attributes.threadId],
     async ({ abortSignal }) => {
       if (abortSignal.aborted) return false;
-      const responses = new Map<string, Promise<unknown>>();
-      const snapshot: DiscordReader = (path) => {
-        const prior = responses.get(path) ?? read(path);
-        responses.set(path, prior);
-        return prior;
-      };
+      const snapshot = discordSnapshot(read);
       return (
         (await recheckCapability(actor, "public.read", snapshot)) &&
         (await audienceCheck(parent, snapshot)) &&

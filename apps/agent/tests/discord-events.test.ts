@@ -58,7 +58,7 @@ test("website and Discord listings use independent credentials", async () => {
   const website = dynamicEvaluate(publicEvents);
   const ctx = context();
   expect(await discover(ctx)).toMatchObject({
-    tools: { allow: ["list_events"] },
+    tools: { allow: ["fetch_messages", "get_message", "list_events", "search_messages"] },
   });
   expect(await website(ctx)).toBe(wireNull);
   delete process.env.CMS_MCP_TOKEN;

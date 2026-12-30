@@ -4,7 +4,7 @@ import { Err, Ok, Result } from "better-result";
 import { defineDynamic, defineTool, type ToolContext } from "eve/tools";
 import { z, json as jsonType } from "zod";
 
-import { sessionCapability } from "../../lib/access.ts";
+import { canDisclose, sessionCapability } from "../../lib/access.ts";
 import { actionStore } from "../../lib/actions.ts";
 import {
   operatorAllowed,
@@ -13,7 +13,13 @@ import {
   approved,
   rejected,
 } from "../lib/providers/authorization.ts";
-import { operations, configured, permission, type Operation } from "../lib/providers/catalog.ts";
+import {
+  operations,
+  configured,
+  permission,
+  withheld,
+  type Operation,
+} from "../lib/providers/catalog.ts";
 import { discordOperations } from "../lib/providers/discord.ts";
 import {
   projectProviderOutput,
@@ -40,6 +46,11 @@ async function execute(op: Operation, input: unknown, ctx: ToolContext) {
   if (op.spec.access.risk === "read") {
     if (!(await check(scope.owner))) return failure;
     const output = await Result.tryPromise(() => invoke(op, input, ctx));
+    if (
+      permission(op) === "organization.read" &&
+      !canDisclose(ctx.session.auth.current, "organizers")
+    )
+      return { error: withheld };
     if (Result.isError(output)) return failure;
     return Result.isOk(output.value) ? output.value.value : { error: output.value.error };
   }

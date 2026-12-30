@@ -21,7 +21,7 @@ interface CurrentWork {
 export interface Conversation {
   speaker?: string;
   origin?: Origin;
-  destination?: { parent: string; thread: string };
+  destination?: { parent: string; thread: string; organizer?: boolean };
   environment?: { capabilities: Capability[]; knowledge?: MemoryHit[]; work?: CurrentWork };
   context?: string;
 }
@@ -36,8 +36,9 @@ function abilities(grants: Capability[], channel?: string) {
     "history.search":
       hasCredentials(["DISCORD_BOT_TOKEN"]) &&
       !!archiveToken() &&
-      "Search this channel's Discord history and cite messages",
-    "organization.read": "Investigate project issues and check records in connected services",
+      "Search Discord history across channels with Alexandria and cite messages visible to this audience",
+    "organization.read":
+      "Investigate project issues and check connected services. Share private records only in organizer rooms",
     "organization.draft": "Prepare project plans, announcements and drafts",
     "organization.write":
       storage &&
@@ -108,6 +109,7 @@ export function conversationContext(options: Conversation, current?: string) {
     environment: environment && {
       ...(destination && {
         guild: guildId,
+        audience: destination.organizer ? "organizers" : "public",
         channel: destination.parent,
         thread: destination.thread,
       }),

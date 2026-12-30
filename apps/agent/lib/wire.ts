@@ -34,10 +34,12 @@ export const subject = z.strictObject({
   parent: snowflake,
   thread: snowflake,
   organizer: z.boolean(),
+  // A member may investigate on behalf of the organization in a public session.
+  staff: z.boolean().optional(),
 });
 export type Subject = z.output<typeof subject>;
 
-const active = subject.extend({
+const active = subject.omit({ staff: true }).extend({
   session: z.string().min(1).max(256),
   turn: z.string().min(1).max(256),
 });

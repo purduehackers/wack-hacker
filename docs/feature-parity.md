@@ -22,7 +22,7 @@ The baseline is [main at c2fc2816](https://github.com/purduehackers/wack-hacker/
 
 [One Eve agent](../apps/agent/agent/agent.ts) discovers [native connections](../apps/agent/agent/connections). GitHub, Vercel, Linear, Buffer, Cloudflare, the Purdue Hackers CMS, Discord, Exa, Hunter and Resend use their hosted servers. Notion and Sentry use the providers’ packaged MCPs with service credentials. Account permissions determine availability.
 
-The [access map](../apps/agent/agent/lib/providers/policy.ts) and [approval policy](../apps/agent/agent/lib/providers/authorization.ts) use the operation and validated arguments. Editing an event with `send` set requires a second organizer. A saved event alone cannot confirm that email went out. The gateway scopes Discord history to the current channel or thread. Eve and the action record can recover a lost acknowledgement from the original call. An unknown result without provider evidence stays quarantined.
+The [access map](../apps/agent/agent/lib/providers/policy.ts) and [approval policy](../apps/agent/agent/lib/providers/authorization.ts) use the operation and validated arguments. Editing an event with `send` set requires a second organizer. A saved event alone cannot confirm that email went out. The gateway rechecks each cited Discord message and its audience at delivery, including cross-channel results. Eve and the action record can recover a lost acknowledgement from the original call. An unknown result without provider evidence stays quarantined.
 
 ### Local operations
 

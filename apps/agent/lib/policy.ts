@@ -1,5 +1,6 @@
-/** @fileoverview Every layer can remove capabilities. Only reviewed configuration can offer them. */
+/** @fileoverview The caller authorizes research. Evidence determines where an answer belongs. */
 
+import { Engine, module as rules } from "@rayhanadev/verdex";
 import { includesChannel } from "@wack/discord/ids.ts";
 import { discordId, channelIds } from "@wack/discord/ids.ts";
 import { Result } from "better-result";
@@ -34,7 +35,37 @@ export type ChannelPolicy = z.output<typeof policy>;
 export type Principal =
   | { kind: "member"; userId: string }
   | { kind: "routine"; routineId: string; occurrenceId: string };
-export type Audience = "public" | "organizers";
+const audience = z.enum(["public", "organizers"]);
+export type Audience = z.output<typeof audience>;
+
+const access = new Engine().add(
+  rules("access", {
+    input: z.object({ organizer: z.boolean(), audience, source: audience }),
+  })
+    .default("investigate", false)
+    .when("investigate", ({ input }) => input.source === "public" || input.organizer)
+    .default("disclose", false)
+    .when(
+      "disclose",
+      ({ input }) =>
+        input.source === "public" || (input.organizer && input.audience === "organizers"),
+    ),
+);
+
+/** Both decisions presume an authenticated guild member with a valid tool and provider scope. */
+export function permits(
+  action: "investigate" | "disclose",
+  organizer: boolean,
+  destination: Audience,
+  source: Audience,
+) {
+  const input = { organizer, audience: destination, source };
+  const result =
+    action === "investigate"
+      ? access.evaluate("access.investigate", { input })
+      : access.evaluate("access.disclose", { input });
+  return result.ok && result.decision.defined && result.decision.result;
+}
 
 export const channelPolicies = z
   .string()
@@ -171,7 +202,19 @@ function allowedByPrincipal(scope: Scope, name: Capability) {
       channel.dailyBudget > 0
     );
   if (!discordId.safeParse(principal.userId).success) return false;
-  if (open || name === "workspace.native") return true;
+  if (name === "public.read" || name === "history.search" || name === "organization.read")
+    return permits(
+      "investigate",
+      !!scope.organizer,
+      scope.audience,
+      name === "organization.read" ? "organizers" : "public",
+    );
+  return canAct(scope, name);
+}
+
+function canAct(scope: Scope, name: Capability) {
+  const { channel } = scope;
+  if (name === "public.create" || name === "workspace.native") return true;
   if (name === "workspace.virtual" && scope.audience === "public")
     return (
       channel.environment === "project" &&
@@ -189,8 +232,7 @@ function allowedByPrincipal(scope: Scope, name: Capability) {
       return true;
   }
   return (
-    !!scope.organizer &&
-    scope.audience === "organizers" &&
+    permits("disclose", !!scope.organizer, scope.audience, "organizers") &&
     (channel.environment === "organizer" || channel.environment === "project")
   );
 }
@@ -199,7 +241,10 @@ function allowedByPrincipal(scope: Scope, name: Capability) {
 export function effectiveCapabilities(scope: Scope): Capability[] {
   return capability.options.filter(
     (name) =>
-      scope.channel.capabilities.includes(name) &&
+      (scope.channel.capabilities.includes(name) ||
+        ((name === "history.search" ||
+          (name === "organization.read" && scope.audience === "public")) &&
+          scope.channel.capabilities.includes("public.read"))) &&
       scope.workflow.includes(name) &&
       scope.provider.includes(name) &&
       allowedByPrincipal(scope, name),

@@ -75,6 +75,7 @@ export const parentChannel = z.object({
   id: discordId,
   guild_id: z.literal(guildId),
   type: z.literal(0),
+  nsfw: z.boolean().optional(),
   permission_overwrites: z.array(overwrite),
 });
 const publicParent = parentChannel.extend({ type: z.literal([0, 15]) });
@@ -227,4 +228,50 @@ export async function recheckMember(
 ): Promise<boolean> {
   const result = await Result.tryPromise(() => currentAccess(subject, read, approvedProjectBot));
   return Result.isOk(result) && result.value;
+}
+
+/** Share a permission snapshot only within one operation. Delivery always creates a fresh one. */
+export function discordSnapshot(read: DiscordReader): DiscordReader {
+  const responses = new Map<string, Promise<unknown>>();
+  return (path) => {
+    const prior = responses.get(path) ?? read(path);
+    responses.set(path, prior);
+    return prior;
+  };
+}
+
+/** Classify the minimum readership proven by Discord, including the parent of a public thread. */
+export async function historyAudience(channel: string, owner: string, read: DiscordReader) {
+  const raw = await read("/channels/" + channel);
+  const thread = publicThread.safeParse(raw).data;
+  const parent = thread ? await read("/channels/" + thread.parent_id) : raw;
+  const room = publicParent.safeParse(parent).data;
+  if (!room || room.nsfw || (thread?.id ?? room.id) !== channel) return "restricted" as const;
+  const entries = room.permission_overwrites;
+  const guildRoles = roles.safeParse(await read("/guilds/" + guildId + "/roles")).data;
+  const required = view | (1n << 16n);
+  if (!guildRoles || entries.some((entry) => entry.id !== guildId && !!(entry.deny & required)))
+    return "restricted" as const;
+  const visible = (assigned: string[]) =>
+    canView(
+      { user: { id: owner }, roles: assigned },
+      guildRoles,
+      entries.filter((entry) => entry.type === 0),
+      required,
+    );
+  const everyone = visible([]);
+  if (!everyone && !visible([organizerRole])) return "restricted" as const;
+  const allowed = await recheckMember(
+    {
+      owner,
+      parent: room.id,
+      thread: channel,
+      organizer: false,
+      history: true,
+      review: !everyone,
+    },
+    read,
+  );
+  if (!allowed) return "restricted" as const;
+  return everyone ? ("public" as const) : ("organizers" as const);
 }

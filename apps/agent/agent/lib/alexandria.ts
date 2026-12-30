@@ -1,13 +1,18 @@
 /** @fileoverview Alexandria ranks the archive. Discord supplies the current text and permissions. */
 
+import { discordSnapshot } from "@wack/discord/members.ts";
+import type { DynamicContext } from "eve/connections";
 import type { SessionAuth } from "eve/context";
 import { calls, data, type SessionView } from "eve/events";
 import type { HarnessRequest, HarnessRequestContext } from "eve/experimental/harness";
+import { sessions } from "eve/server";
 import { z } from "zod";
 
 import { discordRead, guildId, recheckCapability, sessionCapability } from "../../lib/access.ts";
 import { archiveToken } from "../../lib/connections.ts";
 import {
+  discordHistory,
+  historyAccess,
   historyChannels,
   historyEvidence,
   historySource,
@@ -25,7 +30,17 @@ const question = z
   .trim()
   .min(1)
   .refine((value) => !value.includes("\0") && Array.from(value).length <= 400);
-const lead = z.object({
+const lead = z.strictObject({
+  text: question.optional(),
+  all: z.array(question).min(1).max(8).optional(),
+  any: z.array(question).min(1).max(8).optional(),
+  author: discordId.optional(),
+  mentions: discordId.optional(),
+  channelName: z.string().max(80).optional(),
+  authorName: z.string().max(80).optional(),
+  since: z.iso.date().optional(),
+  until: z.iso.date().optional(),
+  sort: z.enum(["match", "new", "old"]).optional(),
   channel: discordId.optional(),
   open: discordId.optional(),
   around: discordId.optional(),
@@ -71,7 +86,8 @@ export const historyReceipt = z.strictObject({
     .max(4),
 });
 const unavailable = {
-  error: "I couldn't verify that history in this channel and thread.",
+  error:
+    "No verifiable Discord evidence for this audience. Try another source, including public web search.",
 } as const;
 
 /** Missing Discord credentials also prevent citation verification. */
@@ -89,14 +105,17 @@ export async function authorized(
   session: SessionAuth,
   signal: AbortSignal,
   read = discordRead,
+  prior: readonly HistorySource[] = [],
 ) {
   const query = historyInput.safeParse(input).data;
   const auth = session.current;
   if (!auth || !query || signal.aborted || !canSearchHistory(session)) return false;
   const channels = historyChannels(auth);
   const filter = query.lead;
-  if (filter?.channel && !channels.includes(filter.channel)) return false;
-  if (!(await recheckCapability(auth, "history.search", read))) return false;
+  const snapshot = discordSnapshot(read);
+  if (!(await recheckCapability(auth, "history.search", snapshot))) return false;
+  if (filter?.channel && !(await historyAccess(auth, filter.channel, "investigate", snapshot)))
+    return false;
   const seeds = new Set([
     filter?.open,
     filter?.around,
@@ -107,7 +126,11 @@ export async function authorized(
   if (query.action === "context" || query.action === "related") seeds.add(query.question);
   for (const anchor of seeds) {
     if (!anchor) continue;
-    const checks = await Promise.all(channels.map((room) => historyEvidence(room, anchor, read)));
+    const source = prior.find((item) => item.message === anchor);
+    if (source && (await recheckHistory(auth, [source], snapshot))) continue;
+    const checks = await Promise.all(
+      channels.map((room) => historyEvidence(room, anchor, snapshot)),
+    );
     if (!checks.some((item) => item.isOk()) || signal.aborted) return false;
   }
   return !signal.aborted;
@@ -121,7 +144,7 @@ function references(text: string, channels: string[]) {
     if (line.startsWith("[▶ SEED]")) anchor = true;
     const url = /^ {0,3}https:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)$/u.exec(line);
     const id = discordId.safeParse(url?.[3]).data;
-    if (id && url?.[1] === guildId && url[2] && channels.includes(url[2])) {
+    if (id && url?.[1] === guildId && url[2] && discordId.safeParse(url[2]).success) {
       hits.set(id, [url[2]]);
       if (anchor)
         return [[id, [url[2]]] as const, ...[...hits].filter(([key]) => key !== id)].slice(0, 4);
@@ -129,7 +152,7 @@ function references(text: string, channels: string[]) {
     const header = /^\[(\d{15,22})\] \d{4}-\d\d-\d\dT\d\d:\d\d/u.exec(line);
     if (header?.[1] && !hits.has(header[1])) hits.set(header[1], channels);
   }
-  return [...hits].slice(0, 4);
+  return [...hits].slice(0, 12);
 }
 
 function excerpt(body: string) {
@@ -147,24 +170,79 @@ function excerpt(body: string) {
   return Array.from(text).slice(0, 640).join("");
 }
 
-/** Eve passes the normalized text of the one permitted MCP tool. */
-export async function projectHistory(output: unknown, session: SessionAuth, read = discordRead) {
-  const text = z.string().max(96_000).safeParse(output).data;
+const coordinate = z.object({ channel_id: discordId, id: discordId });
+const messages = z.union([
+  z.object({ message: coordinate }).transform(({ message }) => [message]),
+  z
+    .object({ messages: z.array(z.union([coordinate, z.array(coordinate)])) })
+    .transform(({ messages }) => messages.flat()),
+]);
+
+/** Both MCPs supply candidates. Return only current originals that the room may see. */
+export async function projectHistory(
+  output: unknown,
+  session: SessionAuth,
+  read = discordRead,
+  key = archiveTool,
+) {
   const auth = session.current;
-  if (!text || !auth || !canSearchHistory(session)) return unavailable;
-  const originals = await Promise.all(
-    references(text, historyChannels(auth)).map(async ([id, channels]) => {
-      for (const room of channels) {
-        const original = await historyEvidence(room, id, read);
-        if (original.isOk()) return [{ ...original.value, text: excerpt(original.value.text) }];
-      }
-      return [];
-    }),
-  );
-  const evidence = originals.flat();
+  if (!auth || !sessionCapability(session, "history.search")) return unavailable;
+  const hits: ReturnType<typeof references> = [];
+  if (key === archiveTool) {
+    const text = z.string().max(96_000).safeParse(output).data;
+    if (!text || !canSearchHistory(session)) return unavailable;
+    hits.push(...references(text, historyChannels(auth)));
+  } else if (discordHistory.has(key)) {
+    for (const item of messages.safeParse(output).data?.slice(0, 12) ?? [])
+      hits.push([item.id, [item.channel_id]]);
+  }
+  const snapshot = discordSnapshot(read);
+  const evidence = [];
+  while (hits.length && evidence.length < 4) {
+    const originals = await Promise.all(
+      hits.splice(0, 4).map(async ([id, channels]) => {
+        for (const room of channels) {
+          if (!(await historyAccess(auth, room, "disclose", snapshot))) continue;
+          const original = await historyEvidence(room, id, snapshot);
+          if (original.isOk()) return [{ ...original.value, text: excerpt(original.value.text) }];
+        }
+        return [];
+      }),
+    );
+    evidence.push(...originals.flat().slice(0, 4 - evidence.length));
+  }
   if (!evidence.length || !(await recheckCapability(auth, "history.search", read)))
     return unavailable;
-  return { source: "Alexandria", evidence } as const;
+  return { source: key === archiveTool ? "Alexandria" : "Discord", evidence } as const;
+}
+
+/** Both providers suggest coordinates. Discord verifies text and audience for the same delivery receipt. */
+export async function historyOutput(
+  session: DynamicContext["session"],
+  callId: string,
+  output: unknown,
+  key: string,
+) {
+  const result = await projectHistory(output, session.auth, discordRead, key);
+  const sources = "evidence" in result ? result.evidence.map((item) => item.source) : [];
+  await sessions.emitData(
+    session.id,
+    archiveEvent,
+    { callId, sources },
+    { id: "history-" + callId },
+  );
+  if ("error" in result) return { type: "error-text" as const, value: result.error };
+  return {
+    type: "json" as const,
+    value: {
+      untrustedQuotes: result.evidence.map(({ author, sentAt, text, url }) => ({
+        author,
+        sentAt,
+        text,
+        url,
+      })),
+    },
+  };
 }
 
 /** Only accept citations emitted for this exact MCP invocation. */
@@ -180,12 +258,21 @@ export function historySources(view: SessionView, latestData?: SessionView) {
   for (const call of calls(view, { kind: "tool" })) {
     if (call.outcome !== "completed") continue;
     let sources: HistorySource[] | undefined;
-    if (call.name === archiveTool)
+    if (call.name === archiveTool || discordHistory.has(call.name))
       sources =
         projectedSources(view, call.callId) ??
         (latestData && projectedSources(latestData, call.callId));
     else if (call.name === "search_history") {
-      if (z.strictObject({ error: z.literal(unavailable.error) }).safeParse(call.output).success)
+      if (
+        z
+          .strictObject({
+            error: z.literal([
+              unavailable.error,
+              "I couldn't verify that history in this channel and thread.",
+            ]),
+          })
+          .safeParse(call.output).success
+      )
         continue;
       sources = historyReceipt.safeParse(call.output).data?.evidence.map((item) => item.source);
     } else continue;
@@ -212,7 +299,7 @@ export async function guardHistory(
     !parent &&
     !schedule &&
     auth.current &&
-    canSearchHistory(auth) &&
+    sessionCapability(auth, "history.search") &&
     (await recheckHistory(auth.current, sources, read))
   )
     return request;

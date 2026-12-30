@@ -1,17 +1,21 @@
 /** @fileoverview Keep MCP discovery in Eve and bind writes to Wack's Discord approval. */
 
+import { published } from "@wack/events/event-feed.ts";
 import { Result } from "better-result";
 import {
   defineMcpClientConnection,
   type DynamicContext,
   type McpClientConnectionDefinition,
 } from "eve/connections";
+import type { SessionAuthContext } from "eve/context";
 import { calls } from "eve/events";
 import { z, json as jsonType } from "zod";
 
-import { sessionCapability } from "../../../lib/access.ts";
+import { canDisclose, sessionCapability } from "../../../lib/access.ts";
 import { actionStore } from "../../../lib/actions.ts";
 import { subject, wireNull } from "../../../lib/wire.ts";
+import { historyOutput } from "../alexandria.ts";
+import { publicCalendar } from "../calendar.ts";
 import {
   approved,
   operatorAllowed,
@@ -19,7 +23,7 @@ import {
   rejected,
   requester,
 } from "./authorization.ts";
-import { configured, permission } from "./catalog.ts";
+import { configured, permission, withheld, type OperationInfo } from "./catalog.ts";
 import { mediaTools, visibleDiscord } from "./discord.ts";
 import { remote } from "./policy.ts";
 import { receipt } from "./receipt.ts";
@@ -41,8 +45,7 @@ export function connection(
   domain: string,
   server: Server,
 ) {
-  if (session.schedule || session.parent || !sessionCapability(session.auth, "organization.read"))
-    return wireNull;
+  if (session.schedule || session.parent) return wireNull;
   const allow = methods(session, domain);
 
   const { token, auth, headers, url, description } = server;
@@ -51,7 +54,12 @@ export function connection(
   return defineMcpClientConnection({
     description,
     url,
-    instanceKey: domain + ":" + url,
+    instanceKey: [
+      domain,
+      url,
+      session.auth.current?.attributes.organizer,
+      session.auth.current?.attributes.staff,
+    ].join(":"),
     protocolVersionDiscovery: false,
     tools: { allow },
     ...(credentials && { auth: credentials }),
@@ -78,7 +86,7 @@ export function connection(
           !(await validScope(op, input, scope, call.abortSignal))
         )
           return "denied";
-        if (permission(op) === "organization.read")
+        if (op.spec.access.risk === "read")
           return call.toolAnnotations?.destructiveHint && op.key !== "vercel__artifact_query"
             ? "denied"
             : "approved";
@@ -121,6 +129,20 @@ export function connection(
   });
 }
 
+function scopedOutput(op: OperationInfo, auth: SessionAuthContext, output: unknown) {
+  const scoped =
+    op.domain === "discord"
+      ? visibleDiscord(
+          {
+            parent: String(auth.attributes.channelId),
+            thread: String(auth.attributes.threadId),
+          },
+          output,
+        ).unwrapOr({ isError: true })
+      : output;
+  return providerOutput(op, scoped);
+}
+
 function projection(
   { session, turn, view }: Pick<DynamicContext, "session" | "turn" | "view">,
   domain: string,
@@ -130,58 +152,83 @@ function projection(
       const key = ctx.toolName.includes("__") ? ctx.toolName : domain + "__" + ctx.toolName;
       const op = remote.get(key);
 
-      if (!op || op.domain !== domain) return failure;
       const auth = session.auth.current;
-      const scoped =
-        domain === "discord"
-          ? visibleDiscord(
-              {
-                parent: String(auth?.attributes.channelId),
-                thread: String(auth?.attributes.threadId),
-              },
-              output,
-            ).unwrapOr({ isError: true })
-          : output;
-      const value = providerOutput(op, scoped);
-      if (permission(op) === "organization.write") {
-        const input =
-          turn &&
-          calls(view, { turnId: turn.id }).find(
-            (call) => call.callId === ctx.callId && call.name === op.key,
-          )?.input;
-        const result =
-          turn &&
-          (await actionStore()?.finishConnection(
-            { sessionId: session.id, turnId: turn.id, callId: ctx.callId },
-            Result.isOk(value)
-              ? receipt(op, domain === "cms" ? value.value : output, input)
-              : undefined,
-          ));
-        if (result && Result.isOk(result) && result.value.status === "failed")
-          return {
-            type: "error-text",
-            value: "The provider rejected or cancelled this operation.",
-          };
-        if (!result || Result.isError(result) || result.value.status !== "confirmed")
-          return failure;
-        if (Result.isOk(value))
-          return ctx.defaultModelOutput({
-            evidence: result.value.providerReceipt?.split(":")[1],
-            result: value.value,
-          });
+      if (!op || op.domain !== domain || !auth) return failure;
+      if (permission(op) === "history.search")
+        return historyOutput(session, ctx.callId, output, key);
+      const value = scopedOutput(op, auth, output);
+      if (op.spec.access.risk === "read") {
+        return ctx.defaultModelOutput(readEvidence(op, auth, value));
       }
-      return Result.isError(value) ? failure : ctx.defaultModelOutput(value.value);
+      if (!turn) return failure;
+      const input = calls(view, { turnId: turn.id }).find(
+        (call) => call.callId === ctx.callId && call.name === op.key,
+      )?.input;
+      const result = await actionStore()?.finishConnection(
+        { sessionId: session.id, turnId: turn.id, callId: ctx.callId },
+        Result.isOk(value)
+          ? receipt(op, domain === "cms" ? value.value : output, input)
+          : undefined,
+      );
+      if (result && Result.isOk(result) && result.value.status === "failed")
+        return {
+          type: "error-text",
+          value: "The provider rejected or cancelled this operation.",
+        };
+      if (!result || Result.isError(result) || result.value.status !== "confirmed") return failure;
+      if (Result.isOk(value))
+        return ctx.defaultModelOutput({
+          evidence: result.value.providerReceipt?.split(":")[1],
+          result: value.value,
+        });
+      return failure;
     },
   };
 }
 
+function readEvidence(
+  op: OperationInfo,
+  auth: SessionAuthContext,
+  result: ReturnType<typeof scopedOutput>,
+) {
+  if (!canDisclose(auth, "organizers")) return publicEvidence(op.key, result.unwrapOr(undefined));
+  return result.unwrapOr({ error: "Provider data unavailable." });
+}
+
+const repository = z.object({
+  private: z.literal(false),
+  visibility: z.literal("public").optional(),
+  full_name: z.string().regex(/^purduehackers\/[\w.-]+$/iu),
+});
+const repositories = z.object({ items: z.array(jsonType()) });
+
+/** Only independently public fields may enter a shared model context. Never return the raw envelope. */
+export function publicEvidence(key: string, value: unknown) {
+  if (key === "discord__list_events") return publicCalendar(value, new Date());
+  if (key === "cms__findEvents") {
+    const events = [value].flat().flatMap((item) => published.safeParse(item).data ?? []);
+    if (events.length) return { events };
+  }
+  if (key === "github__search_repositories") {
+    const urls = repositories.safeParse(value).data?.items.flatMap((item) => {
+      const repo = repository.safeParse(item).data;
+      return repo ? ["https://github.com/" + repo.full_name] : [];
+    });
+    if (urls?.length) return { urls };
+  }
+  return { error: withheld };
+}
+
 function methods(session: DynamicContext["session"], domain: string) {
   const allow: string[] = [];
-  const write = sessionCapability(session.auth, "organization.write");
+  const visible = new Map<string, boolean>();
   for (const key of remote.keys()) {
     if (!key.startsWith(domain + "__")) continue;
     const op = remote.get(key);
-    if (!op || !configured(op) || (!write && permission(op) === "organization.write")) continue;
+    if (!op || !configured(op)) continue;
+    const name = permission(op);
+    if (!visible.has(name)) visible.set(name, sessionCapability(session.auth, name));
+    if (!visible.get(name)) continue;
     if (domain === "discord" && mediaTools.has(op.name)) continue;
     allow.push(op.name);
   }

@@ -2,12 +2,19 @@
 
 import { createHash } from "node:crypto";
 
+import { discordSnapshot, historyAudience } from "@wack/discord/members.ts";
 import { Result, TaggedError } from "better-result";
 import type { SessionAuthContext } from "eve/context";
 import { z } from "zod";
 
-import { discordRead, guildId, recheckCapability } from "./access.ts";
+import { discordRead, guildId, recheckCapability, evidenceAllowed } from "./access.ts";
 import { discordId } from "./policy.ts";
+
+export const discordHistory = new Set([
+  "discord__get_message",
+  "discord__fetch_messages",
+  "discord__search_messages",
+]);
 
 export const historySource = z.strictObject({
   channel: discordId,
@@ -38,6 +45,19 @@ export function historyChannels(auth: SessionAuthContext) {
   return [...new Set(z.array(discordId).safeParse([channelId, threadId]).data)];
 }
 
+/** The bot's rollout channels control intake, not the set of sources it can search. */
+export async function historyAccess(
+  auth: SessionAuthContext,
+  channel: string,
+  action: "investigate" | "disclose",
+  read = discordRead,
+) {
+  if (!discordId.safeParse(channel).success) return false;
+  if (historyChannels(auth).includes(channel)) return true;
+  const audience = await historyAudience(channel, auth.principalId, read);
+  return audience !== "restricted" && evidenceAllowed(auth, action, audience);
+}
+
 /** Archive matches are hints. Only the current Discord message can supply evidence. */
 export async function historyEvidence(channel: string, id: string, read = discordRead) {
   if (!discordId.safeParse(channel).success || !discordId.safeParse(id).success)
@@ -62,19 +82,20 @@ export async function recheckHistory(
   sources: readonly HistorySource[],
   read = discordRead,
 ) {
-  const channels = historyChannels(auth);
+  const snapshot = discordSnapshot(read);
   if (
     !sources.length ||
     sources.length > 48 ||
-    !sources.every((ref) => historySource.safeParse(ref).success && channels.includes(ref.channel))
+    !sources.every((ref) => historySource.safeParse(ref).success)
   )
     return false;
-  if (!(await recheckCapability(auth, "history.search", read))) return false;
+  if (!(await recheckCapability(auth, "history.search", snapshot))) return false;
   const verified = await Result.tryPromise(async () => {
     for (let start = 0; start < sources.length; start += 4) {
       const checks = await Promise.all(
         sources.slice(start, start + 4).map(async (ref) => {
-          const result = await historyEvidence(ref.channel, ref.message, read);
+          if (!(await historyAccess(auth, ref.channel, "disclose", snapshot))) return false;
+          const result = await historyEvidence(ref.channel, ref.message, snapshot);
           return Result.isOk(result) && result.value.source.digest === ref.digest;
         }),
       );

@@ -350,14 +350,15 @@ export class Discord {
 
   #subject(job: Received, data: RequestData, thread = job.channel): Subject {
     const { parent, source, owner } = job;
+    const staff = data.member.roles.cache.has(organizerRole);
     const organizer =
+      staff &&
       organizerDestination(parent, this.#config) &&
-      data.member.roles.cache.has(organizerRole) &&
       (!this.#config.DISCORD_CHANNEL_IDS.includes("*") ||
         !data.home
           .permissionsFor(data.home.guild.roles.everyone)
           .has(PermissionFlagsBits.ViewChannel));
-    return { parent, source, owner, organizer, thread };
+    return { parent, source, owner, organizer, thread, ...(!organizer && staff && { staff }) };
   }
 
   async #knowledge(subject: Subject, text: string): Promise<MemoryHit[]> {
@@ -793,6 +794,7 @@ export class Discord {
       parent,
       thread,
       organizer,
+      staff: job.staff && data.member.roles.cache.has(organizerRole),
       text: data.text || "Review the attached files.",
       evidence: context,
       memory: job.memory,

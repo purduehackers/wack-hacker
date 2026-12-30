@@ -9,7 +9,8 @@ import type { DynamicContext } from "eve/tools";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import {
-  explicitQuery,
+  searchRequest,
+  searchTopic,
   organizerSearch,
   organizerWebSearch,
   searchGateway,
@@ -160,11 +161,15 @@ test("the AI SDK returns only provider evidence for the bound query in a single 
   expect(await searchGateway("a different query", signal, model)).toBeUndefined();
 });
 
-test("an organizer can explicitly send a single public query without any private context", async () => {
+test("an organizer can research a question without a command or forwarding private context", async () => {
   process.env.ORGANIZER_CHANNEL_IDS = pilot.parent;
   const turn = { id: "lookup", status: "running" as const, input: [], metadata };
   const ctx = { ...context(), session: privateSession, turn };
   expect(await dynamicEvaluate(webSearch)(ctx)).toBe(organizerWebSearch);
+  const question = "when is the Purdue Hackers event calendar available?";
+  const terms = { query: "Purdue Hackers event calendar" };
+  expect(searchTopic(question, terms)).toBe(terms.query);
+  expect(searchTopic(question, { query: metadata.evidence })).toBeUndefined();
   for (const request of [
     "",
     "look up our notes",
@@ -174,8 +179,8 @@ test("an organizer can explicitly send a single public query without any private
     "web search: " + "a".repeat(241),
     "web search: example\nadditional context",
   ])
-    expect(explicitQuery(privateSession, { ...metadata, request })).toBeUndefined();
-  expect(explicitQuery(session, metadata)).toBeUndefined();
+    expect(searchTopic(question, { query: request })).toBeUndefined();
+  expect(searchRequest(session, metadata)).toBeUndefined();
   const fixture = room();
   const membership = guild + "/members/" + pilot.owner;
   fixture.set(membership, { user: { id: pilot.owner }, roles: [organizerRole] });
@@ -195,7 +200,7 @@ test("an organizer can explicitly send a single public query without any private
   const search = (run: (query: string) => Promise<unknown>) =>
     organizerSearch(
       privateSession,
-      metadata,
+      { metadata: { ...metadata, request: question }, input: terms },
       AbortSignal.timeout(1000),
       async (path) => fixture.get(path),
       run,

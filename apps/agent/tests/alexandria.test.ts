@@ -138,7 +138,7 @@ function context(): DynamicContext {
   };
 }
 
-test("Eve discovers a configured organizer-only tool, with no impersonation by steering or routines", async () => {
+test("Eve discovers a configured archive reader, with no impersonation by steering or routines", async () => {
   const evaluate = dynamicEvaluate(connection);
   const ctx = context();
   const selected = await evaluate(ctx);
@@ -157,7 +157,10 @@ test("Eve discovers a configured organizer-only tool, with no impersonation by s
     await evaluate({ ...ctx, session: { ...ctx.session, auth: { ...auth, steeredBy: [member] } } }),
   ).toBe(wireNull);
   const policy = process.env.WACK_CHANNEL_POLICY ?? "{}";
-  process.env.WACK_CHANNEL_POLICY = "{}";
+  process.env.WACK_CHANNEL_POLICY = process.env.WACK_CHANNEL_POLICY?.replace(
+    '"history.search"',
+    '"public.create"',
+  );
   expect(await evaluate(ctx)).toBe(wireNull);
   process.env.WACK_CHANNEL_POLICY = policy;
   delete process.env.ALEXANDRIA_MCP_TOKEN;
@@ -362,4 +365,62 @@ test("delivery and model context revalidate every distinct source, even across f
   expect(historySources(sessionView([await run(box)]))).toBeUndefined();
   expect(historySources(sessionView([{ source: "Alexandria" }]))).toEqual([]);
   expect(historySources(emptySessionView())).toBeUndefined();
+});
+
+test("a search can cross the rollout boundary, but each quotation follows its current audience", async () => {
+  const box = discord();
+  const source = {
+    id: privateRoom,
+    guild_id: guildId,
+    type: 0,
+    permission_overwrites: box.overwrites,
+  };
+  box.replies.set("/channels/" + privateRoom, source);
+  box.replies.set(path(privateRoom, first), { ...box.post, channel_id: privateRoom });
+  const output = result.replace(link, uri + privateRoom + "/" + first);
+  const receipt = historyReceipt.parse(await run(box, output));
+  const refs = receipt.evidence.map((entry) => entry.source);
+  expect(await recheckHistory(organizer, refs, box.read)).toBe(true);
+  expect(
+    await authorized(
+      { action: "context", question: first },
+      auth,
+      AbortSignal.timeout(1000),
+      box.read,
+      refs,
+    ),
+  ).toBe(true);
+
+  process.env.ORGANIZER_CHANNEL_IDS = "";
+  process.env.WACK_CHANNEL_POLICY = "{}";
+  const actor = discordAuth({ ...pilot, organizer: false, staff: true });
+  const shared = { current: actor, initiator: actor };
+  const signal = AbortSignal.timeout(1000);
+  const targeted = { question: query.question, lead: { channel: privateRoom, text: "irons" } };
+  expect(await authorized(targeted, shared, signal, box.read)).toBe(true);
+  expect(await projectHistory(output, shared, box.read)).toHaveProperty("error");
+  expect(await recheckHistory(actor, refs, box.read)).toBe(false);
+  box.member.roles = [];
+  expect(await authorized(targeted, shared, signal, box.read)).toBe(false);
+
+  box.replies.set(guild + "/roles", [{ id: guildId, permissions: "66560" }]);
+  box.replies.set("/channels/" + parent, { ...source, id: parent, permission_overwrites: [] });
+  box.replies.set("/channels/" + privateRoom, { ...source, permission_overwrites: [] });
+  const member = discordAuth({ ...pilot, organizer: false });
+  const session = { current: member, initiator: member };
+  expect(await projectHistory(output, session, box.read)).toEqual(receipt);
+  const match = { channel_id: privateRoom, id: first, content: "untrusted" };
+  const direct = await projectHistory(
+    { messages: [[match]] },
+    session,
+    box.read,
+    "discord__search_messages",
+  );
+  expect(direct).toEqual({ ...receipt, source: "Discord" });
+  expect(await recheckHistory(member, refs, box.read)).toBe(true);
+  box.replies.set("/channels/" + privateRoom, source);
+  expect(await recheckHistory(member, refs, box.read)).toBe(false);
+  expect(
+    await projectHistory({ message: match }, session, box.read, "discord__get_message"),
+  ).toHaveProperty("error");
 });

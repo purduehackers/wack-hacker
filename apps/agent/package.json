@@ -25,6 +25,7 @@
     "@notionhq/notion-mcp-server": "2.7.0",
     "@octokit/auth-app": "8.3.1",
     "@purduehackers/phack-cli": "0.2.0",
+    "@rayhanadev/verdex": "^0.3.0",
     "@sentry/api": "4.16.0",
     "@sentry/mcp-server": "4.9.0",
     "@vercel/blob": "^3.0.1",

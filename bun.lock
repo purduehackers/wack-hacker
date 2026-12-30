@@ -29,6 +29,7 @@
         "@notionhq/notion-mcp-server": "2.7.0",
         "@octokit/auth-app": "8.3.1",
         "@purduehackers/phack-cli": "0.2.0",
+        "@rayhanadev/verdex": "^0.3.0",
         "@sentry/api": "4.16.0",
         "@sentry/mcp-server": "4.9.0",
         "@vercel/blob": "^3.0.1",
@@ -519,6 +520,8 @@
     "@purduehackers/time": ["@purduehackers/time@0.7.0", "", { "dependencies": { "@types/react": "^18.2.22", "date-fns": "^2.30.0", "preact": "^10.19.3", "react": "^18.2.0", "rgb-hex": "3.0.0" } }, "sha512-sQ/TLTWh+FK1S2k78K/OZ1UmXwhKmtM/smsPqVdxEcqNCYHQcdr9MMePcDpzoEqLwAG87nlIv0Dkm6xVbh85mQ=="],
 
     "@rayhanadev/ox": ["@rayhanadev/ox@0.4.0", "", { "dependencies": { "@clack/prompts": "^1.7.0", "@oxlint/plugins": "1.77.0", "jsonc-parser": "^3.3.1", "nypm": "^0.6.9" }, "bin": { "ox": "dist/cli.js" } }, "sha512-yFiUCZtJPuyVCl3Y64ZjnTDKqpx2bxx/BZRYmN4Clq2nCR00/kdpKqu4yPtCKFqcYwr0BBAaeM2g5nxF7fhqkQ=="],
+
+    "@rayhanadev/verdex": ["@rayhanadev/verdex@0.3.0", "", { "peerDependencies": { "typescript": ">=5.4" }, "optionalPeers": ["typescript"] }, "sha512-kVYp5eqczatGf0s8eBEqTw2uvD5GGa1j+fu2zw3/KnlPQin6pLcWA+LdfjjGm3YQT7JiYJKkM5GSCtXyas2oNQ=="],
 
     "@redis/bloom": ["@redis/bloom@6.4.0", "", { "peerDependencies": { "@redis/client": "^6.4.0" } }, "sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ=="],
 
