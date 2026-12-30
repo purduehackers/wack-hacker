@@ -86,6 +86,7 @@ Available actions depend on the channel, the requester’s current roles and the
 | Topic                                     | Coverage                                                                                     |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------- |
 | [Runtime and clock](bot/runtime.md)       | Registration, commands, buttons, event routing, deduplication and scheduled jobs             |
+| [New member welcome](bot/welcome.md)      | Welcome DMs, project discovery, event email setup, introductions and two-way conversations   |
 | [Member features](bot/community.md)       | WACKY opt-in, cross-room moderation, door alerts, GitHub previews and voice transcription    |
 | [Ships and checkpoints](bot/ships.md)     | Submission rules, discussion threads, reaction selection, Ships and dashboard mirrors        |
 | [Commit Overflow](bot/commit-overflow.md) | Commands, project cards, publication grants, signed snapshots, reminders and avatars         |

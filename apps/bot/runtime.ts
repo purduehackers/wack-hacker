@@ -1,6 +1,7 @@
 /** @fileoverview Bind the standalone bot's Discord listeners and local schedule. */
 
 import { openBadgeWorkshop } from "@wack/badges/access.ts";
+import { database } from "@wack/io/database.ts";
 import { redisClient } from "@wack/io/redis.ts";
 import { Result } from "better-result";
 import type { RedisClient } from "bun";
@@ -14,8 +15,10 @@ import { attachEventRouter } from "./framework/events.ts";
 import { dispatchSchedule, type Schedule } from "./framework/schedules.ts";
 import type { Tasks } from "./lifecycle.ts";
 import { registry } from "./registry.ts";
-import type { Settings } from "./settings.ts";
+import { welcomes, type Settings } from "./settings.ts";
 import type { Reporter } from "./utils/result/observe.ts";
+import { attachWelcome } from "./welcome/index.ts";
+import { WelcomeStore } from "./welcome/store.ts";
 
 const reporter: Reporter = {
   emit({ op, status }) {
@@ -41,6 +44,12 @@ export function listen(
     reporter,
     () => ledger.renew(),
   );
+  const db = welcomes(config) && database();
+  if (db) {
+    const welcome = attachWelcome(client, ledger, tasks, new WelcomeStore(db, client.user.id));
+    events.push(welcome.event);
+    schedules.push(...welcome.schedules);
+  } else if (welcomes(config)) console.warn("Welcome requires Turso");
   client.on(Events.InteractionCreate, (interaction) =>
     tasks.track(() =>
       interaction.isButton() && badges.enabled

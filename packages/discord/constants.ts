@@ -25,6 +25,7 @@ export const DISCORD_IDS = {
     /** New public YouTube, blog, and Instagram posts. */
     SOCIALS: "1416915165609463888",
     CHECKPOINTS: "1052236377338683514",
+    INTRODUCTIONS: "1182158612454449282",
     HACK_NIGHT: "1020777328172859412",
     /**
      * Organizers only. Where `anti-spam` reports a suspected spree, which is why
