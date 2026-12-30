@@ -187,30 +187,33 @@ test("the archive sees only approved actions and validated inputs", async () => 
     expect(await authorized(input, auth, AbortSignal.timeout(1000), box.read)).toBe(true);
   }
 });
-test("investigation resolves bare IDs to originals, withholding inaccessible leads", async () => {
+test("bare IDs resolve through the archive and only accessible Discord originals reach the model", async () => {
   const box = discord();
   const signal = AbortSignal.timeout(1000);
-  for (const lead of [
-    { channel: privateRoom },
-    { open: privateRoom },
-    { anchors: [first, privateRoom] },
-  ]) {
-    expect(await authorized({ question: query.question, lead }, auth, signal, box.read)).toBe(
-      false,
-    );
-  }
   expect(
     await authorized(
-      { question: query.question, lead: { channel: parent, open: first } },
+      { question: query.question, lead: { channel: privateRoom } },
       auth,
       signal,
       box.read,
     ),
-  ).toBe(true);
+  ).toBe(false);
+  for (const lead of [{ open: first }, { anchors: [first, reply] }]) {
+    expect(await authorized({ question: query.question, lead }, auth, signal, box.read)).toBe(true);
+  }
   const ids = [first, reply, privateRoom]
     .map((id) => "[" + id + "] 2026-01-01T00:00Z stale")
     .join("\n");
-  const evidence = historyReceipt.parse(await run(box, ids)).evidence;
+  const evidence = historyReceipt.parse(
+    await projectHistory(ids, auth, box.read, undefined, async (anchors) => {
+      expect(anchors).toEqual([first, reply, privateRoom]);
+      return new Map([
+        [first, parent],
+        [reply, thread],
+        [privateRoom, privateRoom],
+      ]);
+    }),
+  ).evidence;
   expect(evidence.map((item) => item.url)).toEqual([link, threadLink]);
   expect(JSON.stringify(evidence)).not.toContain("stale");
 });
@@ -247,15 +250,40 @@ test("only current, structured messages from the authorized parent or public thr
   }
 });
 
-test("context keeps the requested message ahead of four earlier neighbors", async () => {
+test("an embed-only result uses the live fields and invalidates the citation after an edit", async () => {
+  const box = discord();
+  const card = {
+    title: "Officers",
+    fields: [{ name: "Effective", value: "May 1" }],
+    url: "https://example.org/?token=private",
+  };
+  box.replies.set(path(parent, first), { ...box.post, content: "", embeds: [card] });
+  const { evidence } = historyReceipt.parse(await run(box));
+  expect(evidence[0]?.text).toBe("[Discord embed] Officers\nEffective: May 1");
+  const sources = evidence.map((entry) => entry.source);
+  expect(await recheckHistory(organizer, sources, box.read)).toBe(true);
+  card.title = "Draft";
+  expect(await recheckHistory(organizer, sources, box.read)).toBe(false);
+});
+
+test("context prioritizes the seed, direct replies and neighbors on both sides", async () => {
   const box = discord();
   const previous = Array.from({ length: 4 }, (_, i) => "10000000000000001" + i);
   for (const id of previous) box.replies.set(path(parent, id), { ...box.post, id });
-  const timeline = [...previous, first]
+  const correction = "100000000000000099";
+  box.replies.set(path(parent, reply), { ...box.post, id: reply });
+  box.replies.set(path(parent, correction), { ...box.post, id: correction });
+  const timeline = [...previous, first, reply, correction]
     .map(
       (id) =>
         "[" +
-        (id === first ? "▶ SEED" : "before") +
+        (id === first
+          ? "▶ SEED"
+          : id === correction
+            ? "reply"
+            : id === reply
+              ? "after"
+              : "before") +
         "] body  ·  " +
         box.post.timestamp +
         "\n   prior wording\n   " +
@@ -269,10 +297,15 @@ test("context keeps the requested message ahead of four earlier neighbors", asyn
   const answer = await run(box, timeline);
   const evidence = historyReceipt.safeParse(answer).data?.evidence;
   expect(evidence?.[0]?.url).toBe(link);
-  expect(evidence).toHaveLength(4);
+  expect(evidence?.map((item) => item.source.message)).toEqual([
+    first,
+    correction,
+    previous.at(-1) ?? panic("Missing neighbor"),
+    reply,
+  ]);
 });
 
-test("private seeds, missing history permissions and role loss cannot query the archive", async () => {
+test("unbound seeds are searchable, missing Discord permissions withhold the originals", async () => {
   const box = discord();
   expect(
     await authorized(
@@ -281,7 +314,10 @@ test("private seeds, missing history permissions and role loss cannot query the 
       AbortSignal.timeout(1000),
       box.read,
     ),
-  ).toBe(false);
+  ).toBe(true);
+  expect(await run(box, result.replace(link, uri + privateRoom + "/" + first))).toHaveProperty(
+    "error",
+  );
   box.replies.set(guild + "/roles", [
     { id: guildId, permissions: "0" },
     { id: organizerRole, permissions: "0" },
@@ -367,7 +403,7 @@ test("delivery and model context revalidate every distinct source, even across f
   expect(historySources(emptySessionView())).toBeUndefined();
 });
 
-test("a search can cross the rollout boundary, but each quotation follows its current audience", async () => {
+test("an organizer can open and cite another room from public until their role is revoked", async () => {
   const box = discord();
   const source = {
     id: privateRoom,
@@ -387,7 +423,6 @@ test("a search can cross the rollout boundary, but each quotation follows its cu
       auth,
       AbortSignal.timeout(1000),
       box.read,
-      refs,
     ),
   ).toBe(true);
 
@@ -398,9 +433,21 @@ test("a search can cross the rollout boundary, but each quotation follows its cu
   const signal = AbortSignal.timeout(1000);
   const targeted = { question: query.question, lead: { channel: privateRoom, text: "irons" } };
   expect(await authorized(targeted, shared, signal, box.read)).toBe(true);
+  expect(await projectHistory(output, shared, box.read)).toEqual(receipt);
+  const idOnly = "[" + first + "] 2026-01-01T00:00Z stale";
+  expect(
+    await projectHistory(
+      idOnly,
+      shared,
+      box.read,
+      undefined,
+      async () => new Map([[first, privateRoom]]),
+    ),
+  ).toEqual(receipt);
+  expect(await recheckHistory(actor, refs, box.read)).toBe(true);
+  box.member.roles = [];
   expect(await projectHistory(output, shared, box.read)).toHaveProperty("error");
   expect(await recheckHistory(actor, refs, box.read)).toBe(false);
-  box.member.roles = [];
   expect(await authorized(targeted, shared, signal, box.read)).toBe(false);
 
   box.replies.set(guild + "/roles", [{ id: guildId, permissions: "66560" }]);

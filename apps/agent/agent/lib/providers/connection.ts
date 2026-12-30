@@ -1,6 +1,5 @@
 /** @fileoverview Keep MCP discovery in Eve and bind writes to Wack's Discord approval. */
 
-import { published } from "@wack/events/event-feed.ts";
 import { Result } from "better-result";
 import {
   defineMcpClientConnection,
@@ -23,7 +22,7 @@ import {
   rejected,
   requester,
 } from "./authorization.ts";
-import { configured, permission, withheld, type OperationInfo } from "./catalog.ts";
+import { configured, permission, type OperationInfo } from "./catalog.ts";
 import { mediaTools, visibleDiscord } from "./discord.ts";
 import { remote } from "./policy.ts";
 import { receipt } from "./receipt.ts";
@@ -131,7 +130,7 @@ export function connection(
 
 function scopedOutput(op: OperationInfo, auth: SessionAuthContext, output: unknown) {
   const scoped =
-    op.domain === "discord"
+    op.domain === "discord" && !(op.spec.access.risk === "read" && canDisclose(auth, "organizers"))
       ? visibleDiscord(
           {
             parent: String(auth.attributes.channelId),
@@ -191,32 +190,9 @@ function readEvidence(
   auth: SessionAuthContext,
   result: ReturnType<typeof scopedOutput>,
 ) {
-  if (!canDisclose(auth, "organizers")) return publicEvidence(op.key, result.unwrapOr(undefined));
+  if (op.key === "discord__list_events" && !canDisclose(auth, "organizers"))
+    return publicCalendar(result.unwrapOr(undefined), new Date());
   return result.unwrapOr({ error: "Provider data unavailable." });
-}
-
-const repository = z.object({
-  private: z.literal(false),
-  visibility: z.literal("public").optional(),
-  full_name: z.string().regex(/^purduehackers\/[\w.-]+$/iu),
-});
-const repositories = z.object({ items: z.array(jsonType()) });
-
-/** Only independently public fields may enter a shared model context. Never return the raw envelope. */
-export function publicEvidence(key: string, value: unknown) {
-  if (key === "discord__list_events") return publicCalendar(value, new Date());
-  if (key === "cms__findEvents") {
-    const events = [value].flat().flatMap((item) => published.safeParse(item).data ?? []);
-    if (events.length) return { events };
-  }
-  if (key === "github__search_repositories") {
-    const urls = repositories.safeParse(value).data?.items.flatMap((item) => {
-      const repo = repository.safeParse(item).data;
-      return repo ? ["https://github.com/" + repo.full_name] : [];
-    });
-    if (urls?.length) return { urls };
-  }
-  return { error: withheld };
 }
 
 function methods(session: DynamicContext["session"], domain: string) {

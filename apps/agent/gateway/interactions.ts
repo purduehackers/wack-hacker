@@ -325,6 +325,7 @@ export class Interactions {
       parent,
       thread,
       organizer,
+      staff: job.staff,
       action: "respond",
       actor,
       id,

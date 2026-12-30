@@ -20,7 +20,6 @@ import {
   effectiveCapabilities,
   organizerDestination,
   policySettings,
-  permits,
   publicProjectReview,
 } from "./policy.ts";
 import type { Subject } from "./wire.ts";
@@ -96,29 +95,9 @@ export function capabilities(auth: Credentials): Capability[] {
   });
 }
 
-/** Apply the same rule to a provider record and a Discord original. */
-export function evidenceAllowed(
-  auth: Credentials,
-  action: "investigate" | "disclose",
-  source: Audience,
-) {
-  const actor = coordinates.safeParse(auth).data;
-  if (!actor) return false;
-  const room = actor.attributes.organizer === "true";
-  return permits(
-    action,
-    room || actor.attributes.staff === "true",
-    room ? "organizers" : "public",
-    source,
-  );
-}
-
-/** A provider response may be more restricted than the question that led to it. */
+/** The same evidence is available for investigation and for the reply. */
 export function canDisclose(auth: Credentials, source: Audience) {
-  return (
-    evidenceAllowed(auth, "disclose", source) &&
-    hasCapability(auth, source === "public" ? "public.read" : "organization.read")
-  );
+  return hasCapability(auth, source === "public" ? "public.read" : "organization.read");
 }
 
 /** An application principal has no member credentials, even if given role-like attributes. */
@@ -157,7 +136,7 @@ function currentAccess(
       thread: threadId,
       organizer: organizer === "true",
       history,
-      review,
+      review: review || subject.attributes.staff === "true",
     },
     read,
     process.env.DISCORD_BOT_CLIENT_ID,

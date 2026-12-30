@@ -29,6 +29,7 @@ function allowed({ session, turn }: DynamicContext, parent: string) {
     !session.schedule &&
     !!caller &&
     caller.attributes.organizer === "false" &&
+    caller.attributes.staff !== "true" &&
     !!privateRooms &&
     caller.attributes.channelId === parent &&
     !privateRooms.includes(parent) &&

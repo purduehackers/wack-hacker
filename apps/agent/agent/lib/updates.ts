@@ -153,7 +153,8 @@ async function includeChanges(ctx: HarnessRequestContext, latestData: SessionVie
       op.source === turn.metadata?.source &&
       op.parent === auth.attributes.channelId &&
       op.thread === auth.attributes.threadId &&
-      String(op.organizer) === auth.attributes.organizer,
+      String(op.organizer) === auth.attributes.organizer &&
+      !!op.staff === (auth.attributes.staff === "true"),
   );
   const latest = selected.at(-1);
   const run = runs(ctx.view, { turnId: turn.id }).at(-1);

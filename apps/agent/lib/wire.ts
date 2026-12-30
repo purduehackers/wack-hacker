@@ -39,7 +39,7 @@ export const subject = z.strictObject({
 });
 export type Subject = z.output<typeof subject>;
 
-const active = subject.omit({ staff: true }).extend({
+const active = subject.extend({
   session: z.string().min(1).max(256),
   turn: z.string().min(1).max(256),
 });
@@ -147,5 +147,10 @@ export const response = z.discriminatedUnion("kind", [
 
 /** A change of access or speaker starts a separate context, even in the same thread. */
 export function address(s: Subject): string {
-  return [s.parent, s.thread, s.owner, s.organizer ? "organizer" : "public"].join("/");
+  return [
+    s.parent,
+    s.thread,
+    s.owner,
+    s.organizer ? "organizer" : s.staff ? "staff" : "public",
+  ].join("/");
 }

@@ -50,9 +50,6 @@ for (const [domain, tools] of Object.entries(registry)) {
   }
 }
 
-export const withheld =
-  "No public evidence to share here. Try a public source or continue in an organizer room.";
-
 /** Public media is a root operation, separate from the provider registry inventory. */
 export const operations = new Map(catalog);
 operations.set("create_phack_link", {

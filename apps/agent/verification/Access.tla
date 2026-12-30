@@ -25,7 +25,7 @@ Revoke ==
 
 Disclose ==
   /\ phase = "searched"
-  /\ phase' = IF ~internal \/ ((staff \/ Fault = "stale") /\ (private \/ Fault = "audience"))
+  /\ phase' = IF ~internal \/ ((staff \/ Fault = "stale") /\ (private \/ Fault # "reply-gate"))
               THEN "delivered" ELSE "withheld"
   /\ UNCHANGED <<staff, private, internal, revoked>>
 
@@ -36,8 +36,8 @@ Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ WF_vars(Advance)
 Safe ==
   /\ (phase = "denied" => internal /\ ~staff)
-  /\ (phase = "delivered" /\ internal => staff /\ private)
-  /\ (phase = "withheld" => internal /\ ~(staff /\ private))
+  /\ (phase = "delivered" /\ internal => staff)
+  /\ (phase = "withheld" => internal /\ ~staff)
   /\ (phase = "searched" /\ internal /\ ~staff => revoked)
 Progress == <>Terminal
 ====

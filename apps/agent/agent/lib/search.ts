@@ -1,4 +1,4 @@
-/** @fileoverview Private room searches can use public terms from the question, never the surrounding transcript. */
+/** @fileoverview Organizer searches can use public terms from the question, never the surrounding transcript. */
 
 import { Result } from "better-result";
 import { defineTool, type DynamicContext } from "eve/tools";
@@ -18,7 +18,7 @@ export function searchRequest(session: Session, metadata: unknown) {
   const authorized =
     !session.parent &&
     !session.schedule &&
-    current?.attributes.organizer === "true" &&
+    (current?.attributes.organizer === "true" || current?.attributes.staff === "true") &&
     sessionCapability(session.auth, "public.read");
   const source = z
     .object({ source: discordId, request: z.string().trim().max(350) })

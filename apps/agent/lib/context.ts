@@ -36,9 +36,9 @@ function abilities(grants: Capability[], channel?: string) {
     "history.search":
       hasCredentials(["DISCORD_BOT_TOKEN"]) &&
       !!archiveToken() &&
-      "Search Discord history across channels with Alexandria and cite messages visible to this audience",
+      "Search Discord history across channels with Alexandria and cite messages accessible to the requester",
     "organization.read":
-      "Investigate project issues and check connected services. Share private records only in organizer rooms",
+      "Investigate project issues and answer with organizer records from connected services",
     "organization.draft": "Prepare project plans, announcements and drafts",
     "organization.write":
       storage &&

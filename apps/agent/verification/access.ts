@@ -4,7 +4,7 @@ import { via } from "@wack/verification/check.ts";
 
 import { capability, effectiveCapabilities, permits } from "../lib/policy.ts";
 
-export const coverage = ["delivered", "denied", "withheld", "delivered", "withheld", "withheld"];
+export const coverage = ["delivered", "denied", "delivered", "delivered", "delivered", "withheld"];
 export const requiredSteps = [
   "Investigate Disclose",
   "Investigate Widen Disclose",
@@ -14,7 +14,7 @@ export const witnesses = {
   role: "Investigate",
   "room-gate": "Investigate",
   stale: "Investigate Revoke Disclose",
-  audience: "Investigate Disclose",
+  "reply-gate": "Investigate Disclose",
 };
 
 function trace(staff: boolean, room: boolean, internal: boolean, change?: "Revoke" | "Widen") {
@@ -42,19 +42,14 @@ function trace(staff: boolean, room: boolean, internal: boolean, change?: "Revok
     staff: staff && change !== "Revoke",
     private: room && change !== "Widen",
   };
-  const visible = permits(
-    "disclose",
-    current.staff,
-    current.private ? "organizers" : "public",
-    internal ? "organizers" : "public",
-  );
+  const visible = permits(current.staff, internal ? "organizers" : "public");
   const final = { ...current, phase: visible ? "delivered" : "withheld" };
   return change
     ? via([initial, result, current, final], "Investigate", change, "Disclose")
     : via([initial, result, final], "Investigate", "Disclose");
 }
 
-/** The same investigation in either room has different disclosure outcomes. */
+/** The same investigation in either room uses the current role at delivery. */
 export function paths() {
   return [
     trace(false, false, false),

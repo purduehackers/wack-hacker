@@ -9,8 +9,6 @@ import { emptySessionView } from "eve/events";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import cms, { publicEvent } from "../agent/connections/cms.ts";
-import { withheld } from "../agent/lib/providers/catalog.ts";
-import { publicEvidence } from "../agent/lib/providers/connection.ts";
 import { resolveWorkspace, runWorkspaceCommand } from "../agent/lib/sandbox/workflow-service.ts";
 import { settings } from "../gateway/settings.ts";
 import {
@@ -421,8 +419,7 @@ function context(current: SessionAuthContext): DynamicContext {
   };
 }
 
-function callback(toolName: string) {
-  const ctx = context(organizer);
+function callback(toolName: string, ctx = context(organizer)) {
   return {
     session: { ...ctx.session, turn: { id: "turn", sequence: 1 } },
     callId: "call",
@@ -447,14 +444,14 @@ test("an unavailable permission check blocks the virtual workspace before and af
 });
 
 test("native Eve approval hooks bind the qualified name and reject extra arguments and stale authority", async () => {
-  const ctx = context(organizer);
+  const ctx = context(discordAuth({ ...pilot, organizer: false }));
   configure({ capabilities: ["public.read"] });
   const scheduled = { ...ctx, session: { ...ctx.session, schedule: { definition: "weekly" } } };
   expect(await dynamicEvaluate(cms)(scheduled)).toBe(wireNull);
   const publicRead = await dynamicEvaluate(cms)(ctx);
   const check = publicRead && "approval" in publicRead && publicRead.approval;
   if (!(check instanceof Function)) return panic("Missing MCP gate");
-  const call = callback("cms__findEvents");
+  const call = callback("cms__findEvents", ctx);
   expect(await check(call)).toBe("approved");
   expect(await check({ ...call, toolInput: { locale: "all" } })).toBe("denied");
   expect(await check({ ...call, toolName: "cms__updateEvents" })).toBe("denied");
@@ -512,24 +509,19 @@ test("private fields and provider errors cannot enter the public CMS projection"
     expect(publicEvent(invalid).type).toBe("error-text");
 });
 
-test("a live organizer can look up records in public without acquiring a private reply surface", async () => {
+test("organizers can answer with the same records in public, without acquiring write access", async () => {
   process.env.ORGANIZER_CHANNEL_IDS = "";
   const { records, read } = discordFixture();
   records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
   const current = discordAuth({ ...pilot, organizer: false, staff: true });
   expect(await recheckCapability(current, "organization.read", read)).toBe(true);
-  expect(canDisclose(current, "organizers")).toBe(false);
+  expect(canDisclose(current, "organizers")).toBe(true);
   expect(canDisclose(current, "public")).toBe(true);
   expect(hasCapability(current, "organization.write")).toBe(false);
-  expect(publicEvidence("cms__findEmails", { email: "restricted" })).toEqual({ error: withheld });
-  expect(
-    publicEvidence("github__search_repositories", {
-      items: [
-        { private: true, full_name: "purduehackers/restricted" },
-        { private: false, full_name: "purduehackers/example", internal: "omit" },
-      ],
-    }),
-  ).toEqual({ urls: ["https://github.com/purduehackers/example"] });
+  const member = discordAuth({ ...pilot, organizer: false });
+  expect(canDisclose(member, "organizers")).toBe(false);
+  expect(await recheckAudience(current, read)).toBe(true);
   records.set(userPath, { user: { id: owner }, roles: [] });
   expect(await recheckCapability(current, "organization.read", read)).toBe(false);
+  expect(await recheckAudience(current, read)).toBe(false);
 });

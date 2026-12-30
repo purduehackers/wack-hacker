@@ -181,6 +181,10 @@ test("an organizer can research a question without a command or forwarding priva
   ])
     expect(searchTopic(question, { query: request })).toBeUndefined();
   expect(searchRequest(session, metadata)).toBeUndefined();
+  const staff = discordAuth({ ...pilot, organizer: false, staff: true });
+  expect(searchRequest({ ...session, auth: { current: staff, initiator: staff } }, metadata)).toBe(
+    metadata.request,
+  );
   const fixture = room();
   const membership = guild + "/members/" + pilot.owner;
   fixture.set(membership, { user: { id: pilot.owner }, roles: [organizerRole] });

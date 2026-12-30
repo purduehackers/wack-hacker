@@ -93,37 +93,44 @@ function credentialField(input: z.JSONType): boolean {
 }
 const internal =
   /^(?:password|apiKey|apiKeyIndex|enableAPIKey|salt|hash|resetPasswordToken|resetPasswordExpiration|sessions|lockUntil|loginAttempts|filePath|overrideLock|overwriteExistingFiles)$/iu;
-async function discordScope(name: string, input: Input, scope: Subject, signal: AbortSignal) {
-  if (discordHistory.has("discord__" + name)) {
-    if (input.guild_id !== undefined && input.guild_id !== guildId) return false;
+async function discordScope(op: OperationInfo, input: Input, scope: Subject, signal: AbortSignal) {
+  const { name } = op;
+  if (input.guild_id !== undefined && input.guild_id !== guildId) return false;
+  if (name === "list_archived_threads" && input.visibility && input.visibility !== "public")
+    return false;
+  if (
+    discordHistory.has(op.key) ||
+    (op.spec.access.risk === "read" && input.channel_id !== undefined)
+  ) {
+    if (name === "search_messages" && input.channel_id === undefined)
+      return input.guild_id === guildId;
     const rooms = z.array(discordId).min(1).max(25).safeParse([input.channel_id].flat()).data;
     if (!rooms) return false;
     const snapshot = discordSnapshot(discordRead);
     const allowed = await Promise.all(
-      rooms.map((channel) => historyAccess(discordAuth(scope), channel, "investigate", snapshot)),
+      rooms.map((channel) => historyAccess(discordAuth(scope), channel, snapshot)),
     );
     return allowed.every(Boolean) && !signal.aborted;
   }
   return (
-    (input.guild_id === undefined || input.guild_id === guildId) &&
     !Object.hasOwn(input, "permissions") &&
     !Object.hasOwn(input, "permission_overwrites") &&
-    (name !== "list_archived_threads" || !input.visibility || input.visibility === "public") &&
     inServer(input, signal, scope)
   );
 }
 
 /** Retain the originating Discord destination and provider account at dispatch. */
 export async function validScope(
-  { domain, name }: OperationInfo,
+  op: OperationInfo,
   input: Input,
   scope: Subject,
   signal: AbortSignal,
 ) {
   if (signal.aborted) return false;
+  const { domain, name } = op;
   switch (domain) {
     case "discord":
-      return discordScope(name, input, scope, signal);
+      return discordScope(op, input, scope, signal);
     case "github":
       return github(name, input);
     case "cloudflare":

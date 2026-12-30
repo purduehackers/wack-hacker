@@ -142,7 +142,15 @@ export function pin(job: Received, records: Work[]) {
 /** Read the admitted session after a restart. A stale stop cannot reach the next turn. */
 export function command(job: Running, stop = false): z.output<typeof operation> {
   const { source, parent, owner, thread, organizer, session } = job;
-  const scope = { source, parent, owner, thread, organizer, session };
+  const scope = {
+    source,
+    parent,
+    owner,
+    thread,
+    organizer,
+    session,
+    ...(job.staff && { staff: true }),
+  };
   if (stop && job.turn) return { ...scope, action: "stop", turn: job.turn };
   return { ...scope, action: "read" };
 }
@@ -235,6 +243,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     channel,
     thread,
     organizer,
+    staff: job.staff,
     at,
     branch,
     objective,
@@ -275,7 +284,17 @@ export async function remember(ledger: Ledger, job: Final, replyId?: string) {
     await ledger.cas(
       "feedback:" + replyId,
       undefined,
-      JSON.stringify({ source, parent, thread, owner, organizer, session, turn, action: "finish" }),
+      JSON.stringify({
+        source,
+        parent,
+        thread,
+        owner,
+        organizer,
+        staff: job.staff,
+        session,
+        turn,
+        action: "finish",
+      }),
       7 * 24 * 60 * 60,
     );
   }
@@ -295,6 +314,7 @@ export async function remember(ledger: Ledger, job: Final, replyId?: string) {
       channel,
       thread,
       organizer,
+      staff: job.staff,
       at,
       branch,
       objective,

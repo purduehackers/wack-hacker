@@ -2,13 +2,13 @@
 
 import { createHash } from "node:crypto";
 
-import { discordSnapshot, historyAudience } from "@wack/discord/members.ts";
+import { discordSnapshot, readableHistory } from "@wack/discord/members.ts";
 import { Result, TaggedError } from "better-result";
 import type { SessionAuthContext } from "eve/context";
 import { z } from "zod";
 
-import { discordRead, guildId, recheckCapability, evidenceAllowed } from "./access.ts";
-import { discordId } from "./policy.ts";
+import { discordRead, guildId, recheckCapability } from "./access.ts";
+import { discordId, permits } from "./policy.ts";
 
 export const discordHistory = new Set([
   "discord__get_message",
@@ -26,6 +26,11 @@ export type HistorySource = z.output<typeof historySource>;
 /** Provider information and response text can expose messages outside the current scope. */
 export class HistoryUnavailable extends TaggedError("HistoryUnavailable") {}
 
+const embed = z.object({
+  title: z.string().optional(),
+  description: z.string().optional(),
+  fields: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
+});
 const message = z.object({
   id: discordId,
   guild_id: z.literal(guildId).optional(),
@@ -36,26 +41,16 @@ const message = z.object({
   message_reference: z.object({ type: z.literal(0).optional() }).optional(),
   timestamp: z.iso.datetime({ offset: true }),
   edited_timestamp: z.iso.datetime({ offset: true }).nullish(),
-  content: z.string().min(1).max(4000),
+  content: z.string().max(4000),
+  embeds: z.array(embed).max(10).optional(),
 });
 
-/** Parent messages and messages in the current public thread share the verified audience. */
-export function historyChannels(auth: SessionAuthContext) {
-  const { channelId, threadId } = auth.attributes;
-  return [...new Set(z.array(discordId).safeParse([channelId, threadId]).data)];
-}
-
-/** The bot's rollout channels control intake, not the set of sources it can search. */
-export async function historyAccess(
-  auth: SessionAuthContext,
-  channel: string,
-  action: "investigate" | "disclose",
-  read = discordRead,
-) {
+/** Rollout channels control intake. Check each original against the requester’s current role. */
+export async function historyAccess(auth: SessionAuthContext, channel: string, read = discordRead) {
   if (!discordId.safeParse(channel).success) return false;
-  if (historyChannels(auth).includes(channel)) return true;
-  const audience = await historyAudience(channel, auth.principalId, read);
-  return audience !== "restricted" && evidenceAllowed(auth, action, audience);
+  if (channel === auth.attributes.channelId || channel === auth.attributes.threadId) return true;
+  const staff = auth.attributes.organizer === "true" || auth.attributes.staff === "true";
+  return readableHistory(channel, auth.principalId, permits(staff, "organizers"), read);
 }
 
 /** Archive matches are hints. Only the current Discord message can supply evidence. */
@@ -64,14 +59,21 @@ export async function historyEvidence(channel: string, id: string, read = discor
     return Result.err(new HistoryUnavailable());
   const value = await read("/channels/" + channel + "/messages/" + id);
   const item = message.safeParse(value).data;
-  if (item?.id !== id || item.channel_id !== channel || !item.content.trim())
-    return Result.err(new HistoryUnavailable());
+  if (item?.id !== id || item.channel_id !== channel) return Result.err(new HistoryUnavailable());
+  const parts = [item.content];
+  for (const card of item.embeds ?? []) {
+    const fields = card.fields?.map(({ name, value }) => name + ": " + value) ?? [];
+    const text = [card.title, card.description, ...fields].filter(Boolean).join("\n").trim();
+    if (text) parts.push("[Discord embed] " + text);
+  }
+  const text = parts.join("\n").trim();
+  if (!text) return Result.err(new HistoryUnavailable());
   const digest = createHash("sha256").update(JSON.stringify(item)).digest("hex");
   return Result.ok({
     source: { channel, message: id, digest },
     author: item.author.id,
     sentAt: item.timestamp,
-    text: item.content,
+    text,
     url: "https://discord.com/channels/" + guildId + "/" + channel + "/" + id,
   });
 }
@@ -94,7 +96,7 @@ export async function recheckHistory(
     for (let start = 0; start < sources.length; start += 4) {
       const checks = await Promise.all(
         sources.slice(start, start + 4).map(async (ref) => {
-          if (!(await historyAccess(auth, ref.channel, "disclose", snapshot))) return false;
+          if (!(await historyAccess(auth, ref.channel, snapshot))) return false;
           const result = await historyEvidence(ref.channel, ref.message, snapshot);
           return Result.isOk(result) && result.value.source.digest === ref.digest;
         }),

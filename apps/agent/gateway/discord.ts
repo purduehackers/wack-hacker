@@ -197,9 +197,10 @@ export class Discord {
   /** Intake has already verified the speaker in this thread. A peer needs a live owner check. */
   async #statusAccess(
     speaker: Subject,
-    task: Pick<Ready, "parent" | "thread" | "owner" | "organizer">,
+    task: Pick<Ready, "parent" | "thread" | "owner" | "organizer" | "staff">,
   ) {
-    if (speaker.owner === task.owner) return !task.organizer || speaker.organizer;
+    if (speaker.owner === task.owner)
+      return (!task.organizer || speaker.organizer) && (!task.staff || !!speaker.staff);
     const allowed = await this.#allowed(task);
     return Result.isOk(allowed) && allowed.value;
   }
@@ -600,14 +601,13 @@ export class Discord {
       return answer(job, "Is that a separate task or a change to the current one?", true);
     return this.#work(job, data, decision.title, branch, knowledge);
   }
-  async #allowed(job: { thread: string; parent: string; owner: string; organizer: boolean }) {
+  async #allowed(job: Pick<Subject, "thread" | "parent" | "owner" | "organizer" | "staff">) {
     const result = await access(this.#client, job.thread, job.parent, job.owner);
     return result.map(
       (value) =>
         value !== "ignore" &&
-        (!job.organizer ||
-          (organizerDestination(job.parent, this.#config) &&
-            value.member.roles.cache.has(organizerRole))),
+        (!job.organizer || organizerDestination(job.parent, this.#config)) &&
+        (!(job.organizer || job.staff) || value.member.roles.cache.has(organizerRole)),
     );
   }
 
@@ -630,7 +630,7 @@ export class Discord {
 
   /** Keep the fenced job on a temporary read failure. A denied grant still retires it. */
   async #audience(job: Subject & { audit?: boolean | undefined }) {
-    if (!job.organizer && !job.audit) return "allowed";
+    if (!job.organizer && !job.staff && !job.audit) return "allowed";
     const auth = discordAuth(job);
     let transient = false;
     const read = (path: string) =>
@@ -794,7 +794,7 @@ export class Discord {
       parent,
       thread,
       organizer,
-      staff: job.staff && data.member.roles.cache.has(organizerRole),
+      staff: job.staff,
       text: data.text || "Review the attached files.",
       evidence: context,
       memory: job.memory,
@@ -814,7 +814,8 @@ export class Discord {
       return "retire";
     }
     if (job.phase === "running" && this.#interactions.waiting(job)) return "retry";
-    if (job.phase === "received" || (job.phase === "running" && !job.organizer)) return "resume";
+    if (job.phase === "received" || (job.phase === "running" && !job.organizer && !job.staff))
+      return "resume";
     const [allowed, audience] = await Promise.all([
       this.#allowed(job),
       job.phase === "paint" && !job.artifacts ? this.#audience(job) : "allowed",
@@ -830,7 +831,7 @@ export class Discord {
     if (delivery === "retry") return;
     if (delivery === "retire") {
       if (job.phase === "running") {
-        if (job.organizer && job.turn && (await this.#ledger.renew()))
+        if ((job.organizer || job.staff) && job.turn && (await this.#ledger.renew()))
           await contact(this.#config, command(job, true));
         await this.#interactions.sync(job);
       }

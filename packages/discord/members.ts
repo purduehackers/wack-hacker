@@ -240,38 +240,29 @@ export function discordSnapshot(read: DiscordReader): DiscordReader {
   };
 }
 
-/** Classify the minimum readership proven by Discord, including the parent of a public thread. */
-export async function historyAudience(channel: string, owner: string, read: DiscordReader) {
+/** Check the original Discord channel, including the parent of a public thread. */
+export async function readableHistory(
+  channel: string,
+  owner: string,
+  staff: boolean,
+  read: DiscordReader,
+) {
   const raw = await read("/channels/" + channel);
   const thread = publicThread.safeParse(raw).data;
   const parent = thread ? await read("/channels/" + thread.parent_id) : raw;
   const room = publicParent.safeParse(parent).data;
-  if (!room || room.nsfw || (thread?.id ?? room.id) !== channel) return "restricted" as const;
-  const entries = room.permission_overwrites;
-  const guildRoles = roles.safeParse(await read("/guilds/" + guildId + "/roles")).data;
-  const required = view | (1n << 16n);
-  if (!guildRoles || entries.some((entry) => entry.id !== guildId && !!(entry.deny & required)))
-    return "restricted" as const;
-  const visible = (assigned: string[]) =>
-    canView(
-      { user: { id: owner }, roles: assigned },
-      guildRoles,
-      entries.filter((entry) => entry.type === 0),
-      required,
-    );
-  const everyone = visible([]);
-  if (!everyone && !visible([organizerRole])) return "restricted" as const;
-  const allowed = await recheckMember(
-    {
-      owner,
-      parent: room.id,
-      thread: channel,
-      organizer: false,
-      history: true,
-      review: !everyone,
-    },
+  if (!room || room.nsfw || (thread?.id ?? room.id) !== channel) return false;
+  if (!staff) {
+    const guildRoles = roles.safeParse(await read("/guilds/" + guildId + "/roles")).data;
+    const everyone = room.permission_overwrites.filter((entry) => entry.id === guildId);
+    if (
+      !guildRoles ||
+      !canView({ user: { id: owner }, roles: [] }, guildRoles, everyone, view | (1n << 16n))
+    )
+      return false;
+  }
+  return recheckMember(
+    { owner, parent: room.id, thread: channel, organizer: false, history: true, review: staff },
     read,
   );
-  if (!allowed) return "restricted" as const;
-  return everyone ? ("public" as const) : ("organizers" as const);
 }

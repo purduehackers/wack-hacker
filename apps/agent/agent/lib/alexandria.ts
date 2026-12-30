@@ -1,6 +1,7 @@
 /** @fileoverview Alexandria ranks the archive. Discord supplies the current text and permissions. */
 
 import { discordSnapshot } from "@wack/discord/members.ts";
+import { Result } from "better-result";
 import type { DynamicContext } from "eve/connections";
 import type { SessionAuth } from "eve/context";
 import { calls, data, type SessionView } from "eve/events";
@@ -13,14 +14,16 @@ import { archiveToken } from "../../lib/connections.ts";
 import {
   discordHistory,
   historyAccess,
-  historyChannels,
   historyEvidence,
   historySource,
   recheckHistory,
   type HistorySource,
 } from "../../lib/history.ts";
+import { withMcp } from "../../lib/mcp.ts";
 import { discordId } from "../../lib/policy.ts";
+import { redactProviderText } from "./providers/lib/policy/provider-redaction.ts";
 
+export const archiveUrl = "https://alexandria.purduehackers.com/api/mcp";
 export const archiveTool = "alexandria__alexandria";
 export const archiveEvent = "discord.history.sources";
 const record = z.strictObject({ callId: z.string(), sources: z.array(historySource).max(4) });
@@ -40,6 +43,7 @@ const lead = z.strictObject({
   authorName: z.string().max(80).optional(),
   since: z.iso.date().optional(),
   until: z.iso.date().optional(),
+  kind: z.enum(["body", "embed"]).optional(),
   sort: z.enum(["match", "new", "old"]).optional(),
   channel: discordId.optional(),
   open: discordId.optional(),
@@ -72,7 +76,7 @@ export const historyReceipt = z.strictObject({
           source: historySource,
           author: discordId,
           sentAt: z.iso.datetime({ offset: true }),
-          text: z.string().min(1).max(1280),
+          text: z.string().min(1).max(6000),
           url: z.string(),
         })
         .refine(
@@ -99,75 +103,67 @@ export function canSearchHistory(auth: SessionAuth) {
   );
 }
 
-/** Reject message seeds outside the current Discord audience before asking the archive. */
+/** Message IDs can point anywhere in the archive. Verify originals before exposing evidence. */
 export async function authorized(
   input: unknown,
   session: SessionAuth,
   signal: AbortSignal,
   read = discordRead,
-  prior: readonly HistorySource[] = [],
 ) {
   const query = historyInput.safeParse(input).data;
   const auth = session.current;
   if (!auth || !query || signal.aborted || !canSearchHistory(session)) return false;
-  const channels = historyChannels(auth);
-  const filter = query.lead;
   const snapshot = discordSnapshot(read);
-  if (!(await recheckCapability(auth, "history.search", snapshot))) return false;
-  if (filter?.channel && !(await historyAccess(auth, filter.channel, "investigate", snapshot)))
-    return false;
-  const seeds = new Set([
-    filter?.open,
-    filter?.around,
-    filter?.authorOf,
-    filter?.channelOf,
-    ...(filter?.anchors ?? []),
-  ]);
-  if (query.action === "context" || query.action === "related") seeds.add(query.question);
-  for (const anchor of seeds) {
-    if (!anchor) continue;
-    const source = prior.find((item) => item.message === anchor);
-    if (source && (await recheckHistory(auth, [source], snapshot))) continue;
-    const checks = await Promise.all(
-      channels.map((room) => historyEvidence(room, anchor, snapshot)),
-    );
-    if (!checks.some((item) => item.isOk()) || signal.aborted) return false;
+  const channel = query.lead?.channel;
+  return (
+    (await recheckCapability(auth, "history.search", snapshot)) &&
+    (!channel || (await historyAccess(auth, channel, snapshot))) &&
+    !signal.aborted
+  );
+}
+
+const citation = z.tuple([z.string(), z.literal(guildId), discordId, discordId]);
+const permalink = /^ {0,3}https:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)$/u;
+
+function nearest(hits: Map<string, string>, priority: Map<string, number>, seed: number) {
+  const rows = [...hits];
+  if (seed >= 0) {
+    for (const [i, [id]] of rows.entries())
+      if (!priority.has(id)) priority.set(id, Math.abs(i - seed));
+    rows.sort(([a], [b]) => (priority.get(a) ?? 0) - (priority.get(b) ?? 0));
   }
-  return !signal.aborted;
+  return rows.slice(0, 12);
 }
 
 /** Investigate lists message IDs until opened. Never trust a snippet or an inferred channel. */
-function references(text: string, channels: string[]) {
-  const hits = new Map<string, string[]>();
-  let anchor = false;
+function references(text: string) {
+  const hits = new Map<string, string>();
+  // A context page puts earlier messages first. Preserve later replies and corrections.
+  const priority = new Map<string, number>();
+  let position = "";
+  let seed = -1;
   for (const line of text.split("\n")) {
-    if (line.startsWith("[▶ SEED]")) anchor = true;
-    const url = /^ {0,3}https:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/(\d+)$/u.exec(line);
-    const id = discordId.safeParse(url?.[3]).data;
-    if (id && url?.[1] === guildId && url[2] && discordId.safeParse(url[2]).success) {
-      hits.set(id, [url[2]]);
-      if (anchor)
-        return [[id, [url[2]]] as const, ...[...hits].filter(([key]) => key !== id)].slice(0, 4);
+    const timeline = /^\[(▶ SEED|parent|reply|before|after)\] /u.exec(line);
+    if (timeline?.[1]) position = timeline[1];
+    const original = citation.safeParse(permalink.exec(line)).data;
+    if (original) {
+      const [, , room, id] = original;
+      hits.set(id, room);
+      if (position === "▶ SEED") seed = hits.size - 1;
+      if (position === "▶ SEED" || position === "parent" || position === "reply")
+        priority.set(id, position === "▶ SEED" ? -2 : -1);
+      position = "";
     }
     const header = /^\[(\d{15,22})\] \d{4}-\d\d-\d\dT\d\d:\d\d/u.exec(line);
-    if (header?.[1] && !hits.has(header[1])) hits.set(header[1], channels);
+    if (header?.[1] && !hits.has(header[1])) hits.set(header[1], "");
   }
-  return [...hits].slice(0, 12);
+  return nearest(hits, priority, seed);
 }
 
 function excerpt(body: string) {
-  let text = body.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, "Bearer [redacted]");
-  for (const secret of [
-    process.env.ALEXANDRIA_MCP_TOKEN,
-    process.env.DISCORD_BOT_TOKEN,
-    process.env.CMS_MCP_TOKEN,
-    process.env.AGENT_INGRESS_SECRET,
-    process.env.AI_GATEWAY_API_KEY,
-    process.env.TURSO_AUTH_TOKEN,
-  ]) {
-    if (secret?.trim()) text = text.replaceAll(secret.trim(), "[redacted]");
-  }
-  return Array.from(text).slice(0, 640).join("");
+  const text = redactProviderText(body);
+  const key = process.env.AI_GATEWAY_API_KEY?.trim();
+  return (key ? text.replaceAll(key, "[REDACTED]") : text).slice(0, 6000);
 }
 
 const coordinate = z.object({ channel_id: discordId, id: discordId });
@@ -178,12 +174,52 @@ const messages = z.union([
     .transform(({ messages }) => messages.flat()),
 ]);
 
-/** Both MCPs supply candidates. Return only current originals that the room may see. */
+/** Open only unresolved IDs. A returned link must match the requested message and guild. */
+async function originals(ids: string[]) {
+  const token = archiveToken();
+  if (!token || !ids.length) return new Map<string, string>();
+  const signal = AbortSignal.timeout(8000);
+  const result = await withMcp(
+    "Alexandria",
+    signal,
+    async () => ({
+      type: "http",
+      url: archiveUrl,
+      headers: { authorization: "Bearer " + token },
+      redirect: "error",
+    }),
+    async (client) => {
+      const rooms = new Map<string, string>();
+      await Promise.all(
+        ids.map(async (id) => {
+          const reply = await client.callTool({
+            name: "alexandria",
+            arguments: { action: "investigate", question: "Open original", lead: { open: id } },
+            options: { signal, timeout: 7500 },
+          });
+          if (reply.isError) return;
+          const parts = z
+            .array(z.object({ type: z.literal("text"), text: z.string().max(96_000) }))
+            .safeParse(reply.content).data;
+          for (const item of parts ?? []) {
+            const room = references(item.text).find(([key]) => key === id)?.[1];
+            if (room) rooms.set(id, room);
+          }
+        }),
+      );
+      return Result.ok(rooms);
+    },
+  );
+  return result.unwrapOr(new Map<string, string>());
+}
+
+/** Both MCPs supply candidates. Return only current originals the requester may read. */
 export async function projectHistory(
   output: unknown,
   session: SessionAuth,
   read = discordRead,
   key = archiveTool,
+  resolve = originals,
 ) {
   const auth = session.current;
   if (!auth || !sessionCapability(session, "history.search")) return unavailable;
@@ -191,25 +227,27 @@ export async function projectHistory(
   if (key === archiveTool) {
     const text = z.string().max(96_000).safeParse(output).data;
     if (!text || !canSearchHistory(session)) return unavailable;
-    hits.push(...references(text, historyChannels(auth)));
+    hits.push(...references(text));
   } else if (discordHistory.has(key)) {
     for (const item of messages.safeParse(output).data?.slice(0, 12) ?? [])
-      hits.push([item.id, [item.channel_id]]);
+      hits.push([item.id, item.channel_id]);
   }
   const snapshot = discordSnapshot(read);
   const evidence = [];
   while (hits.length && evidence.length < 4) {
-    const originals = await Promise.all(
-      hits.splice(0, 4).map(async ([id, channels]) => {
-        for (const room of channels) {
-          if (!(await historyAccess(auth, room, "disclose", snapshot))) continue;
-          const original = await historyEvidence(room, id, snapshot);
-          if (original.isOk()) return [{ ...original.value, text: excerpt(original.value.text) }];
-        }
+    const batch = hits.splice(0, 4);
+    const missing = batch.flatMap(([id, channel]) => (channel ? [] : [id]));
+    const rooms = missing.length ? await resolve(missing) : undefined;
+    const verified = await Promise.all(
+      batch.map(async ([id, channel]) => {
+        const room = channel || rooms?.get(id);
+        if (!room || !(await historyAccess(auth, room, snapshot))) return [];
+        const original = await historyEvidence(room, id, snapshot);
+        if (original.isOk()) return [{ ...original.value, text: excerpt(original.value.text) }];
         return [];
       }),
     );
-    evidence.push(...originals.flat().slice(0, 4 - evidence.length));
+    evidence.push(...verified.flat().slice(0, 4 - evidence.length));
   }
   if (!evidence.length || !(await recheckCapability(auth, "history.search", read)))
     return unavailable;

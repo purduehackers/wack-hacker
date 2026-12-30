@@ -125,7 +125,16 @@ test("paint retries cannot change their author, channel or session scope", () =>
   });
   expect(decode(JSON.stringify(final)).data).toEqual(final);
   expect(decode("bad").success).toBe(false);
-  expect(address(task)).not.toBe(address({ ...task, organizer: false }));
+  const member = { ...task, organizer: false };
+  expect(new Set([address(task), address(member), address({ ...member, staff: true })]).size).toBe(
+    3,
+  );
+  const staff = { ...member, staff: true };
+  expect(command(staff)).toMatchObject({ staff: true });
+  expect(command(staff, true)).toMatchObject({ staff: true });
+  const next = advance(staff, { kind: "pending", session: staff.session, turn: staff.turn });
+  expect(decode(JSON.stringify(next)).data).toMatchObject({ staff: true });
+  expect(advance(staff, { kind: "answer", text: "15 pairs." })).toMatchObject({ staff: true });
   expect(address(task)).not.toBe(address({ ...task, owner: "100000000000000008" }));
 });
 

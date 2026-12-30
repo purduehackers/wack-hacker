@@ -5,7 +5,7 @@ import { Result } from "better-result";
 import type { ToolContext } from "eve/tools";
 import type { z } from "zod";
 
-import { canDisclose, recheckCapability, sessionCapability } from "../../../lib/access.ts";
+import { recheckCapability, sessionCapability } from "../../../lib/access.ts";
 import { projectComputer } from "../../../lib/connections.ts";
 import { database } from "../../../lib/database.ts";
 import { nativeExport, nativeProgram, nativeRequest, type NativeTask } from "./native-program.ts";
@@ -26,7 +26,7 @@ interface Services {
 /** A project with a narrower audience must never share the organizer filesystem. */
 export function organizerComputer(auth: Auth) {
   const allowed =
-    canDisclose(auth.current, "organizers") &&
+    auth.current?.attributes.organizer === "true" &&
     sessionCapability(auth, "organization.read") &&
     sessionCapability(auth, "workspace.native");
   return projectComputer(allowed && auth.current?.attributes.channelId);
