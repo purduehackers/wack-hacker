@@ -2,8 +2,9 @@
 
 import { expect, test } from "bun:test";
 
-import { ButtonStyle, ComponentType } from "discord.js";
+import { ButtonStyle, ComponentType, MessageFlags } from "discord.js";
 
+import { providerReview } from "../agent/lib/providers/review.ts";
 import {
   closedCard,
   paintRecord,
@@ -34,60 +35,110 @@ const claim = { type: "claim", now: 100, claim: "first" } as const;
 const ack = { type: "ack", now: 200, claim: claim.claim, messageId } as const;
 const close = { type: "close" } as const;
 
-test("the approval nonce and controls are stable, opaque and separate from replies", () => {
+test("one compact card binds the action and both choices to the original nonce", () => {
   const card = reviewCard(ticket);
-  expect(card.content).toContain("\n```\n" + ticket.text + "\n```");
+  expect(card.flags).toBe(MessageFlags.IsComponentsV2);
+  expect(card.content).toBeUndefined();
   expect(card.allowedMentions).toEqual({ parse: [], repliedUser: false });
   expect(card.enforceNonce).toBe(true);
   expect(card.nonce).toBe("a" + ticket.id.slice(0, 24));
   expect(card).toEqual(reviewCard(ticket));
   expect(card.components).toEqual([
     {
-      type: ComponentType.ActionRow,
+      type: ComponentType.Container,
       components: [
+        { type: ComponentType.TextDisplay, content: "Allow Wack Hacker to save this decision?" },
+        { type: ComponentType.TextDisplay, content: "> @everyone uses \\*\\*Project X\\*\\*." },
         {
-          type: ComponentType.Button,
-          style: ButtonStyle.Success,
-          label: "Approve",
-          custom_id: "wack:" + ticket.id + ":approve",
-        },
-        {
-          type: ComponentType.Button,
-          style: ButtonStyle.Secondary,
-          label: "Deny",
-          custom_id: "wack:" + ticket.id + ":deny",
+          type: ComponentType.ActionRow,
+          components: [
+            {
+              type: ComponentType.Button,
+              style: ButtonStyle.Secondary,
+              label: "Cancel",
+              custom_id: "wack:" + ticket.id + ":deny",
+            },
+            {
+              type: ComponentType.Button,
+              style: ButtonStyle.Success,
+              label: "Approve",
+              custom_id: "wack:" + ticket.id + ":approve",
+            },
+          ],
         },
       ],
     },
   ]);
-  expect(reviewCard({ ...ticket, review: "second-party" }).content).toContain("Second reviewer");
-  expect(closedCard()).toMatchObject({ components: [], attachments: [] });
+  const second = reviewCard({
+    ...ticket,
+    review: "second-party",
+    text: "Requires a second admin.\nGrant <@&" + messageId + "> to <@" + messageId + ">",
+  });
+  expect(JSON.stringify(second.components)).toContain("Requires a second admin.");
+  const cancelled = closedCard("Save this decision", { actor: messageId, decision: "deny" });
+  expect(cancelled).toMatchObject({
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: card.allowedMentions,
+    attachments: [],
+    components: [
+      {
+        type: ComponentType.Container,
+        accent_color: 0xda373c,
+        components: [
+          {
+            type: ComponentType.TextDisplay,
+            content: "Save this decision · Cancelled by <@" + messageId + ">",
+          },
+        ],
+      },
+    ],
+  });
+  expect(JSON.stringify(closedCard("Save this decision", "Expired"))).not.toContain("by <@");
 });
 
-test("hostile formatting cannot escape the quoted proposal or conceal characters", () => {
-  const text = "trick\n```\n@everyone **APPROVED** \u202e\u{e0001} [click](https://example.org)";
+test("provider previews name the target, preserve consequences and redact credentials", () => {
+  const data = { title: "Hack Night 7.8", send: true, token: "hidden" };
+  const text = providerReview({ domain: "cms", name: "updateEvents" }, { data }, true);
+  expect(text).toStartWith(
+    "Update **Hack Night 7.8** in the CMS\nThis can email event subscribers.",
+  );
+  expect(text).not.toContain("hidden");
+  expect(data.title).toBe("Hack Night 7.8");
+  const message = providerReview(
+    { domain: "discord", name: "edit_message" },
+    { channel_id: messageId, message_id: messageId, content: "Meet at BIDC." },
+    false,
+  );
+  expect(message).toContain("[this message](https://discord.com/channels/");
+  expect(message).toEndWith(" in <#" + messageId + ">\nMeet at BIDC.");
+});
+
+test("a quoted change cannot conceal characters or impersonate a decision", () => {
+  const text =
+    "Change the topic\n```\n@everyone **APPROVED** \u202e\u{e0001} [click](https://example.org)";
   const card = reviewCard({ ...ticket, text });
-  expect(card.content?.split("```")).toHaveLength(3);
-  expect(card.content).toContain("JSON string");
-  expect(card.content).toContain("\\u0060\\u0060\\u0060");
-  expect(card.content).toContain("\\u202e\\udb40\\udc01");
-  expect(card.content).not.toContain("\u202e");
-  const oversized = reviewCard({ ...ticket, text: "`".repeat(900) });
-  expect(oversized.content).toContain("JSON string");
-  expect(oversized.files).toEqual([
-    { name: "review.json", attachment: Buffer.from('"' + "\\u0060".repeat(900) + '"') },
-  ]);
+  const output = JSON.stringify(card.components);
+  expect(output).not.toContain("```");
+  expect(output).not.toContain("**APPROVED**");
+  expect(output).toContain("u202e");
+  expect(output).toContain("udb40");
+  expect(output).not.toContain("\u202e");
 });
 
-test("a long topic comparison preserves the entire before and after text", () => {
+test("a full topic comparison fits inside the card and longer changes stay reviewable", () => {
   const text =
     "Replace the topic\n\nCurrent topic\n" +
     "A".repeat(1024) +
     "\n\nNew topic\n" +
     "B".repeat(1024);
   const card = reviewCard({ ...ticket, text });
-  expect(card.files).toEqual([{ name: "review.txt", attachment: Buffer.from(text) }]);
-  expect(card.content).not.toContain("JSON string");
+  expect(card.files).toBeUndefined();
+  expect(JSON.stringify(card.components)).toContain("A".repeat(1024));
+  expect(JSON.stringify(card.components)).toContain("B".repeat(1024));
+  const details = "C".repeat(4200);
+  const long = reviewCard({ ...ticket, text: "Change the post\n" + details });
+  expect(long.files).toEqual([{ name: "review.txt", attachment: Buffer.from(details) }]);
+  expect(JSON.stringify(long.components)).toContain("attachment://review.txt");
 });
 
 test("a replacement gateway reclaims stale attempts without extending the nonce window", () => {

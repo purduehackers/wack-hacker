@@ -86,7 +86,7 @@ function replay(box: Session, event: Kind, calls: string[]) {
   const taken = new Error("Interaction already acknowledged");
   if (!(item instanceof Message))
     Object.assign(item, {
-      async deferReply() {
+      async deferUpdate() {
         if (calls.includes("agent")) AbortSignal.abort(taken).throwIfAborted();
         calls.push("agent");
       },

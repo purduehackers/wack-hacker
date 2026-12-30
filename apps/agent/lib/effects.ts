@@ -96,12 +96,12 @@ export function effectPrompt(origin: string, input: Effect) {
   const parent = destination(origin, input);
   switch (input.kind) {
     case "announce":
-      return "Post in channel " + parent + " without mentions\n\n" + input.content;
+      return "Post in <#" + parent + "> without mentions\n\n" + input.content;
     case "topic":
       return (
-        "Replace the topic of channel " +
+        "Change the topic of <#" +
         parent +
-        "\n\nCurrent topic\n" +
+        ">\n\nCurrent topic\n" +
         JSON.stringify(input.previous) +
         "\n\nNew topic\n" +
         JSON.stringify(input.topic)
@@ -110,11 +110,11 @@ export function effectPrompt(origin: string, input: Effect) {
     case "grant":
       return (
         approvalNote("team", operation(input)) +
-        (input.kind === "grant" ? "Grant role " : "Revoke role ") +
+        (input.kind === "grant" ? "Grant <@&" : "Revoke <@&") +
         input.roleId +
-        (input.kind === "grant" ? " to member " : " from member ") +
+        (input.kind === "grant" ? "> to <@" : "> from <@") +
         input.memberId +
-        " in Purdue Hackers."
+        ">"
       );
   }
 }

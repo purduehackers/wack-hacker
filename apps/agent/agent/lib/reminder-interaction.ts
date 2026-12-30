@@ -81,7 +81,9 @@ export function reminderCheck(scope: Subject, target: ReminderScope) {
 
 function details(schedule: Parameters<typeof nextReminder>[0], text: string) {
   const when =
-    schedule.type === "once" ? schedule.runAt : schedule.cron + " (" + schedule.timezone + ")";
+    schedule.type === "once"
+      ? "<t:" + Math.floor(Date.parse(schedule.runAt) / 1000) + ":F>"
+      : schedule.cron + " (" + schedule.timezone + ")";
   return (
     when +
     (schedule.mode === "prompt"
@@ -93,7 +95,7 @@ function details(schedule: Parameters<typeof nextReminder>[0], text: string) {
 
 /** Only display an existing post from the requester's own latest, matching revision. */
 async function reminderPrompt(target: ReminderScope, change: ReminderChange) {
-  const room = " in parent channel " + target.parent + "?\n";
+  const room = " in <#" + target.parent + ">\n";
   if (change.action === "create")
     return "Schedule this post" + room + details(change.schedule, change.text);
   const db = database();
@@ -102,13 +104,7 @@ async function reminderPrompt(target: ReminderScope, change: ReminderChange) {
   if (Result.isError(result)) return "unavailable";
   const [current] = result.value;
   if (!current?.schedule || current.revision !== change.revision) return "closed";
-  const previous =
-    " reminder " +
-    change.id +
-    " revision " +
-    change.revision +
-    room +
-    details(current.schedule, current.text);
+  const previous = " this reminder" + room + details(current.schedule, current.text);
   return change.action === "cancel"
     ? "Cancel" + previous
     : "Replace" + previous + "\n\nNew post\n" + details(change.schedule, change.text);

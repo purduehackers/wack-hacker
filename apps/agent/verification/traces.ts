@@ -9,7 +9,15 @@ import { operationFacts, operationRequest } from "../agent/lib/providers/authori
 import { discordDestination } from "../agent/lib/providers/discord.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
 import { receipt as providerReceipt } from "../agent/lib/providers/receipt.ts";
-import { pendingCard, repaint, type PaintEvent } from "../gateway/paint.ts";
+import { providerReview } from "../agent/lib/providers/review.ts";
+import {
+  closedCard,
+  reviewCopy,
+  reviewCard,
+  pendingCard,
+  repaint,
+  type PaintEvent,
+} from "../gateway/paint.ts";
 import { workContext } from "../gateway/route.ts";
 import { advance, withCorrection, type Running } from "../gateway/work.ts";
 import { mayDecide } from "../lib/approvals.ts";
@@ -368,8 +376,9 @@ function approvalPaths() {
     if (expected === "ask_second_admin") assert.equal(decision, "deny");
     else assert.equal(decision, expected);
     assert.equal(decide("admin", facts.resource, facts.effect), expected);
+    const note = approvalNote(facts.resource, facts.effect);
     assert.equal(
-      approvalNote(facts.resource, facts.effect).trim(),
+      note.trim(),
       expected === "ask_second_admin"
         ? "Requires a second admin."
         : expected === "ask_second_organizer"
@@ -379,6 +388,19 @@ function approvalPaths() {
     const proposal = operationRequest(op, scope, {}, ids);
     const owner = mayDecide(proposal, scope.owner);
     assert.notEqual(owner, mayDecide(proposal, scope.source));
+    const ticket: Parameters<typeof reviewCard>[0] = {
+      id: "a".repeat(64),
+      expiresAt: ids.expiresAt,
+      review: reviewer(proposal.risk),
+      text: note + providerReview(op, {}, false),
+    };
+    const open = JSON.stringify(reviewCard(ticket).components);
+    assert.ok(open.includes(ticket.id + ":approve") && open.includes(ticket.id + ":deny"));
+    if (note) assert.ok(open.includes(note.trim()));
+    const actor = owner ? scope.owner : scope.source;
+    const resolved = closedCard(reviewCopy(ticket).action, { actor, decision: "approve" });
+    assert.ok(JSON.stringify(resolved.components).includes("Approved by <@" + actor + ">"));
+    assert.ok(!JSON.stringify(resolved.components).includes("custom_id"));
     return via(
       phases(action, "submit", "approve", "dispatch").map((state, i) => ({
         ...state,

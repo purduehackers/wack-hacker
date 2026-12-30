@@ -20,8 +20,8 @@ import { subject, type Subject } from "../../../lib/wire.ts";
 import type { PendingProposal } from "../interaction-policy.ts";
 import { operations, configured, permission, type OperationInfo } from "./catalog.ts";
 import { discordOperations, mediaTools } from "./discord.ts";
-import { redactProviderSecrets } from "./lib/policy/provider-redaction.ts";
 import { blast, remote } from "./policy.ts";
+import { providerReview } from "./review.ts";
 import { cloudAction } from "./scope.ts";
 
 /** Redis and session history cannot establish fresh administrator access. */
@@ -118,14 +118,7 @@ export async function providerProposal(
     interactionId: entry.interactionId,
     expiresAt,
   });
-  const text =
-    approvalNote(resource, effect) +
-    (effect === "blast" ? "This can email event subscribers.\n" : "") +
-    op.domain +
-    " / " +
-    op.name +
-    "\n" +
-    JSON.stringify(redactProviderSecrets(parsed.data, op.name), undefined, 2);
+  const text = approvalNote(resource, effect) + providerReview(op, json.data, effect === "blast");
   if (text.length > 5000) return "closed";
   const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, json.data);
   const record = await store.propose(input, check);

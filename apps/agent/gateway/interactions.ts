@@ -7,16 +7,21 @@ import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
 
 import { discordAuth, guildId, recheckCapability } from "../lib/access.ts";
+import { actionStore } from "../lib/actions.ts";
 import { approvalMatches, permits } from "../lib/policy.ts";
 import { approval, type Approval, decision } from "../lib/wire.ts";
 import { executeEffect } from "./effects.ts";
 import type { Ledger } from "./ledger.ts";
-import { closedCard, paintRecord, pendingCard, repaint, reviewCard } from "./paint.ts";
+import { closedCard, paintRecord, pendingCard, repaint, reviewCard, reviewCopy } from "./paint.ts";
 import type { Settings } from "./settings.ts";
 import { contact, decode, type Running } from "./work.ts";
 
 const card = z.strictObject({
   paint: paintRecord,
+  action: z.string().min(1).max(300).optional(),
+  outcome: z
+    .union([decision.pick({ actor: true, decision: true }), z.literal(["Expired", "Withdrawn"])])
+    .optional(),
   review: approval.shape.review,
   capability: approval.shape.capability,
   expiresAt: approval.shape.expiresAt,
@@ -33,8 +38,8 @@ interface Button {
   customId: string;
   user: { id: string; bot: boolean };
   message: { id: string; author: { id: string } };
-  deferReply(options: { flags: MessageFlags.Ephemeral }): Promise<unknown>;
-  editReply(text: string): Promise<unknown>;
+  deferUpdate(): Promise<unknown>;
+  followUp(options: { flags: MessageFlags.Ephemeral; content: string }): Promise<unknown>;
 }
 
 function parse(raw: string) {
@@ -66,6 +71,30 @@ function finished({ paint }: Card) {
     paint.phase === "discarded" ||
     (paint.phase === "applied" && paint.terminal)
   );
+}
+
+/** Recover a settled click if the gateway lost Eve's reply before saving the edit. */
+async function receipt(
+  job: Running,
+  record: Card,
+  now: number,
+): Promise<NonNullable<Card["outcome"]>> {
+  const saved = await actionStore()?.read(record.paint.targetId);
+  if (saved && Result.isOk(saved)) {
+    const { sessionId, turnId, principalId, approverId, status } = saved.value;
+    if (
+      sessionId === record.session &&
+      turnId === record.turn &&
+      principalId === job.owner &&
+      approverId &&
+      approvalMatches(approverId === job.owner, record.review)
+    ) {
+      if (status === "denied") return { actor: approverId, decision: "deny" };
+      if (["authorized", "executing", "confirmed", "unknown", "failed"].includes(status))
+        return { actor: approverId, decision: "approve" };
+    }
+  }
+  return record.expiresAt <= now ? "Expired" : "Withdrawn";
 }
 
 /** Button data must never supply a turn ID, a principal, or any tool arguments. */
@@ -161,6 +190,7 @@ export class Interactions {
       raw,
       {
         paint: pendingCard(active.id),
+        action: reviewCopy(active).action,
         expiresAt: active.expiresAt,
         review: active.review,
         capability: active.capability,
@@ -208,6 +238,8 @@ export class Interactions {
     const closing = !same || prior.paint.terminal;
     const paint = closing ? repaint(prior.paint, { type: "close" }) : prior.paint;
     const next = { ...prior, paint, revision: Math.max(revision, prior.revision) };
+    if (closing && paint.messageId && !finished(prior))
+      next.outcome ??= await receipt(job, prior, this.#now());
     const done = await this.#render(job, raw, next, closing ? undefined : active);
     return done && (same || !active);
   }
@@ -234,8 +266,12 @@ export class Interactions {
       const now = this.#now();
       if (paint.attempt === undefined || !retryable(paint.attempt, now)) return "retry" as const;
       if (paint.terminal && paint.messageId)
-        return channel.messages.edit(paint.messageId, closedCard());
-      if (request && request.expiresAt > now) return channel.send(reviewCard(request));
+        return channel.messages.edit(
+          paint.messageId,
+          closedCard(record.action, record.outcome ?? "Withdrawn"),
+        );
+      if (request && request.expiresAt > now)
+        return channel.send(reviewCard(request, this.#client.user.username));
       return "retry" as const;
     });
     const message = Result.isOk(update) && update.value !== "retry" && update.value;
@@ -325,12 +361,13 @@ export class Interactions {
       return false;
     await this.#render(job, stored, {
       ...record,
+      outcome: { actor, decision: option },
       paint: repaint(record.paint, { type: "close" }),
     });
     return true;
   }
 
-  /** Acknowledge Discord immediately. The private follow-up reports the decision, never execution. */
+  /** A successful click updates the card itself. Only failures need a private response. */
   async receive(button: Button) {
     const [prefix, id, option, ...rest] = button.customId.split(":");
     if (
@@ -346,13 +383,12 @@ export class Interactions {
       !(await this.#ledger.renew())
     )
       return;
-    await button.deferReply({ flags: MessageFlags.Ephemeral });
+    await button.deferUpdate();
     const accepted = await this.#submit(button, id, option);
-    if (await this.#ledger.renew())
-      await button.editReply(
-        accepted
-          ? "I recorded your decision."
-          : "I couldn't confirm that decision. Check the current review and your access.",
-      );
+    if (!accepted && (await this.#ledger.renew()))
+      await button.followUp({
+        flags: MessageFlags.Ephemeral,
+        content: "I couldn't confirm that decision. Check the current request and your access.",
+      });
   }
 }

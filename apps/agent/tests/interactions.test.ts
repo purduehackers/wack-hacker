@@ -99,7 +99,7 @@ function discord() {
 }
 
 function click(actor = subject.owner, choice = "approve") {
-  const acknowledgements: MessageFlags[] = [];
+  const acknowledgements: string[] = [];
   const replies: string[] = [];
   return {
     acknowledgements,
@@ -110,11 +110,12 @@ function click(actor = subject.owner, choice = "approve") {
     channelId: subject.thread,
     user: { id: actor, bot: false },
     message: { id: messageId, author: { id: bot } },
-    async deferReply(options: { flags: MessageFlags.Ephemeral }) {
-      acknowledgements.push(options.flags);
+    async deferUpdate() {
+      acknowledgements.push("update");
     },
-    async editReply(text: string) {
-      replies.push(text);
+    async followUp(options: { flags: MessageFlags.Ephemeral; content: string }) {
+      expect(options.flags).toBe(MessageFlags.Ephemeral);
+      replies.push(options.content);
     },
   };
 }
@@ -199,7 +200,19 @@ review("a replacement gateway reuses the card and fences the old button handler"
   expect(box.calls).toEqual([
     { ...subject, action: "respond", actor: subject.owner, id: proposal.id, decision: "approve" },
   ]);
-  expect(box.edits).toMatchObject([{ id: messageId, payload: { components: [] } }]);
+  expect(box.edits).toMatchObject([
+    {
+      id: messageId,
+      payload: {
+        components: [
+          {
+            accent_color: 0x248046,
+            components: [{ content: proposal.text + " · Approved by <@" + subject.owner + ">" }],
+          },
+        ],
+      },
+    },
+  ]);
 });
 
 review("a forged, cross-thread or unauthorized click cannot settle the request", async () => {
@@ -225,33 +238,30 @@ review("a forged, cross-thread or unauthorized click cannot settle the request",
   expect(box.calls).toHaveLength(0);
   box.denied.clear();
   await worker.receive(click(subject.owner, "deny"));
+  expect(JSON.stringify(box.edits)).toContain("Cancelled by <@" + subject.owner + ">");
   expect(box.calls).toEqual([
     { ...subject, action: "respond", actor: subject.owner, id: proposal.id, decision: "deny" },
   ]);
 });
 
-review(
-  "only an accepted Eve response closes the review and both receipts are private",
-  async () => {
-    await using box = await fixture();
-    const worker = box.worker();
-    await worker.sync(box.job, proposal, 1);
-    const rejected = click();
-    box.state.rejected = true;
-    await worker.receive(rejected);
-    expect(rejected.acknowledgements).toEqual([MessageFlags.Ephemeral]);
-    expect(rejected.replies).toHaveLength(1);
-    expect(box.edits).toHaveLength(0);
-    box.state.rejected = false;
-    const accepted = click();
-    await worker.receive(accepted);
-    expect(accepted.acknowledgements).toEqual([MessageFlags.Ephemeral]);
-    expect(accepted.replies).toHaveLength(1);
-    expect(accepted.replies).not.toEqual(rejected.replies);
-    expect(box.edits).toHaveLength(1);
-    expect(box.calls).toHaveLength(2);
-  },
-);
+review("only a failed click needs a private response", async () => {
+  await using box = await fixture();
+  const worker = box.worker();
+  await worker.sync(box.job, proposal, 1);
+  const rejected = click();
+  box.state.rejected = true;
+  await worker.receive(rejected);
+  expect(rejected.acknowledgements).toEqual(["update"]);
+  expect(rejected.replies).toHaveLength(1);
+  expect(box.edits).toHaveLength(0);
+  box.state.rejected = false;
+  const accepted = click();
+  await worker.receive(accepted);
+  expect(accepted.acknowledgements).toEqual(["update"]);
+  expect(accepted.replies).toHaveLength(0);
+  expect(box.edits).toHaveLength(1);
+  expect(box.calls).toHaveLength(2);
+});
 
 review("a second-party decision requires two currently authorized organizers", async () => {
   await using box = await fixture();
@@ -264,7 +274,13 @@ review("a second-party decision requires two currently authorized organizers", a
     box.denied.delete(id);
   }
   expect(box.calls).toHaveLength(0);
+  box.lost.add("edit");
   await worker.receive(click(peer));
+  const successor = await box.restart();
+  await successor.sync(box.job, undefined, 2);
+  expect(box.edits).toHaveLength(2);
+  expect(box.edits[1]).toEqual(box.edits[0]);
+  expect(JSON.stringify(box.edits[1])).toContain("Approved by <@" + peer + ">");
   expect(box.calls).toEqual([
     { ...subject, action: "respond", actor: peer, id: proposal.id, decision: "approve" },
   ]);
@@ -320,7 +336,12 @@ review(
     await worker.sync(box.job, replacement, 2);
     expect(box.posts).toHaveLength(2);
     expect(box.posts[0]?.nonce).not.toBe(box.posts[1]?.nonce);
-    expect(box.edits).toMatchObject([{ id: messageId, payload: { components: [] } }]);
+    expect(box.edits).toMatchObject([
+      {
+        id: messageId,
+        payload: { components: [{ components: [{ content: proposal.text + " · Withdrawn" }] }] },
+      },
+    ]);
     const current = { ...click(), customId: "wack:" + replacement.id + ":approve" };
     await worker.receive(click());
     await worker.receive(current);
@@ -497,6 +518,37 @@ async function operations(cleanup: DisposableStack) {
   cleanup.defer(() => repository.mockRestore());
   return { db, clock, store };
 }
+
+review("a replacement gateway can recover the reviewer from the durable decision", async () => {
+  await using box = await fixture(true, "organization.write");
+  using cleanup = new DisposableStack();
+  const { clock, store } = await operations(cleanup);
+  const payload = { kind: "announce", content: "See you at Hack Night." } as const;
+  const request = effectRequest(subject, payload, {
+    sessionId: subject.session,
+    turnId: subject.turn,
+    callId: "call",
+    interactionId: "button",
+    expiresAt: clock.now + 60_000,
+  });
+  const allowed = async (actor: string) => actor === subject.owner;
+  await store.propose(request, allowed);
+  const text = effectPrompt(subject.parent, payload);
+  await box
+    .worker()
+    .sync(
+      box.job,
+      { ...proposal, id: actions.actionId(request), text, capability: "organization.write" },
+      1,
+    );
+  await store.decide(request, subject.owner, false, allowed);
+  const replacement = await box.restart();
+  await replacement.sync(box.job, undefined, 2);
+  expect(JSON.stringify(box.edits)).toContain(
+    "Post in <#" + subject.parent + "> without mentions · Cancelled by <@" + subject.owner + ">",
+  );
+  expect(box.calls).toHaveLength(0);
+});
 
 for (const interruption of ["lost provider reply", "lost SQL receipt"])
   review(

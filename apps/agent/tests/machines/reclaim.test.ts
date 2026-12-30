@@ -48,6 +48,7 @@ function transfer(box: ReturnType<typeof fixture>, afterSend: boolean) {
   const first = new Ledger(box.redis, box.namespace);
   const second = new Ledger(box.redis, box.namespace);
   const client = new Client<true>({ intents: [] });
+  Object.assign(client, { user: { username: "Wack Devver" } });
   const config: Settings = {
     DISCORD_BOT_CLIENT_ID: "100000000000000006",
     DISCORD_BOT_TOKEN: "fixture",
@@ -136,7 +137,11 @@ for (const afterSend of [false, true]) {
     run.observe("Acknowledge", applied.phase);
     expect(run.trace).toEqual(handoff(afterSend));
     expect(posts).toHaveLength(afterSend ? 2 : 1);
-    for (const payload of posts)
+    for (const payload of posts) {
+      expect(JSON.stringify(payload.components)).toContain(
+        "Allow Wack Devver to verify the project name?",
+      );
       expect(payload).toMatchObject({ nonce: "a" + proposal.id.slice(0, 24), enforceNonce: true });
+    }
   });
 }

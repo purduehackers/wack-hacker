@@ -2,14 +2,17 @@
 
 import { retryable } from "@wack/discord/nonce.ts";
 import {
+  type APIContainerComponent,
   ButtonStyle,
   ComponentType,
+  escapeMarkdown,
+  MessageFlags,
   type MessageCreateOptions,
   type MessageEditOptions,
 } from "discord.js";
 import { z } from "zod";
 
-import { approval as proposal, type Approval, subject } from "../lib/wire.ts";
+import { approval as proposal, type Approval, type Decision, subject } from "../lib/wire.ts";
 
 const discordReceipt =
   /[(*`"]{0,6}(?:\b(?:provider[ _-]?)?receipt(?:[ _-]?id)?[*`":= \t]*)?\bdiscord:(?:(?:message|audit):\d{17,20}|(?:topic|grant:\d{17,20}):\d{17,20}:[a-f0-9]{64})\b[)*`"]{0,6}\.?/giu;
@@ -136,63 +139,112 @@ export function repaint(row: PaintRecord, event: PaintEvent): PaintRecord {
   };
 }
 
-/** A hostile value must not escape the quote or hide a change behind a text direction mark. */
-function preview(text: string) {
-  if (!/```|[\p{Cc}\p{Cf}]/u.test(text.replaceAll("\n", ""))) return text;
-  return JSON.stringify(text).replaceAll(/[`\p{Cc}\p{Cf}]/gu, (value) =>
-    value
-      .split("")
-      .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
-      .join(""),
+/** Show control characters literally so pasted text cannot reverse or hide a change. */
+function visible(text: string) {
+  return text.replaceAll(/[\p{Cc}\p{Cf}]/gu, (value) =>
+    value === "\n"
+      ? value
+      : value
+          .split("")
+          .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
+          .join(""),
   );
 }
 
-/** The nonce and both component IDs name only an opaque server-side proposal. */
-export function reviewCard(approval: Approval): MessageCreateOptions {
-  const who = approval.review === "requester" ? "Requester" : "Second reviewer";
-  const title = `${who} approval needed by <t:${Math.floor(approval.expiresAt / 1000)}:T>.`;
-  const quoted = preview(approval.text);
+/** The first line names the action. Only this short label survives on the receipt. */
+export function reviewCopy(request: Approval) {
+  const lines = request.text.split("\n");
+  const reviewer =
+    request.review === "second-party"
+      ? lines[0]?.startsWith("Requires a second ")
+        ? lines.shift()
+        : "Requires a second reviewer."
+      : undefined;
+  const title = visible(lines[0] ?? "").replace(/[?.]$/u, "");
+  const named = title && title.length <= 300 && !title.includes("`");
+  if (named) lines.shift();
+  return {
+    action: named ? title : "Make this change",
+    details: lines.join("\n").trim(),
+    reviewer,
+  };
+}
+
+/** The nonce and both controls name only the server-side proposal. */
+export function reviewCard(approval: Approval, name = "Wack Hacker"): MessageCreateOptions {
+  const { action, details, reviewer } = reviewCopy(approval);
+  const question =
+    "Allow " +
+    escapeMarkdown(name) +
+    " to " +
+    action.replace(/^[A-Z]/u, (first) => first.toLowerCase()) +
+    "?";
+  const card: APIContainerComponent = {
+    type: ComponentType.Container,
+    components: [{ type: ComponentType.TextDisplay, content: question }],
+  };
   const options: MessageCreateOptions = {
+    flags: MessageFlags.IsComponentsV2,
     allowedMentions: { parse: [], repliedUser: false },
     nonce: "a" + approval.id.slice(0, 24),
     enforceNonce: true,
+    components: [card],
+  };
+  if (details) {
+    const text = visible(details);
+    const content = "> " + escapeMarkdown(text).replaceAll("[", "\\[").replaceAll("\n", "\n> ");
+    if (content.length + question.length + (reviewer?.length ?? 0) <= 3900)
+      card.components.push({ type: ComponentType.TextDisplay, content });
+    else {
+      const file = "review.txt";
+      options.files = [{ name: file, attachment: Buffer.from(text) }];
+      card.components.push({ type: ComponentType.File, file: { url: "attachment://" + file } });
+    }
+  }
+  if (reviewer)
+    card.components.push({ type: ComponentType.TextDisplay, content: "-# " + reviewer });
+  card.components.push({
+    type: ComponentType.ActionRow,
     components: [
       {
-        type: ComponentType.ActionRow,
-        components: [
-          {
-            type: ComponentType.Button,
-            style: ButtonStyle.Success,
-            label: "Approve",
-            custom_id: "wack:" + approval.id + ":approve",
-          },
-          {
-            type: ComponentType.Button,
-            style: ButtonStyle.Secondary,
-            label: "Deny",
-            custom_id: "wack:" + approval.id + ":deny",
-          },
-        ],
+        type: ComponentType.Button,
+        style: ButtonStyle.Secondary,
+        label: "Cancel",
+        custom_id: "wack:" + approval.id + ":deny",
+      },
+      {
+        type: ComponentType.Button,
+        style: ButtonStyle.Success,
+        label: "Approve",
+        custom_id: "wack:" + approval.id + ":approve",
       },
     ],
-  };
-  const format = quoted === approval.text ? "" : " Text shown as a JSON string.";
-  const content = title + format + "\n```\n" + quoted + "\n```";
-  if (content.length <= 2000) options.content = content;
-  else {
-    options.content = title + format + " Review the full text in the attachment.";
-    const name = format ? "review.json" : "review.txt";
-    options.files = [{ name, attachment: Buffer.from(quoted) }];
-  }
+  });
   return options;
 }
 
-/** Closed buttons cannot receive a new decision. A decision alone cannot confirm execution. */
-export function closedCard(): MessageEditOptions {
+type Outcome = Pick<Decision, "actor" | "decision"> | "Expired" | "Withdrawn";
+
+/** Show the reviewer and their choice. Execution requires a separate provider receipt. */
+export function closedCard(action: string | undefined, outcome: Outcome): MessageEditOptions {
+  const choice = outcome === "Expired" || outcome === "Withdrawn" ? undefined : outcome;
+  const approved = choice?.decision === "approve";
+  const label =
+    outcome === "Expired" || outcome === "Withdrawn"
+      ? outcome
+      : (approved ? "Approved" : "Cancelled") + " by <@" + outcome.actor + ">";
+  const content = (action ?? "Approval") + " · " + label;
   return {
-    content: "This review is closed.",
+    flags: MessageFlags.IsComponentsV2,
+    ...(!action && { content: "" }),
     allowedMentions: { parse: [], repliedUser: false },
-    components: [],
     attachments: [],
+    components: [
+      {
+        type: ComponentType.Container,
+        ...(choice && { accent_color: approved ? 0x248046 : 0xda373c }),
+        components: [{ type: ComponentType.TextDisplay, content }],
+      },
+    ],
   };
 }
