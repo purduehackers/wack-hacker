@@ -197,7 +197,7 @@ function project(
 /** The model can suggest a subject. It cannot choose a destination, actor or tool. */
 export async function route(
   text: string,
-  model: LanguageModel = "google/gemini-3.1-flash-lite",
+  model: LanguageModel = "meta/muse-ember-1.1",
   options: Options = {},
 ): Promise<Decision> {
   const prompt = text.trim();
