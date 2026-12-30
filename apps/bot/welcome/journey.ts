@@ -1,8 +1,10 @@
 /** @fileoverview Deliver the first card once. Bind every later component to its member, session and revision. */
 
+import { DISCORD_GUILD_ID, DISCORD_IDS } from "@wack/discord/constants.ts";
+import { discordId } from "@wack/discord/ids.ts";
 import { Result } from "better-result";
 import { RESTJSONErrorCodes } from "discord-api-types/v10";
-import { DiscordAPIError } from "discord.js";
+import { DiscordAPIError, type ForwardOptions } from "discord.js";
 import { z } from "zod";
 
 import { card, opening } from "./cards.ts";
@@ -17,7 +19,10 @@ export interface Journey {
 }
 type Button = { key: string; values?: string[]; email?: string };
 export type Answer = Button | { text: string };
-export type Delivery = Awaited<ReturnType<typeof card>> | { content: string };
+export type Delivery =
+  | Awaited<ReturnType<typeof card>>
+  | { content: string }
+  | { forward: ForwardOptions; content?: never };
 const limited =
   "you can also [choose event emails here](https://events.purduehackers.com/notifications) :)";
 const stale = "that’s an older card!! use the latest message or just chat with me :)";
@@ -55,8 +60,18 @@ export async function greet(
 
 /** The offer survives a public introduction, but the original form cannot send twice. */
 export function accepts(state: Session, key: string) {
-  const [prefix, id, revision, action, extra] = key.split(":");
+  const [prefix, id, revision, action, post, extra] = key.split(":");
   if (prefix !== "welcome" || id !== state.id || !action || extra !== undefined) return false;
+  if (action === "more")
+    return (
+      !!state.project &&
+      !state.intro &&
+      !state.skipped &&
+      !state.email_requested &&
+      String(state.revision) === revision &&
+      discordId.safeParse(post).success
+    );
+  if (post !== undefined) return false;
   if (action === "email")
     return (
       state.email_offer !== null && !state.email_requested && String(state.email_offer) === revision
@@ -74,10 +89,19 @@ async function choose(
   now: number,
   email: typeof requestEmail,
 ) {
-  const name = input.key.split(":").at(-1);
+  const name = input.key.split(":")[3];
+  if (name === "more") return { profile: state, input: name, reply: "" };
   const selected = goal.safeParse(name).data;
   if (selected)
-    return { profile: { goal: selected, topics: state.topics }, input: selected, reply: "" };
+    return {
+      profile: {
+        goal: selected,
+        topics:
+          selected === "browse" && !state.topics.length ? [topic.enum.exploring] : state.topics,
+      },
+      input: selected,
+      reply: "",
+    };
   if (name === "topics") {
     const areas = z.array(topic).min(1).max(6).safeParse(input.values).data;
     if (!areas) return { profile: state, input: "invalid", reply: "pick at least one interest!!" };
@@ -99,8 +123,7 @@ async function choose(
   return {
     profile: state,
     input: "requested",
-    reply:
-      "check your inbox!! open the link, turn on weekly recommendations, choose what you like and save :)",
+    reply: "check your inbox for a link to choose which weekly event emails you want.",
   };
 }
 
@@ -132,11 +155,25 @@ export async function answer(
   const action = "text" in input ? "chat" : decision.input;
   const updated = await store.advance(state, decision.profile, action, now);
   if (!updated) return;
-  const reply = await card(updated, read, now, decision.reply, !state.project);
-  if (!(await renew())) return;
-  const latest = await store.find(state.member);
-  if (latest?.phase !== "active" || latest.id !== state.id || latest.revision !== updated.revision)
-    return;
-  await send(reply);
+  const after = "key" in input ? input.key.split(":")[4] : undefined;
+  const reply = await card(updated, read, now, decision.reply, after);
+  async function current(revision: number) {
+    if (!(await renew())) return false;
+    const latest = await store.find(state.member);
+    return latest?.phase === "active" && latest.id === state.id && latest.revision === revision;
+  }
+  if (!(await current(updated.revision))) return;
+  if ("post" in reply && reply.post) {
+    const forward = {
+      message: reply.post.id,
+      channel: DISCORD_IDS.channels.SHIP,
+      guild: DISCORD_GUILD_ID,
+    };
+    // Discord forwards are standalone messages. The controls always link back to the original.
+    const sent = await Result.tryPromise(() => send({ forward }));
+    if (Result.isError(sent)) console.warn("Welcome project forward unavailable");
+    if (!(await current(updated.revision))) return;
+  }
+  await send({ content: reply.content, components: reply.components });
   await store.record(updated, event, decision.input, reply.content, now);
 }

@@ -10,8 +10,13 @@ import { screen } from "../welcome/index.ts";
 import { answer } from "../welcome/journey.ts";
 import { day } from "../welcome/store.ts";
 
-export const coverage = ["stopped", "posted", "reminded"];
-export const requiredSteps = ["Claim Deliver Project Stop", "Project Post", "Project Remind"];
+export const coverage = ["stopped", "posted", "reminded", "stopped"];
+export const requiredSteps = [
+  "Claim Deliver Project Stop",
+  "Project Post",
+  "Project Remind",
+  "Forward Stop",
+];
 export const witnesses = {
   screening: "Claim",
   duplicate: "Deliver Claim Deliver",
@@ -20,9 +25,10 @@ export const witnesses = {
   posted: "Post Remind",
   stopped: "Stop Remind",
   repeat: "Remind Remind",
+  late: "Stop Project",
 };
 
-async function path(end: "Stop" | "Post" | "Remind") {
+async function path(end: "Stop" | "Post" | "Remind" | "Interrupt") {
   using box = await welcomeFixture();
   const { store, current, journey } = box;
   let greetings = 0;
@@ -50,6 +56,36 @@ async function path(end: "Stop" | "Post" | "Remind") {
   const state = await current();
   const due = joined + day + 10;
   assert.equal(await store.remind(state.id, due), undefined);
+  if (end === "Interrupt") {
+    const read = async () => [
+      {
+        id: "ship",
+        author: "peer",
+        username: "peer",
+        at: joined,
+        url: "https://discord.com",
+        text: "i made a puzzle game this week",
+        replies: 0,
+      },
+    ];
+    await answer(
+      { ...journey, read },
+      {
+        state,
+        event: "interrupted",
+        input: { key: `welcome:${state.id}:0:browse` },
+        now: joined + 10,
+        async send(message) {
+          assert.ok("forward" in message, "no controls after stop");
+          assert.equal(message.forward.message, "ship");
+          trace.push({ ...(await observe()), phase: "forwarded" });
+          await store.stop(member.id);
+        },
+      },
+    );
+    trace.push(await observe());
+    return via(trace, "Claim", "Deliver", "Forward", "Stop");
+  }
   await answer(
     journey,
     {
@@ -80,5 +116,5 @@ async function path(end: "Stop" | "Post" | "Remind") {
 
 /** Both reminder contenders read the same candidate before the final database update. */
 export async function paths() {
-  return [await path("Stop"), await path("Post"), await path("Remind")];
+  return [await path("Stop"), await path("Post"), await path("Remind"), await path("Interrupt")];
 }

@@ -8,6 +8,7 @@ import {
   type GuildMember,
   type Client,
   type Interaction,
+  type User,
 } from "discord.js";
 
 import type { Ledger } from "../coordination.ts";
@@ -102,19 +103,19 @@ type Enqueue = (user: string, run: () => Promise<void>) => Promise<void>;
 
 function conversations(journey: Journey, ledger: Ledger, queue: Enqueue) {
   const { store } = journey;
-  return async (
-    user: string,
-    id: string,
-    input: Answer,
-    send: (message: Delivery) => Promise<unknown>,
-  ) => {
+  return async (member: User, id: string, input: Answer) => {
+    const user = member.id;
     await queue(user, async () => {
       const key = "welcome:event:" + id;
       if (!(await ledger.cas(key, undefined, "processing", 604_800))) return;
       let submitted = false;
       async function deliver(message: Delivery) {
         submitted = true;
-        return send(message);
+        return member.send({
+          ...message,
+          nonce: "forward" in message ? "p" + id : id,
+          enforceNonce: true,
+        });
       }
       const handled = await Result.tryPromise(async () => {
         const state = await store.find(user);
@@ -132,7 +133,7 @@ function conversations(journey: Journey, ledger: Ledger, queue: Enqueue) {
       });
       if (Result.isError(handled)) {
         if (!submitted && (await ledger.cas(key, "processing", "retry", 1)))
-          await send({ content: "something went wrong on my end!! try that again :)" });
+          await deliver({ content: "something went wrong on my end!! try that again :)" });
         console.warn("Welcome turn failed", { submitted });
       }
     });
@@ -166,14 +167,14 @@ async function interact(
     return;
   }
   if (item.isModalSubmit() && !item.isFromMessage()) return;
-  const ack = await Result.tryPromise(() => item.deferReply());
+  const ack = await Result.tryPromise(() => item.deferUpdate());
   if (Result.isError(ack)) return;
   const action = item.isStringSelectMenu()
     ? { key, values: item.values }
     : item.isModalSubmit()
       ? { key, email: item.fields.getTextInputValue("address") }
       : { key };
-  await turn(user, item.id, action, (message) => item.editReply(message));
+  await turn(item.user, item.id, action);
 }
 
 /** Serialize private turns per member. Public activity must not wait on the model. */
@@ -234,9 +235,7 @@ export function attachWelcome(
           });
         return;
       }
-      await turn(message.author.id, message.id, { text: message.content }, (response) =>
-        message.author.send({ ...response, nonce: message.id, enforceNonce: true }),
-      );
+      await turn(message.author, message.id, { text: message.content });
     });
   });
   client.on(Events.InteractionCreate, (item) => tasks.track(() => interact(journey, item, turn)));

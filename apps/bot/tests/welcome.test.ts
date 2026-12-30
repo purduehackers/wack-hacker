@@ -25,8 +25,9 @@ import { joined, member, welcomeFixture } from "./welcome-fixture.ts";
 
 const now = joined + 200;
 const ship = {
-  id: "post",
+  id: "1587190133088591983",
   author: "maker",
+  username: "maker",
   at: joined,
   url: "https://discord.com/channels/1/2/3",
   text: "i soldered a custom pcb for my robot!!",
@@ -63,13 +64,13 @@ test("screening enrols only first-time human joins on the full-guild bot", async
   await Promise.all([true, false, false].map((add) => screen(box.journey, member, add, now, send)));
   expect(send).toHaveBeenCalledTimes(1);
   const first = opening(await box.current());
-  expect(first.content).toContain("hey!!");
+  expect(first.content).toContain("welcome to purdue hackers");
   expect(first.content).not.toContain("**");
   expect(
     first.components.flatMap((row) =>
       row.components.map((item) => ("label" in item.data ? item.data.label : "")),
     ),
-  ).toEqual(["Just Looking Around", "Meet People", "Hack Night", "Work on a Project"]);
+  ).toEqual(["Show me a project", "Meet people", "Hack Night", "Start a project"]);
 });
 
 test("a replay retries failed greetings inside the nonce window but leaves blocked DMs alone", async () => {
@@ -112,9 +113,14 @@ test("DM choices lead to a project before email, and an open form survives an in
       }),
     );
   await turn("1", { key: key("people", 0) });
-  expect(outbox[0]?.content).toContain("find your people");
+  expect(outbox[0]?.content).toContain("talk to someone");
   await turn("2", { key: key("topics", 1), values: ["hardware"] });
-  expect(outbox[1]?.content).toContain(ship.text);
+  expect(outbox[1]).toMatchObject({
+    forward: { message: ship.id, channel: DISCORD_IDS.channels.SHIP },
+  });
+  expect(outbox[2]?.content).toContain(ship.url);
+  expect(outbox[2]?.content).toContain("@maker");
+  expect(outbox[2]?.content).not.toContain("email");
   const offer = key("email", 2);
   expect(emailModal(offer).toJSON().custom_id).toBe(offer);
   expect(accepts(await current(), offer.replace(state.id, "other"))).toBe(false);
@@ -122,11 +128,41 @@ test("DM choices lead to a project before email, and an open form survives an in
   await activity(store, intro, read, async () => {});
   expect((await current()).suggested).toBe(ship.id);
   await turn("3", { key: offer, email: "me@example.com" });
-  expect(outbox[2]?.content).toContain("check your inbox");
+  expect(outbox[3]?.content).toContain("check your inbox");
   expect((await current()).email_requested).toBe(now);
   expect(accepts(await current(), offer)).toBe(false);
   expect(JSON.stringify(await store.recent(state.id))).not.toContain("me@example.com");
   expect(await store.due(now + day)).toHaveLength(0);
+});
+
+test("one click forwards the original post, another advances and a rejected forward still links to the maker", async () => {
+  using box = await welcomeFixture();
+  const state = await box.enter();
+  const second = { ...ship, id: "1587190133088591984", text: "", media: true, url: ship.url + "4" };
+  const unavailable = mock(async () => {}).mockRejectedValue(new Error("unavailable"));
+  const outbox: Delivery[] = [];
+  const run = async (action: string) =>
+    answer(
+      { ...box.journey, read: async () => [ship, second] },
+      {
+        state: await box.current(),
+        event: action,
+        input: { key: `welcome:${state.id}:${action}` },
+        now,
+        async send(message) {
+          outbox.push(message);
+          if ("forward" in message && message.forward.message === second.id) return unavailable();
+        },
+      },
+    );
+  await run("0:browse");
+  expect(outbox[0]).toMatchObject({ forward: { message: ship.id } });
+  const next = "1:more:" + ship.id;
+  expect(JSON.stringify(outbox[1])).toContain(next);
+  await run(next);
+  expect(outbox[2]).toMatchObject({ forward: { message: second.id } });
+  expect(outbox[3]?.content).toContain(second.url);
+  expect(accepts(await box.current(), `welcome:${state.id}:${next}`)).toBe(false);
 });
 
 test("free text can skip the quiz, but cannot request email or write an intro", async () => {
@@ -154,7 +190,7 @@ test("free text can skip the quiz, but cannot request email or write an intro", 
   });
   const outbox: string[] = [];
   const send = async (item: Delivery) => {
-    outbox.push(item.content);
+    if (item.content) outbox.push(item.content);
   };
   const email = mock(async () => true);
   await answer(
@@ -163,7 +199,7 @@ test("free text can skip the quiz, but cannot request email or write an intro", 
     email,
     (db, s, text, at) => chat(db, s, text, at, model),
   );
-  expect(outbox[0]).toContain(ship.text);
+  expect(outbox[0]).toContain(ship.url);
   expect(email).not.toHaveBeenCalled();
   expect(JSON.stringify(await box.store.recent(state.id))).not.toContain("hi@example.org");
   await answer(box.journey, {
@@ -174,7 +210,7 @@ test("free text can skip the quiz, but cannot request email or write an intro", 
     send,
   });
   expect(outbox[1]).toContain("your name");
-  expect(outbox[1]).toContain("question");
+  expect(outbox[1]).toContain("#introductions");
   expect((await box.current()).intro).toBeNull();
   const due = await box.store.due(now + day);
   expect(due).toHaveLength(1);
@@ -256,13 +292,12 @@ test.skipIf(!process.env.REDIS_TEST_URL)(
     const item = {
       id: crypto.randomUUID(),
       applicationId: bot,
-      user: { id: pilot.owner },
+      user: { id: pilot.owner, send },
       isButton: () => true,
       isStringSelectMenu: () => false,
       isModalSubmit: () => false,
       customId: `welcome:${state.id}:0:build`,
-      deferReply: async () => {},
-      editReply: send,
+      deferUpdate: async () => {},
     };
     bus.emit(Events.InteractionCreate, item);
     bus.emit(Events.InteractionCreate, item);
