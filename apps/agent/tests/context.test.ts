@@ -394,13 +394,11 @@ test("a fresh mention in a public thread can recover only this thread's exchange
   expect(box.pages).toHaveLength(1);
 });
 
-test("a greeting needs no history and a reply stays on its own branch", async () => {
+test("a reply stays on its own branch", async () => {
   await using box = fixture();
   const fresh = { ...job, branch: job.source };
   const art = box.add(entry(20, job.owner), "Draw a butterfly");
   box.add(entry(21, job.owner), "<@" + bot + "> A separate project");
-  for (const text of ["hello", "meowdy!", "thanks"])
-    expect(await conversation(box.client, fresh, [], { text })).toBe("");
   const result = await conversation(box.client, { ...fresh, reference: art.source }, [], {
     text: "Summarize our discussion",
   });

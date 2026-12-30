@@ -175,11 +175,15 @@ test("the archive sees only approved actions and validated inputs", async () => 
     { ...query, lead: {} },
     { ...query, token: archiveToken },
     { ...query, question: "x\0y" },
-    { ...query, question: "x".repeat(401) },
     { action: "context", question: "1" },
     { action: "related", question: link },
   ])
     expect(historyInput.safeParse(input).success).toBe(false);
+  const long = { question: "Earlier discussion. ".repeat(24) + "What changed?" };
+  expect(historyInput.parse(long).question).toBe(long.question);
+  expect(await authorized(long, auth, AbortSignal.timeout(1000), box.read, researchTool)).toBe(
+    true,
+  );
   for (const action of ["investigate", "search", "lexical", "discover", "context", "related"]) {
     const input = {
       action,
@@ -368,10 +372,21 @@ test("malformed MCP results and inaccessible originals stay private", async () =
 
 test("delivery and model context revalidate every distinct source, even across follow-ups", async () => {
   const box = discord();
-  const receipt = await run(box);
-  const checked = historyReceipt.parse(receipt).evidence.map((item) => item.source);
+  const receipt = historyReceipt.parse(await run(box));
+  const checked = receipt.evidence.map((item) => item.source);
   const view = sessionView(["raw output", "raw again"], checked);
   expect(historySources(sessionView([receipt, receipt]))).toEqual(checked);
+  const many = Array.from({ length: 49 }, (_, i) => ({
+    ...receipt,
+    evidence: receipt.evidence.map((item) => ({
+      ...item,
+      source: { ...item.source, digest: i.toString(16).padStart(64, "0") },
+    })),
+  }));
+  expect(historySources(sessionView(many))).toHaveLength(49);
+  expect(historySources(sessionView([many[0] ?? receipt, receipt], undefined, "call-0"))).toEqual(
+    checked,
+  );
   expect(historySources(sessionView(["raw"], wireNull))).toEqual([]);
   const sources = historySources(view) ?? [];
   expect(sources).toHaveLength(1);
@@ -380,7 +395,10 @@ test("delivery and model context revalidate every distinct source, even across f
   const ctx = { view, session: context().session };
   const request: HarnessRequest = {
     instructions: [],
-    messages: [{ role: "assistant", content: box.post.content }],
+    messages: [
+      { role: "assistant", content: box.post.content },
+      { role: "user", content: "Draw a butterfly" },
+    ],
     tools: {},
   };
   expect(await guardHistory(ctx, request, box.read)).toBe(request);
@@ -390,7 +408,9 @@ test("delivery and model context revalidate every distinct source, even across f
   box.post.content = "We bought 17 irons.";
   expect(await recheckHistory(organizer, sources, box.read)).toBe(false);
   const guarded = await guardHistory(pending, request, box.read);
-  expect(guarded.toolChoice).toBe("none");
+  expect(guarded.tools).toBe(request.tools);
+  expect(guarded.messages).toEqual([{ role: "user", content: "Draw a butterfly" }]);
+  expect(guarded.toolChoice).toBeUndefined();
   expect(JSON.stringify(guarded)).not.toContain(previous);
   box.post.content = previous;
   box.member.roles = [];

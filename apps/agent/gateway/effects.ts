@@ -7,6 +7,7 @@ import { recheckCapability } from "../lib/access.ts";
 import { actionStore, type ActionRecord, type ActionStore } from "../lib/actions.ts";
 import { mayDecide, request as fingerprint } from "../lib/approvals.ts";
 import { effect, effectPrompt, effectRequest, checkEffect } from "../lib/effects.ts";
+import { reviewer } from "../lib/policy.ts";
 import type { Approval } from "../lib/wire.ts";
 import { perform, reconcile } from "./effect-provider.ts";
 import type { Running } from "./work.ts";
@@ -22,7 +23,7 @@ function matches(record: ActionRecord, job: Running, card: Approval) {
   return (
     record.sessionId === job.session &&
     record.turnId === job.turn &&
-    (record.risk === "high-impact") === (card.review === "second-party") &&
+    reviewer(record.risk) === card.review &&
     record.expiresAt === card.expiresAt
   );
 }

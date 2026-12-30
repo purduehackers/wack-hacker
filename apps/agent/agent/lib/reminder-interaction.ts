@@ -67,13 +67,12 @@ export function reminderCheck(scope: Subject, target: ReminderScope) {
     const current = reminderScope(scope.owner, target.parent);
     return (
       scope.organizer &&
-      actor === scope.owner &&
       current?.bot === target.bot &&
       current.policyHash === target.policyHash &&
-      (await recheckCapability(discordAuth(scope), "organization.write")) &&
+      (await recheckCapability(discordAuth({ ...scope, owner: actor }), "organization.write")) &&
       (scope.parent === target.parent ||
         recheckCapability(
-          discordAuth({ ...scope, parent: target.parent, thread: target.parent }),
+          discordAuth({ ...scope, owner: actor, parent: target.parent, thread: target.parent }),
           "organization.write",
         ))
     );
@@ -165,7 +164,6 @@ export async function reminderDecision(
     !change ||
     actor.authenticator !== "discord" ||
     actor.principalType !== "user" ||
-    actor.principalId !== scope.owner ||
     actor.attributes.organizer !== "true" ||
     actor.attributes.channelId !== scope.parent ||
     actor.attributes.threadId !== scope.thread ||
@@ -181,7 +179,7 @@ export async function reminderDecision(
   const record = result.value;
   return (
     record.interactionId === source.interactionId &&
-    record.approverId === scope.owner &&
+    record.approverId === actor.principalId &&
     (record.status === "denied") === (decision === "deny") &&
     canResume(record) &&
     request.safeParse(reminderRequest(scope, target, change, record)).data?.fingerprint ===

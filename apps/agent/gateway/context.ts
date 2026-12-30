@@ -14,7 +14,6 @@ import {
 import { guildId } from "../lib/access.ts";
 import type { Origin } from "../lib/wire.ts";
 import type { RequestData } from "./intake.ts";
-import { social } from "./route.ts";
 import { before } from "./work.ts";
 
 type Ref = {
@@ -257,16 +256,6 @@ export async function conversation(
   history: readonly Ref[],
   data: Pick<RequestData, "text"> | RequestData,
 ) {
-  const decision = social(data.text);
-  if (
-    !job.reference &&
-    data.text &&
-    ((decision.kind !== "decide" && decision.kind !== "clarify") ||
-      /^(?:he+y+|hiya|howdy|meowdy|sup|bonjour|hola|good (?:morning|afternoon|evening))[!?. ]*$/iu.test(
-        data.text,
-      ))
-  )
-    return "";
   return evidence(client, job, history, data.text, "home" in data ? data : undefined);
 }
 

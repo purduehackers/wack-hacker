@@ -8,6 +8,7 @@ import { file } from "./attachments.ts";
 import { effect } from "./effects.ts";
 import { historySource } from "./history.ts";
 import { memoryRef } from "./memory.ts";
+import { review } from "./policy.ts";
 import { progress } from "./progress.ts";
 
 /** An explicit JSON null clears a field when omission would retain the old value. */
@@ -58,7 +59,7 @@ export type Corrections = z.output<typeof corrections>;
 export const approval = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/u),
   text: z.string().min(1).max(5000),
-  review: z.enum(["requester", "second-party"]),
+  review,
   capability: z.enum(["organization.write", "public.create"]).optional(),
   dispatch: effect.optional(),
   expiresAt: z.int().positive(),
@@ -78,7 +79,7 @@ export const question = z.strictObject({
   id: approval.shape.id,
   text: z.string().min(1).max(2000),
   expiresAt: z.int().positive(),
-  history: z.array(historySource).max(48).optional(),
+  history: z.array(historySource).optional(),
   memory: z.array(memoryRef).max(8).optional(),
 });
 export type Question = z.output<typeof question>;
@@ -133,7 +134,7 @@ export const response = z.discriminatedUnion("kind", [
     kind: z.literal("answer"),
     artifacts: artifacts.optional(),
     text: z.string().min(1),
-    history: z.array(historySource).max(48).optional(),
+    history: z.array(historySource).optional(),
     memory: z.array(memoryRef).max(8).optional(),
     progress: progress.optional(),
   }),

@@ -4,14 +4,14 @@ import { createHash } from "node:crypto";
 
 import { z, json } from "zod";
 
-import { approvalMatches, discordId as actor } from "./policy.ts";
+import { approvalMatches, reviewer, risk, discordId as actor } from "./policy.ts";
 
 const identifier = z.string().min(1).max(256);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const rule = z.object({
   provider: identifier,
   tool: identifier,
-  risk: z.enum(["write", "communication", "high-impact"]),
+  risk,
 });
 const coordinates = rule.extend({
   sessionId: identifier,
@@ -99,6 +99,6 @@ export const request = coordinates.extend({ args: argsSchema }).transform(({ arg
 export function mayDecide(record: Approval, actorId: string) {
   return (
     actor.safeParse(actorId).success &&
-    approvalMatches(actorId === record.principalId, record.risk === "high-impact")
+    approvalMatches(actorId === record.principalId, reviewer(record.risk))
   );
 }

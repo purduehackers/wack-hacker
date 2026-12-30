@@ -22,6 +22,7 @@ import {
 } from "../../lib/actions.ts";
 import { mayDecide, type Recheck } from "../../lib/approvals.ts";
 import type { Effect } from "../../lib/effects.ts";
+import { reviewer } from "../../lib/policy.ts";
 import type { Approval, Decision, Subject } from "../../lib/wire.ts";
 import { effectProposal } from "./effect-interaction.ts";
 import { canResumeWithAccess, type PendingProposal } from "./interaction-policy.ts";
@@ -154,7 +155,7 @@ function pendingCard({
     id,
     text,
     expiresAt,
-    review: record.risk === "high-impact" ? "second-party" : "requester",
+    review: reviewer(record.risk),
     ...(record.provider !== "memory" && { capability }),
     ...(deliver && { dispatch: payload }),
   };

@@ -62,7 +62,16 @@ const grants = {
 } satisfies Record<Role, Resource[]>;
 
 /** Both the durable receipt and the live decision use these same effect facts. */
-const independent = (op: Effect) => op === "destructive" || op === "membership" || op === "blast";
+export const review = z.enum(["requester", "second-party"]);
+export const risk = z.enum(["write", "communication", "high-impact"]);
+function classified(op: Effect) {
+  if (op === "destructive" || op === "membership" || op === "blast") return "high-impact";
+  return op === "communication" ? "communication" : "write";
+}
+/** Use the same review requirement on the Discord card and its durable action. */
+export function reviewer(value: z.output<typeof risk>) {
+  return value === "high-impact" ? "second-party" : "requester";
+}
 const access = new Engine()
   .add(
     rules("access", { input })
@@ -73,20 +82,15 @@ const access = new Engine()
         if (!op.target || !grants[op.role].some((value) => value === needed)) return "deny";
         if (op.effect === "read") return "allow";
         if (op.role === "routine") return "deny";
-        if (independent(op.effect)) return admin ? "ask_second_admin" : "ask_second_organizer";
+        if (reviewer(classified(op.effect)) === "second-party")
+          return admin ? "ask_second_admin" : "ask_second_organizer";
         return "ask_requester";
       }),
   )
   .add(
     rules("change", { input: z.strictObject({ effect }) })
       .default("risk", "high-impact")
-      .complete("risk", ({ input: op }) =>
-        independent(op.effect)
-          ? "high-impact"
-          : op.effect === "communication"
-            ? "communication"
-            : "write",
-      ),
+      .complete("risk", ({ input: op }) => classified(op.effect)),
   )
   .add(
     rules("roleTarget", { input: z.strictObject({ id: discordId }) })
@@ -100,9 +104,12 @@ const access = new Engine()
       ),
   )
   .add(
-    rules("approval", { input: z.strictObject({ same: z.boolean(), independent: z.boolean() }) })
+    rules("approval", { input: z.strictObject({ same: z.boolean(), review }) })
       .default("valid", false)
-      .complete("valid", ({ input: approval }) => approval.same !== approval.independent),
+      .complete(
+        "valid",
+        ({ input: approval }) => approval.same === (approval.review === "requester"),
+      ),
   );
 
 /** The adapter describes the actual effect. It cannot select its approver. */
@@ -127,8 +134,8 @@ export function allowedRole(id: string) {
 }
 
 /** Approval identity is independent of the provider and must survive a restart. */
-export function approvalMatches(same: boolean, independent: boolean) {
-  const checked = access.evaluate("approval.valid", { input: { same, independent } });
+export function approvalMatches(same: boolean, required: z.output<typeof review>) {
+  const checked = access.evaluate("approval.valid", { input: { same, review: required } });
   return checked.ok && checked.decision.defined && checked.decision.result;
 }
 

@@ -130,11 +130,7 @@ export async function recheckHistory(
   read = discordRead,
 ) {
   const snapshot = discordSnapshot(read);
-  if (
-    !sources.length ||
-    sources.length > 48 ||
-    !sources.every((ref) => historySource.safeParse(ref).success)
-  )
+  if (!sources.length || !sources.every((ref) => historySource.safeParse(ref).success))
     return false;
   if (!(await recheckCapability(auth, "history.search", snapshot))) return false;
   const verified = await Result.tryPromise(async () => {

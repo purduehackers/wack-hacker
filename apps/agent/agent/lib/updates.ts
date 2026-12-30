@@ -21,7 +21,7 @@ import { memoryLimits, memoryRef, type MemoryRef } from "../../lib/memory.ts";
 import { restSourceCheck } from "../../lib/memory/discord.ts";
 import { availableMemories } from "../../lib/memory/recall.ts";
 import { amendment, type Amendment, origin as discordOrigin, subject } from "../../lib/wire.ts";
-import { archiveEvent, archiveTools, guardHistory } from "./alexandria.ts";
+import { archiveEvent, archiveTools, guardHistory, historyReset } from "./alexandria.ts";
 import { project } from "./progress.ts";
 import { remote } from "./providers/policy.ts";
 
@@ -87,7 +87,9 @@ async function currentData(session: string) {
   for await (const event of sessions.attach(session).stream({ follow: false, startIndex: start })) {
     if (
       event.type === "data.emitted" &&
-      (event.data.kind === updateKind || event.data.kind === archiveEvent)
+      (event.data.kind === updateKind ||
+        event.data.kind === archiveEvent ||
+        event.data.kind === historyReset)
     )
       records.push(event);
   }
@@ -239,7 +241,18 @@ export const updates = defineHarness({
       session.auth.current?.authenticator === "discord"
         ? await currentData(session.id)
         : ctx.view;
-    const request = await guardHistory({ session, view: ctx.view, latestData }, base);
+    const request = await guardHistory(
+      {
+        session,
+        view: ctx.view,
+        latestData,
+        async reset(id) {
+          if (ctx.purpose === "turn" && turn?.status === "running")
+            await sessions.emitData(session.id, historyReset, id, { id: "history-reset-" + id });
+        },
+      },
+      base,
+    );
     const auth = session.auth.current;
     const { stale, knowledge, selected, scope } = await background(ctx);
     // An earlier summary or tool call may quote a revoked fact. Keep the current request and its fresh Discord context.

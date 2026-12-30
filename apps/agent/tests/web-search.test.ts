@@ -162,15 +162,24 @@ test("an organizer can research a question without a command or forwarding priva
   expect(searchTopic({ query: "Purdue student organizations" })).toBe(
     "Purdue student organizations",
   );
-  expect(searchTopic({ query: metadata.evidence })).toBeUndefined();
+  for (const query of [
+    "C++/Rust socket example",
+    "how does OAuth token refresh work",
+    "@vercel/sandbox docs",
+    "how do private fields work in JS?",
+    "HTML <video> autoplay",
+    "a=b in bash",
+  ])
+    expect(publicLookup(web, { query, objective: query })).toBe(true);
   for (const request of [
     "",
 
     "web search: <@12345678>",
-    "google bearer credentials",
+    "Bearer long-credential-abc1234",
+    "access_token=abc",
     "search web for a@example.com",
     "web search: " + "a".repeat(241),
-    "web search: example\nadditional context",
+    "https://example.org/?api_key=abc",
   ])
     expect(searchTopic({ query: request })).toBeUndefined();
   const fixture = room();

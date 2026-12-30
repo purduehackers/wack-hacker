@@ -85,8 +85,15 @@ Send ==
               THEN "delivered" ELSE "withheld"
   /\ UNCHANGED <<inputs, checks>>
 
-Terminal == phase \in {"delivered", "rejected", "withheld"}
-Advance == Read \/ Send
+\* A fresh model request may proceed only without the invalidated citation.
+Rebuild ==
+  /\ phase = "queued" /\ scope = "history" /\ ~first
+  /\ phase' = "recovered"
+  /\ linked' = (Fault = "stale-history")
+  /\ UNCHANGED <<scope, checks>>
+
+Terminal == phase \in {"delivered", "rejected", "withheld", "recovered"}
+Advance == Read \/ Send \/ Rebuild
 Next == Advance \/ Change \/ (Terminal /\ UNCHANGED vars)
 Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ WF_vars(Advance)
@@ -95,6 +102,7 @@ Spec == Unfair /\ WF_vars(Advance)
 \* revision zero and recheck the exact revision for every delivery.
 Safe ==
   /\ (phase = "queued" => scope \in {"parent","organization","history"} /\ linked /\ (verified \/ revision # 0))
+  /\ (phase = "recovered" => ~linked)
   /\ (phase = "delivered" => Permitted /\ revision = 0)
 Progress == <>Terminal
 ====

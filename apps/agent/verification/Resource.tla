@@ -34,12 +34,18 @@ Execute ==
                THEN "executed" ELSE "denied"
   /\ UNCHANGED <<role,scope,owner,moved>>
 
-Terminal == phase # "start"
-Next == Move \/ Revoke \/ Check \/ Execute \/ (Terminal /\ UNCHANGED vars)
+\* An acknowledged provider success must survive a change of Discord destination.
+Confirm ==
+  /\ phase = "executed"
+  /\ phase' = IF moved /\ Fault = "lost-receipt" THEN "discarded" ELSE "confirmed"
+  /\ UNCHANGED <<role,scope,owner,moved>>
+
+Terminal == phase # "start" /\ phase # "executed"
+Next == Move \/ Revoke \/ Check \/ Execute \/ Confirm \/ (Terminal /\ UNCHANGED vars)
 Unfair == Init /\ [][Next]_vars
-Spec == Unfair /\ WF_vars(Check)
+Spec == Unfair /\ WF_vars(Check \/ Confirm)
 Eligible == owner /\ role # "routine" /\
   (scope = "public" \/ scope = "personal" \/ (scope = "team" /\ role # "member") \/ (scope = "admin" /\ role = "admin"))
-Safe == Terminal => ((phase # "denied") = Eligible /\ (phase = "approval" => scope = "admin"))
+Safe == phase # "discarded" /\ (phase # "start" => ((phase # "denied") = Eligible /\ (phase = "approval" => scope = "admin")))
 Progress == <>Terminal
 ====

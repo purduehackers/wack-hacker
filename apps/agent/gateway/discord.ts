@@ -29,7 +29,6 @@ import type { MemoryHit } from "../lib/memory.ts";
 import { captureReply } from "../lib/memory/capture.ts";
 import { sourceCheck } from "../lib/memory/discord.ts";
 import { recall, stillVisible } from "../lib/memory/recall.ts";
-import { channelPolicy } from "../lib/policy.ts";
 import type { Subject } from "../lib/wire.ts";
 import { conversation, originOf } from "./context.ts";
 import { auditCommand, control, status } from "./controls.ts";
@@ -40,7 +39,7 @@ import type { Ledger, Outcome } from "./ledger.ts";
 import { paint } from "./paint.ts";
 import { deliverQuestion, questionReply, submitQuestion } from "./question.ts";
 import { Relationships, type Branch } from "./relationships.ts";
-import { inlineRequested, route, social, workContext, type Decision } from "./route.ts";
+import { inlineRequested, route, workContext, type Decision } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import {
   advance,
@@ -60,9 +59,6 @@ import {
 } from "./work.ts";
 
 const separate = /^(?:new (?:task|request)|independently|also |another |separate(?:ly)?\b)/iu;
-const retention =
-  /^(?:please )?(?:remember (?:that |this |my |our )|save (?:this|that) (?:decision|preference)|(?:review|list|show|dispute|resolve|revoke|forget) (?:the |that |this )?(?:pending |verified |disputed )?(?:memories|memory|proposal)\b)/iu;
-
 function references(hits: MemoryHit[]) {
   return hits.map(({ id, revision }) => ({ id, revision }));
 }
@@ -146,7 +142,7 @@ export class Discord {
         ? await this.#intake.receive(message, (item) => this.#initiative.observe(item))
         : reply;
     if (job === "ignore") return false;
-    if (job.channel !== job.parent && job.control)
+    if (job.control)
       pin(
         job,
         (await this.#pending()).map((entry) => entry.job),
@@ -356,7 +352,6 @@ export class Discord {
   }
 
   async #knowledge(subject: Subject, text: string): Promise<MemoryHit[]> {
-    if (retention.test(text) || social(text).kind !== "decide") return [];
     const result = await Result.tryPromise(() =>
       recall(subject, text, sourceCheck(this.#client, subject)),
     );
@@ -370,18 +365,6 @@ export class Discord {
     knowledge: Promise<MemoryHit[]>,
     active?: Running,
   ): Promise<Decision> {
-    if (retention.test(data.text)) {
-      if (channelPolicy(job.parent, this.#config).memory === "ephemeral")
-        return {
-          kind: "reply",
-          text: "I can follow along here, but this channel doesn't save long-term memories.",
-        };
-      return { kind: "work", title: "Review a memory" };
-    }
-    if (!data.files.length) {
-      const local = social(data.text);
-      if (local.kind === "reply" || local.kind === "silent" || local.kind === "react") return local;
-    }
     if (data.files.length || (active && separate.test(data.text)))
       return {
         kind: "work",
@@ -447,17 +430,12 @@ export class Discord {
       objective: title,
     };
     const subject = this.#subject(job, data);
-    if (job.channel !== parent)
-      return {
-        ...request,
-        ...subject,
-        memory: references(knowledge ?? (await this.#knowledge(subject, data.text))),
-      };
-    if (inlineRequested(data.text))
-      return answer(
-        job,
-        "I need a thread for that. Start one on your message and mention me there.",
-      );
+    const here = async () => ({
+      ...request,
+      ...subject,
+      memory: references(knowledge ?? (await this.#knowledge(subject, data.text))),
+    });
+    if (job.channel !== parent || inlineRequested(data.text)) return here();
     if (branch) {
       const winner = await this.#paths.reserve(parent, branch.id, source);
       if (winner !== source) return "retry" as const;
@@ -476,10 +454,7 @@ export class Discord {
       thread.id !== source
     ) {
       if (branch) await this.#paths.release(parent, branch.id, source);
-      return answer(
-        job,
-        "I couldn't open a thread. Start one on your message and mention me there.",
-      );
+      return here();
     }
     if (branch && !(await this.#paths.promote(parent, branch.id, source, thread.id)))
       return "retry" as const;
@@ -500,9 +475,7 @@ export class Discord {
     if (job.answerTo) return submitQuestion(this.#ledger, this.#config, job, data);
     const { text } = data;
     const action = control(text);
-    const response = social(text);
-    if (response.kind !== "silent" && response.kind !== "react")
-      void this.#track(this.#indicate(job));
+    void this.#track(this.#indicate(job));
     if (action === "protected")
       return answer(job, "That can't authorize or retry an action. I left the task alone.");
     if (job.ambiguous)
@@ -512,15 +485,17 @@ export class Discord {
     const records = pending
       .map((entry) => entry.job)
       .filter((item) => before(item.source, job.source));
-    const live = records.find(
+    const relevant =
+      job.channel === job.parent ? records.filter((item) => item.owner === job.owner) : records;
+    const live = relevant.find(
       (item): item is Running => item.phase === "running" && item.thread === job.channel,
     );
-    const queued = records.find(
+    const queued = relevant.find(
       (item): item is Ready => item.phase === "ready" && item.thread === job.channel,
     );
     if (action === "status") {
       const target = live ?? queued;
-      const competing = records.some(
+      const competing = relevant.some(
         (item) =>
           item !== target &&
           (item.phase === "received"
@@ -530,7 +505,7 @@ export class Discord {
       return this.#status(job, data, target, competing);
     }
     if (action === "stop") return this.#change(job, data, true, live);
-    if (action === "amend" && job.channel !== job.parent)
+    if (action === "amend" && (live || job.channel !== job.parent))
       return this.#change(job, data, false, live);
     if (
       job.branch &&
@@ -553,7 +528,7 @@ export class Discord {
     if (job.branch && !branch) return "retry" as const;
     if (branch?.reservation === job.source)
       return this.#work(job, data, "Project discussion", branch);
-    if (branch?.thread && job.channel === job.parent) {
+    if (branch?.thread && job.channel === job.parent && !inlineRequested(text)) {
       return this.#redirect(job, branch.thread);
     }
     const [decision, knowledge] = await Promise.all([
@@ -583,7 +558,7 @@ export class Discord {
         job,
         live.prompt
           ? "I'm waiting for the requester to reply to my question."
-          : "There's an open review in this thread. Use its buttons or start a separate thread.",
+          : "There's an open review here. Use its buttons or start a separate thread.",
       );
     if (live && !separate.test(text))
       return answer(job, "Is that a separate task or a change to the current one?", true);
@@ -753,6 +728,7 @@ export class Discord {
       !pending.some((entry) => entry.raw === raw) ||
       pending.some(
         ({ job: item }) =>
+          (job.thread !== job.parent || item.owner === job.owner) &&
           (item.phase === "received" ? item.channel : item.thread) === job.thread &&
           (item.phase === "running" || before(item.source, job.source)),
       )

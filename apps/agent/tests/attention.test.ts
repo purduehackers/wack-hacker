@@ -40,7 +40,7 @@ test("the owner's chat with someone else stays between them", () => {
     "observe",
   );
   expect(attention({ ...working, text: "Dinner at six?" })).toBe("ignore");
-  expect(attention({ ...working, text: "thank you!" })).toBe("answer");
+  expect(attention({ ...working, text: "thank you!" })).toBe("ignore");
 });
 
 for (const text of ["> don't publish", "`stop`", "<@123> stop", "/reset", "yes", "go ahead"]) {

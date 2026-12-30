@@ -4,7 +4,6 @@ import { expect, test } from "bun:test";
 
 import { MockLanguageModelV4 } from "ai/test";
 
-import { publicAnswer, publicFacts } from "../gateway/facts.ts";
 import { inlineRequested, route, type Decision } from "../gateway/route.ts";
 
 function fixture(text: string, finish: "stop" | "length" = "stop") {
@@ -21,21 +20,11 @@ function fixture(text: string, finish: "stop" | "length" = "stop") {
   });
 }
 
-test("simple acknowledgements, greetings and bare requests stay local", async () => {
-  const model = fixture("unexpected call");
-  expect(await route("wack u alive?", model)).toEqual({ kind: "reply", text: "Yep, I'm here." });
-  expect(await route("meowdy!", model)).toEqual({ kind: "reply", text: "meowdy!" });
-  expect(await route("Thanks!", model)).toEqual({ kind: "react", emoji: "👍" });
-  expect(await route("figured it out", model)).toEqual({ kind: "silent" });
-  expect((await route("can you help?", model)).kind).toBe("clarify");
-  expect(model.doGenerateCalls).toHaveLength(0);
-});
-
 test("a playful greeting leaves room for an answer in the shared reasoning budget", async () => {
   const model = fixture(
     '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"Meowdy!"}',
   );
-  expect(await route("meowdy, partner", model)).toEqual({ kind: "reply", text: "Meowdy!" });
+  expect(await route("meowdy", model)).toEqual({ kind: "reply", text: "Meowdy!" });
   expect(model.doGenerateCalls).toHaveLength(1);
   expect(model.doGenerateCalls[0]).toMatchObject({ reasoning: "minimal", maxOutputTokens: 640 });
   expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("just says hello");
@@ -99,112 +88,23 @@ test("a proposed subject cannot set a destination or expose a link in a thread t
   expect((await route("What's a good first project?", injection)).kind).toBe("clarify");
 });
 
-test("lookups and actions never take an invented inline answer", async () => {
-  const model = fixture(
-    '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"Done!"}',
-  );
-  for (const input of ["When is Hack Night?", "Could you edit the schedule?", "Send the email"])
-    expect((await route(input, model)).kind).toBe("work");
-  const invalid = fixture("malformed");
-  expect((await route("What should I try making?", invalid)).kind).toBe("clarify");
-  expect((await route("Research synth kits", invalid)).kind).toBe("work");
-  expect(invalid.doGenerateCalls).toHaveLength(2);
-});
-
-for (const [input, kind] of [
-  ["", "reply"],
-  ["thank you wack", "react"],
-  ["nvm", "silent"],
-  ["all good!", "silent"],
-  ["lol", "silent"],
-  ["I figured it out.", "silent"],
-  ["fix it", "clarify"],
-  ["can you help me with this?", "clarify"],
-  ["can you do it?", "clarify"],
-  ["compare events", "work"],
-] as const)
-  test("in a thread / " + (input || "bare ping"), async () => {
-    const model = fixture("unexpected call");
-    const output = await route(input, model, { thread: true });
-    expect(output.kind).toBe(kind);
-    if (output.kind === "clarify") expect(output.text).toEndWith("?");
-    expect(model.doGenerateCalls).toHaveLength(0);
-  });
-
-test("switching off reactions still avoids a follow-up turn", async () => {
-  const model = fixture("unexpected call");
-  expect(await route("thanks", model, { social: false })).toEqual({ kind: "silent" });
-  expect(model.doGenerateCalls).toHaveLength(0);
-});
-
-for (const [input, useful] of [
-  ["What is Purdue Hackers?", "software, hardware and design"],
-  ["What's Hack Night?", "Beginners are welcome"],
-  ["Where can I share a project?", "#ship"],
-  ["Where do I share progress?", "#checkpoints"],
-  ["What is Commit Overflow?", "winter break"],
-  [
-    "I put 🟩 on my Commit Overflow post, no ✅ yet. Can I tell my team it’s published?",
-    "Wait for the bot's ✅",
-  ],
-] as const)
-  test("public facts / " + input, async () => {
-    const model = fixture("unexpected call");
-    const reply = publicAnswer(input, Date.parse("2027-01-01"));
-    expect(reply.kind).toBe("reply");
-    expect(reply.text).toContain(useful);
-    expect(reply.text).toContain("[Source](https://");
-    expect((await route(input, model)).kind).toBe("reply");
-    expect(model.doGenerateCalls).toHaveLength(0);
-  });
-
-test("after a semester, expired facts can only point to a source", () => {
-  const expired = Date.parse("2027-06-01");
-  const reply = publicAnswer("Where can I share a project?", expired);
-  expect(reply.text).toContain("purduehackers.com");
-  expect(reply.text).not.toContain("#ship");
-  expect(publicFacts(expired)).toBe("");
-  expect(publicFacts(Date.parse("2027-01-01"))).not.toMatch(/friday|8pm|2027/iu);
-});
-
-for (const input of [
-  "search last year’s archive",
-  "summarize this history",
-  "analyze the attached file",
-  "draft a plan",
-  "schedule tomorrow's check",
-  "remind me in an hour",
-  "open a thread for my robot",
-  "discuss this in a thread",
-  "look up our old notes",
-  "make a spreadsheet",
-  "compare the two budgets",
-  "turn what we just discussed into a plan",
-  "plan what we just discussed",
-  "hey\ncan you look up\nsolder prices",
-  "where is the next Hack Night?",
-  "is Hack Night tonight?",
-  "which room for tonight’s workshop?",
-  "Hack Night at 10pm?",
-  "what time is the Discord event?",
-  "Do the website and Discord agree on the next Hack Night?",
-])
-  test("work despite an unsupported inline claim / " + input, async () => {
+test("the router chooses inline answers even for comparisons and community questions", async () => {
+  for (const [prompt, text] of [
+    ["compare 2 and 3, reply here", "3 is greater."],
+    ["What is Purdue Hackers?", "A community of builders."],
+  ] as const) {
     const model = fixture(
-      '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"Confirmed. Friday at eight."}',
+      JSON.stringify({
+        intent: "question",
+        observation: "none",
+        tone: "serious",
+        response: "reply",
+        text,
+      }),
     );
-    const output = await route(input, model);
-    expect(output).toEqual({ kind: "work", title: "Project discussion" });
-    expect(model.doGenerateCalls).toHaveLength(1);
-    expect(model.doGenerateCalls[0]?.tools ?? []).toHaveLength(0);
-  });
-
-test("an event follow-up needs fresh records even when the name is in earlier evidence", async () => {
-  const model = fixture(
-    '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"Tomorrow."}',
-  );
-  const context = "Alex: Hack Night";
-  expect((await route("When is it?", model, { context })).kind).toBe("work");
+    expect(await route(prompt, model)).toEqual({ kind: "reply", text });
+    expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("#checkpoints");
+  }
 });
 
 test("a research follow-up reaches Eve even when the router drafts a disclaimer", async () => {
@@ -222,7 +122,10 @@ test("an inline preference survives a work requirement, and a negated thread sta
   for (const input of ["Reply here", "Don't make a thread", "No thread", "Answer inline"]) {
     expect(inlineRequested(input)).toBe(true);
     expect((await route(input + ", how long for the video?", model)).kind).toBe("reply");
-    expect((await route(input + ", research kits", model)).kind).toBe("work");
+    const lookup = fixture(
+      '{"intent":"research","observation":"none","tone":"serious","response":"work","text":"Kits"}',
+    );
+    expect((await route(input + ", research kits", lookup)).kind).toBe("work");
   }
   expect(inlineRequested("Should I use inline CSS?")).toBe(false);
   expect((await route("Reply inline, how long for the video?", model, { thread: true })).kind).toBe(

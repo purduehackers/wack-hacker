@@ -32,12 +32,16 @@ export async function operatorDecision(
   read = discordRead,
   payload?: unknown,
 ) {
+  const { resource, effect } = operationFacts(op, payload);
+  const capability =
+    effect === "read" && permission(op) === "organization.write"
+      ? "organization.read"
+      : permission(op);
   if (
     !configured(op) ||
-    !(await recheckCapability(discordAuth({ ...scope, owner: actor }), permission(op), read))
+    !(await recheckCapability(discordAuth({ ...scope, owner: actor }), capability, read))
   )
     return "deny";
-  const { resource, effect } = operationFacts(op, payload);
   const member = scope.organizer ? "organizer" : "member";
   const decision = decide(member, resource, effect);
   if (decision !== "deny" || !(await adminAllowed(actor, read))) return decision;
@@ -53,19 +57,15 @@ type Coordinates = Pick<
   ActionRequest,
   "sessionId" | "turnId" | "callId" | "interactionId" | "expiresAt"
 >;
-function dnsChange(op: OperationInfo, input: unknown) {
-  if (op.key === "vercel__remove_record") return true;
-  if (op.key !== "cloudflare__execute") return false;
-  const call = cloudAction(input);
-  return !!call && call.method !== "GET" && call.path.split("/")[3] === "dns_records";
-}
-
 /** Describe actual provider behavior, including side effects inside generic calls. */
-function operationFacts(op: OperationInfo, input: unknown) {
+export function operationFacts(op: OperationInfo, input: unknown) {
   const { access } = op.spec;
   const resource =
     access.resource ?? (permission(op).startsWith("organization.") ? "team" : "public");
-  const effect = dnsChange(op, input) ? "dns" : blast(op, input) ? "blast" : access.risk;
+  const call = op.key === "cloudflare__execute" ? cloudAction(input) : undefined;
+  if (call?.method === "GET") return { resource, effect: "read" } as const;
+  const dns = op.key === "vercel__remove_record" || call?.path.split("/")[3] === "dns_records";
+  const effect = dns ? "dns" : blast(op, input) ? "blast" : access.risk;
   return { resource, effect } as const;
 }
 
@@ -103,7 +103,7 @@ export async function providerProposal(
     ? (await discordOperations()).get(call.name)
     : (operations.get(call.name) ?? remote.get(call.name));
   if (!op) return attachment ? "unavailable" : "closed";
-  if (op.spec.access.risk === "read") return "closed";
+  if (operationFacts(op, call.input).effect === "read") return "closed";
   const parsed = op.spec.input.safeParse(call.input);
   if (!parsed.success) return "closed";
   const store = actionStore();

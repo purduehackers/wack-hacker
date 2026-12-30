@@ -1,7 +1,6 @@
 /** @fileoverview Only collect a speaker's fragments while their request is still unsent. */
 
 import { control } from "./controls.ts";
-import { social } from "./route.ts";
 
 interface Signal {
   text: string;
@@ -21,10 +20,7 @@ export function attention(input: Signal) {
   if (action === "protected") return "ignore";
   if (input.reason === "reference") return "observe";
   if (input.reason === "expected" && !input.control) return "answer";
-  if (input.promoted && input.owner) {
-    const response = social(text);
-    if (input.control || response.kind === "react" || response.kind === "silent") return "answer";
-  }
+  if (input.promoted && input.owner && input.control) return "answer";
   if (input.reason === "continuity" || (input.reason === "thread" && action === "amend"))
     return "observe";
   return "ignore";

@@ -65,7 +65,7 @@ export const work = z.discriminatedUnion("phase", [
     session: z.string().optional(),
     turn: z.string().optional(),
     artifacts: artifacts.optional(),
-    history: z.array(historySource).max(48).optional(),
+    history: z.array(historySource).optional(),
     text: z.string(),
     attempt: z.int().optional(),
     question: z.boolean().optional(),

@@ -10,7 +10,6 @@ import { collectFiles } from "../lib/attachments.ts";
 import { attention, Bursts } from "./attention.ts";
 import { control } from "./controls.ts";
 import type { Input, Relationships } from "./relationships.ts";
-import { social } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import type { Ready, Received } from "./work.ts";
 
@@ -79,13 +78,12 @@ export class Intake {
   async #merge(
     fragment: Input & { branch: string | undefined },
     action: ReturnType<typeof control>,
-    closed: boolean,
   ) {
     const { channel, owner, reference, branch, direct, parent } = fragment;
     if (!this.#bursts.pending(channel, owner, reference, branch)) return false;
-    if (action === "stop" || closed) {
+    if (action === "stop") {
       this.#bursts.cancel(channel, owner, reference, branch);
-      return closed || channel === parent;
+      return channel === parent;
     }
     if (direct || action !== "other") return false;
     await this.#bursts.collect(fragment);
@@ -104,10 +102,8 @@ export class Intake {
     const reply = branch?.refs.some((ref) => ref.bot && ref.source === reference);
     const direct = request.direct || !!reply;
     const action = control(text);
-    const local = social(text).kind;
-    const closed = local === "silent";
     const fragment = { ...request, direct, branch: branch?.id };
-    if (await this.#merge(fragment, action, closed)) return "ignore";
+    if (await this.#merge(fragment, action)) return "ignore";
     const decision = attention({
       text,
       direct,
@@ -120,11 +116,10 @@ export class Intake {
       await this.#paths.record(request, branch.id, { suggestion: !reference });
     if (decision === "ignore" && !branch && action === "other") await observe();
     if (decision !== "answer") return "ignore" as const;
-    // A direct greeting or complete question rarely has fragments. Preserve
+    // A complete question rarely has fragments. Preserve
     // the full window for pings, unfinished requests and ongoing bursts.
-    const complete = request.direct && !!text && (local === "reply" || /[?？]$/u.test(text));
-    const ids =
-      action === "other" && !closed ? await this.#bursts.collect(fragment, complete) : [source];
+    const complete = request.direct && !!text && /[?？]$/u.test(text);
+    const ids = action === "other" ? await this.#bursts.collect(fragment, complete) : [source];
     if (!ids.length) return "ignore" as const;
     const job: Received = {
       source,
@@ -181,7 +176,6 @@ export async function loadRequest(client: Client<true>, job: Received | Ready) {
       ),
     current &&
       control(current.text) === "other" &&
-      social(current.text).kind === "decide" &&
       active.kind === "active" &&
       Result.tryPromise(() =>
         active.room.guild.members.fetch({ user: client.user.id, force: true }),

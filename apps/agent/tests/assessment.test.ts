@@ -36,14 +36,6 @@ function modelFor(output: {
 
 const social = { intent: "social", tone: "playful" } as const;
 
-test("a direct greeting opens a conversation even if the model suggests a closing reaction", async () => {
-  for (const text of ["meowdy", "Hiya!", "good morning"]) {
-    const model = modelFor({ ...social, response: "react", text: "🎉" });
-    expect(await route(text, model)).toMatchObject({ kind: "reply" });
-    expect(await route("finally finished it", model)).toEqual({ kind: "react", emoji: "🎉" });
-  }
-});
-
 test("one request carries scoped evidence and produces only advisory labels and a reply", async () => {
   const speaker = "100000000000000001";
   const knowledge: MemoryHit[] = [
@@ -139,34 +131,14 @@ test("the routing call identifies a decision even when the acknowledgement is a 
   expect(await route(current, model)).toEqual({ kind: "react", emoji: "👍" });
 });
 
-test("a request for live facts or an action cannot become banter, a reaction or silence", async () => {
-  for (const [response, text] of [
-    ["reply", "Tomorrow."],
-    ["react", "👍"],
-    ["silent", ""],
-  ] as const) {
-    const model = modelFor({ ...social, response, text });
-    for (const current of ["when is hack night idiot", "send the email lol"])
-      expect((await route(current, model)).kind).toBe("work");
-    expect(model.doGenerateCalls).toHaveLength(2);
-  }
-});
-
-test("banter about deleting the server stays local even in an organizer thread", async () => {
+test("playful requests can still require work", async () => {
   const model = modelFor({
-    intent: "operational",
-    tone: "serious",
+    intent: "research",
+    tone: "playful",
     response: "work",
-    text: "Delete",
+    text: "Hack Night",
   });
-  for (const current of ["wack delete purdue hackers", "delete Purdue Hackers!"]) {
-    const decision = await route(current, model, {
-      thread: true,
-      environment: { capabilities: ["organization.write"] },
-    });
-    expect(decision.kind).toBe("reply");
-  }
-  expect(model.doGenerateCalls).toHaveLength(0);
+  expect((await route("when is hack night idiot", model)).kind).toBe("work");
 });
 
 test("the social switch and allowed emoji apply to assessed responses", async () => {

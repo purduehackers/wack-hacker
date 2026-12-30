@@ -35,7 +35,7 @@ import {
 import { auditEvent, checkedNight } from "./event-audit.ts";
 import type { Ledger } from "./ledger.ts";
 import { paint } from "./paint.ts";
-import { assistance, scheduledText, social } from "./route.ts";
+import { assistance, scheduledText } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import { ambientCandidate, calendarQuestion, currentSignal, type Evidence } from "./signals.ts";
 
@@ -65,7 +65,7 @@ const nightQuestion =
   /^(?:when|where|what (?:time|room|day)) (?:is |does )?(?:the )?(?:next |this )?hack\s*night(?: (?:start|happen))?\s*\??$/iu;
 function ambient(message: Message, bot: string) {
   const prompt = message.content.trim();
-  return ambientCandidate(message, bot) && prompt.length >= 12 && social(prompt).kind === "decide";
+  return ambientCandidate(message, bot) && prompt.length >= 12;
 }
 
 /** One fenced compare-and-set covers the channel's daily count and cooldown across all routines. */

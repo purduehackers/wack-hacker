@@ -59,10 +59,10 @@ export async function deliverQuestion(
   if (Result.isError(lookup)) return;
   const target = lookup.value;
   if (
-    target?.type !== ChannelType.PublicThread ||
+    (target?.type !== ChannelType.PublicThread && target?.type !== ChannelType.GuildText) ||
     target.guildId !== guildId ||
     target.id !== job.thread ||
-    target.parentId !== job.parent ||
+    (target.type === ChannelType.PublicThread ? target.parentId : target.id) !== job.parent ||
     !(await visible(client, job, item)) ||
     !(await ledger.replace(job.source, raw, raw)) ||
     current.attempt === undefined ||
@@ -92,12 +92,16 @@ export async function questionReply(
   if (
     !reference ||
     message.type !== MessageType.Reply ||
-    message.channel?.type !== ChannelType.PublicThread
+    (message.channel?.type !== ChannelType.PublicThread &&
+      message.channel?.type !== ChannelType.GuildText)
   )
     return "ordinary";
   const id = await ledger.read("question-message:" + reference);
   if (!id) return "ordinary";
-  const parent = message.channel.parentId;
+  const parent =
+    message.channel.type === ChannelType.PublicThread
+      ? message.channel.parentId
+      : message.channelId;
   if (
     !parent ||
     !includesChannel(config.DISCORD_CHANNEL_IDS, parent) ||

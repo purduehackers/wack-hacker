@@ -278,7 +278,7 @@ export class Interactions {
     const actor = button.user.id;
     if (
       !eligible(record, button, this.#now()) ||
-      !approvalMatches(actor === job.owner, record.review === "second-party") ||
+      !approvalMatches(actor === job.owner, record.review) ||
       this.#submitting.has(source)
     )
       return false;

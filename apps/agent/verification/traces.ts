@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { via } from "@wack/verification/check.ts";
 import { initialTransition, transition, type AnyStateMachine } from "xstate";
 
-import { operationRequest } from "../agent/lib/providers/authorization.ts";
-import { discordDestination, visibleDiscord } from "../agent/lib/providers/discord.ts";
+import { operationFacts, operationRequest } from "../agent/lib/providers/authorization.ts";
+import { discordDestination } from "../agent/lib/providers/discord.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
 import { receipt as providerReceipt } from "../agent/lib/providers/receipt.ts";
 import { pendingCard, repaint, type PaintEvent } from "../gateway/paint.ts";
@@ -15,6 +15,7 @@ import { advance, withCorrection, type Running } from "../gateway/work.ts";
 import { mayDecide } from "../lib/approvals.ts";
 import { effectRequest } from "../lib/effects.ts";
 import { observation } from "../lib/memory/capture.ts";
+import { decide } from "../lib/policy.ts";
 import { action, resume } from "../tests/machines/action.ts";
 import { memory } from "../tests/machines/memory.ts";
 import { routine } from "../tests/machines/routine.ts";
@@ -369,11 +370,17 @@ function verifyDiscordPolicy() {
   );
   const other = "100000000000000007";
   assert.ok(!discordDestination(room, { channel_id: [room.thread, other] }));
-  assert.deepEqual(
-    visibleDiscord(room, { channels: [{ id: other }, { id: room.parent }] }).unwrapOr({}),
-    { channels: [{ id: room.parent }] },
-  );
-  assert.ok(!visibleDiscord(room, { messages: [{ channel_id: other }] }).isOk());
+  const execute = remote.get("cloudflare__execute");
+  assert.ok(execute);
+  for (const method of ["GET", "DELETE"]) {
+    const code =
+      "async () => cloudflare.request(" +
+      JSON.stringify({ method, path: "/zones/test/dns_records" }) +
+      ")";
+    const { resource, effect } = operationFacts(execute, { code });
+    assert.equal(decide("organizer", resource, effect), method === "GET" ? "allow" : "deny");
+    assert.equal(decide("admin", resource, effect), method === "GET" ? "allow" : "ask_requester");
+  }
   const edit = remote.get("cms__updateEvents");
   const bulk = remote.get("discord__bulk_delete_messages");
   assert.ok(edit && bulk);

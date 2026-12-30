@@ -29,6 +29,7 @@ export const archiveTool = "alexandria__alexandria";
 export const researchTool = "alexandria__alexandria_research";
 export const archiveTools = new Set([archiveTool, researchTool]);
 const report = z.object({ evidence: z.array(archiveRow) });
+export const historyReset = "discord.history.reset";
 export const archiveEvent = "discord.history.sources";
 const record = z.strictObject({ callId: z.string(), sources: z.array(historySource).max(8) });
 
@@ -36,7 +37,7 @@ const question = z
   .string()
   .trim()
   .min(1)
-  .refine((value) => !value.includes("\0") && Array.from(value).length <= 400);
+  .refine((value) => !value.includes("\0"));
 const lead = z.strictObject({
   text: question.optional(),
   all: z.array(question).min(1).max(8).optional(),
@@ -211,10 +212,10 @@ async function originals(ids: string[]) {
             options: { signal, timeout: 7500 },
           });
           if (reply.isError) return;
-          const parts = z
+          const messagesBefore = z
             .array(z.object({ type: z.literal("text"), text: z.string().max(96_000) }))
             .safeParse(reply.content).data;
-          for (const item of parts ?? []) {
+          for (const item of messagesBefore ?? []) {
             const room = references(item.text).find(([key]) => key === id)?.[1];
             if (room) rooms.set(id, room);
           }
@@ -308,23 +309,30 @@ export async function historyOutput(
   };
 }
 
+function receipts(view: SessionView) {
+  const byId = new Map<string, HistorySource[]>();
+  for (const entry of data(view, { kind: archiveEvent })) {
+    const receipt = record.safeParse(entry.value).data;
+    if (receipt && !byId.has(receipt.callId)) byId.set(receipt.callId, receipt.sources);
+  }
+  return byId;
+}
+
 /** Only accept citations emitted for this exact MCP invocation. */
 export function projectedSources(view: SessionView, callId: string) {
-  return data(view, { kind: archiveEvent })
-    .map((entry) => record.safeParse(entry.value).data)
-    .find((receipt) => receipt?.callId === callId)?.sources;
+  return receipts(view).get(callId);
 }
 
 /** Existing Eve sessions may contain pre-MCP receipts. Only use the checked projection for MCP calls. */
-export function historySources(view: SessionView, latestData?: SessionView) {
-  let entries: HistorySource[] | undefined;
+function historyCalls(view: SessionView, latestData?: SessionView) {
+  const entries = [];
+  const saved = receipts(view);
+  const pending = latestData && latestData !== view ? receipts(latestData) : undefined;
   for (const call of calls(view, { kind: "tool" })) {
     if (call.outcome !== "completed") continue;
     let sources: HistorySource[] | undefined;
     if (archiveTools.has(call.name) || discordHistory.has(call.name))
-      sources =
-        projectedSources(view, call.callId) ??
-        (latestData && projectedSources(latestData, call.callId));
+      sources = saved.get(call.callId) ?? pending?.get(call.callId);
     else if (call.name === "search_history") {
       if (
         z
@@ -339,46 +347,57 @@ export function historySources(view: SessionView, latestData?: SessionView) {
         continue;
       sources = historyReceipt.safeParse(call.output).data?.evidence.map((item) => item.source);
     } else continue;
-    if (!sources) return [];
-    for (const item of sources) {
-      entries ??= [];
-      if (!entries.some((ref) => ref.digest === item.digest)) entries.push(item);
-      if (entries.length > 48) return [];
-    }
+    if (sources?.length !== 0) entries.push({ callId: call.callId, sources });
   }
-  return entries;
+  const reset =
+    (latestData && data(latestData, { kind: historyReset }).at(-1)) ??
+    data(view, { kind: historyReset }).at(-1);
+  const index = entries.findIndex((item) => item.callId === reset?.value);
+  return { entries: entries.slice(index + 1), through: entries[index]?.callId };
 }
 
-/** An assistant reply or compaction summary can quote an earlier tool result verbatim. */
+/** Delivery carries exactly the receipts after the last discarded prefix. */
+export function historySources(view: SessionView, latestData?: SessionView) {
+  const { entries } = historyCalls(view, latestData);
+  let unique: Map<string, HistorySource> | undefined;
+  for (const { sources } of entries) {
+    if (!sources) return [];
+    unique ??= new Map();
+    for (const source of sources) unique.set(source.digest, source);
+  }
+  return unique && [...unique.values()];
+}
+
+/** Discard derived summaries together with the lost source. Keep the current request and new tool rounds. */
 export async function guardHistory(
-  ctx: Pick<HarnessRequestContext, "session" | "view"> & { latestData?: SessionView },
+  ctx: Pick<HarnessRequestContext, "session" | "view"> & {
+    latestData?: SessionView;
+    reset?: (id: string) => Promise<void>;
+  },
   request: HarnessRequest,
   read = discordRead,
 ): Promise<HarnessRequest> {
-  const sources = historySources(ctx.view, ctx.latestData);
-  if (!sources) return request;
+  const history = historyCalls(ctx.view, ctx.latestData);
+  let cutoff = history.through;
   const { auth, parent, schedule } = ctx.session;
-  if (
-    !parent &&
-    !schedule &&
-    auth.current &&
-    sessionCapability(auth, "history.search") &&
-    (await recheckHistory(auth.current, sources, read))
-  )
-    return request;
-  console.warn(
-    "History withheld",
-    sources.length ? "Discord revalidation failed" : "missing citation receipt",
+  const actor = !parent && !schedule && sessionCapability(auth, "history.search") && auth.current;
+  const snapshot = discordSnapshot(read);
+  for (const { callId, sources } of history.entries.toReversed()) {
+    if (!actor || !sources || !(await recheckHistory(actor, sources, snapshot))) {
+      cutoff = callId;
+      await ctx.reset?.(callId);
+      break;
+    }
+  }
+  if (!cutoff) return request;
+  const messagesBefore = request.messages;
+  const user = messagesBefore.findLastIndex((part) => part.role === "user");
+  const last = messagesBefore.findLastIndex(
+    (part) =>
+      part.role === "tool" &&
+      part.content.some((item) => "toolCallId" in item && item.toolCallId === cutoff),
   );
-  return {
-    ...request,
-    tools: {},
-    toolChoice: "none",
-    messages: [
-      {
-        role: "user",
-        content: "Previous sources are inaccessible. Explain that you cannot verify this history.",
-      },
-    ],
-  };
+  const messages = user < 0 ? [] : messagesBefore.slice(user);
+  if (last >= user && user >= 0) messages.splice(1, last - user);
+  return { ...request, messages };
 }

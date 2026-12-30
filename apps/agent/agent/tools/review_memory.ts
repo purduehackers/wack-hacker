@@ -5,10 +5,12 @@ import { defineDynamic, defineTool } from "eve/tools";
 
 import { recheckCapability } from "../../lib/access.ts";
 import { actionStore } from "../../lib/actions.ts";
+import { mayDecide } from "../../lib/approvals.ts";
 import { mutation, reviewInput } from "../../lib/memory/changes.ts";
 import { restSourceCheck } from "../../lib/memory/discord.ts";
 import { validReviewRefs } from "../../lib/memory/recall.ts";
 import { readReviewQueue } from "../../lib/memory/store.ts";
+import { actionRisk } from "../../lib/policy.ts";
 import { wireNull } from "../../lib/wire.ts";
 import { reviewer, reviewSession, verifyMemory } from "../lib/memory-interaction.ts";
 import { receiptOutput } from "../lib/receipt.ts";
@@ -32,7 +34,11 @@ const tool = defineTool({
       const actor = response.principal;
       return actor.authenticator === "discord" &&
         actor.principalType === "user" &&
-        actor.principalId === request.principal?.principalId &&
+        request.principal &&
+        mayDecide(
+          { principalId: request.principal.principalId, risk: actionRisk("write") },
+          actor.principalId,
+        ) &&
         actor.attributes.approvalInteraction === request.interactionId
         ? { status: "allowed" }
         : { status: "rejected", reason: "Use the requester’s Discord review buttons." };

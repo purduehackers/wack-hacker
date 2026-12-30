@@ -11,7 +11,8 @@ import { calls } from "eve/events";
 import { z, json as jsonType } from "zod";
 
 import { canDisclose, sessionCapability } from "../../../lib/access.ts";
-import { actionStore } from "../../../lib/actions.ts";
+import { actionStore, type ActionStore } from "../../../lib/actions.ts";
+import type { Call } from "../../../lib/approvals.ts";
 import { subject, wireNull } from "../../../lib/wire.ts";
 import { historyOutput } from "../alexandria.ts";
 import { publicCalendar } from "../calendar.ts";
@@ -20,11 +21,12 @@ import {
   operatorAllowed,
   operatorDecision,
   operationRequest,
+  operationFacts,
   rejected,
   requester,
 } from "./authorization.ts";
 import { configured, permission, type OperationInfo } from "./catalog.ts";
-import { mediaTools, visibleDiscord } from "./discord.ts";
+import { mediaTools } from "./discord.ts";
 import { remote } from "./policy.ts";
 import { receipt } from "./receipt.ts";
 import { providerOutput, validScope } from "./scope.ts";
@@ -47,6 +49,8 @@ export function connection(
 ) {
   if (session.schedule || session.parent) return wireNull;
   const allow = methods(session, domain);
+  // Eve can project a result before the current call appears in its event snapshot.
+  const reads = new Set<string>();
 
   const { token, auth, headers, url, description } = server;
   if (!allow.length || (!token && !auth && !headers)) return wireNull;
@@ -82,10 +86,10 @@ export function connection(
         const decision = await operatorDecision(op, scope, scope.owner, undefined, input);
         if (decision === "deny" || !(await validScope(op, input, scope, call.abortSignal)))
           return "denied";
-        if (decision === "allow")
-          return call.toolAnnotations?.destructiveHint && op.key !== "vercel__artifact_query"
-            ? "denied"
-            : "approved";
+        if (decision === "allow") {
+          if (op.spec.access.risk !== "read") reads.add(call.callId);
+          return "approved";
+        }
         return actionStore() ? "user-approval" : "denied";
       },
       async response(ctx) {
@@ -121,27 +125,30 @@ export function connection(
         return "reserved" in id ? { status: "allowed" } : rejected;
       },
     },
-    toolCall: projection({ session, turn, view }, domain),
+    toolCall: projection({ session, turn, view }, domain, reads),
   });
 }
 
-function scopedOutput(op: OperationInfo, auth: SessionAuthContext, output: unknown) {
-  const scoped =
-    op.domain === "discord" && !(op.spec.access.risk === "read" && canDisclose(auth, "organizers"))
-      ? visibleDiscord(
-          {
-            parent: String(auth.attributes.channelId),
-            thread: String(auth.attributes.threadId),
-          },
-          output,
-        ).unwrapOr({ isError: true })
-      : output;
-  return providerOutput(op, scoped);
+/** Persist the provider acknowledgement before returning any write result to Eve. */
+export async function finishWrite(
+  store: ActionStore,
+  call: Call,
+  op: OperationInfo,
+  output: unknown,
+  input: unknown,
+) {
+  const value = providerOutput(op, output);
+  const evidence = Result.isOk(value)
+    ? receipt(op, op.domain === "cms" ? value.value : output, input)
+    : undefined;
+  const result = await store.finishConnection(call, evidence);
+  return { value, result };
 }
 
 function projection(
   { session, turn, view }: Pick<DynamicContext, "session" | "turn" | "view">,
   domain: string,
+  reads: Set<string>,
 ): NonNullable<McpClientConnectionDefinition["toolCall"]> {
   return {
     async toModelOutput(output, ctx) {
@@ -152,26 +159,28 @@ function projection(
       if (!op || op.domain !== domain || !auth) return failure;
       if (permission(op) === "history.search")
         return historyOutput(session, ctx.callId, output, key);
-      const value = scopedOutput(op, auth, output);
-      if (op.spec.access.risk === "read") {
-        return ctx.defaultModelOutput(readEvidence(op, auth, value));
-      }
-      if (!turn) return failure;
-      const input = calls(view, { turnId: turn.id }).find(
-        (call) => call.callId === ctx.callId && call.name === op.key,
-      )?.input;
-      const result = await actionStore()?.finishConnection(
+      const input =
+        turn &&
+        calls(view, { turnId: turn.id }).find(
+          (call) => call.callId === ctx.callId && call.name === op.key,
+        )?.input;
+      if (reads.delete(ctx.callId) || operationFacts(op, input).effect === "read")
+        return ctx.defaultModelOutput(readEvidence(op, auth, providerOutput(op, output)));
+      const store = actionStore();
+      if (!turn || !store) return failure;
+      const { value, result } = await finishWrite(
+        store,
         { sessionId: session.id, turnId: turn.id, callId: ctx.callId },
-        Result.isOk(value)
-          ? receipt(op, domain === "cms" ? value.value : output, input)
-          : undefined,
+        op,
+        output,
+        input,
       );
-      if (result && Result.isOk(result) && result.value.status === "failed")
+      if (Result.isOk(result) && result.value.status === "failed")
         return {
           type: "error-text",
           value: "The provider rejected or cancelled this operation.",
         };
-      if (!result || Result.isError(result) || result.value.status !== "confirmed") return failure;
+      if (Result.isError(result) || result.value.status !== "confirmed") return failure;
       if (Result.isOk(value))
         return ctx.defaultModelOutput({
           evidence: result.value.providerReceipt?.split(":")[1],
@@ -185,7 +194,7 @@ function projection(
 function readEvidence(
   op: OperationInfo,
   auth: SessionAuthContext,
-  result: ReturnType<typeof scopedOutput>,
+  result: ReturnType<typeof providerOutput>,
 ) {
   if (op.key === "discord__list_events" && !canDisclose(auth, "organizers"))
     return publicCalendar(result.unwrapOr(undefined), new Date());

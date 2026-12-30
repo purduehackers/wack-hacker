@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import { emptySessionView, foldEvents, type Fact, type JsonValue } from "eve/events";
 import { assign, initialTransition, setup, transition } from "xstate";
 
-import { archiveEvent, archiveTool } from "../../agent/lib/alexandria.ts";
+import { archiveEvent, archiveTool, historyReset } from "../../agent/lib/alexandria.ts";
 import { wireNull } from "../../lib/wire.ts";
 /** Reconstruct the actual Eve event sequence for both session formats. */
-export function sessionView(outputs: JsonValue[], sources?: JsonValue) {
+export function sessionView(outputs: JsonValue[], sources?: JsonValue, reset?: string) {
   const facts: Fact[] = [];
   for (const [i, output] of outputs.entries()) {
     const turnId = "turn-" + i;
@@ -37,6 +37,7 @@ export function sessionView(outputs: JsonValue[], sources?: JsonValue) {
         data: { kind: archiveEvent, value: { callId, sources } },
       });
   }
+  if (reset) facts.push({ type: "data.emitted", data: { kind: historyReset, value: reset } });
   return foldEvents(
     emptySessionView(),
     facts.map((item, line) => ({

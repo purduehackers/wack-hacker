@@ -17,7 +17,7 @@ import {
   ActionStore,
   type ActionRequest,
 } from "../../lib/actions.ts";
-import { request as fingerprint } from "../../lib/approvals.ts";
+import { mayDecide, request as fingerprint } from "../../lib/approvals.ts";
 import type { MemoryHit } from "../../lib/memory.ts";
 import {
   boundChange,
@@ -38,7 +38,7 @@ const unavailable = "unavailable";
 /** Review grants expire with access to the specific channel and the organizer role. */
 export function memoryCheck(scope: Subject) {
   return async (actor: string) =>
-    actor === scope.owner && recheckCapability(discordAuth(scope), "memory.review");
+    recheckCapability(discordAuth({ ...scope, owner: actor }), "memory.review");
 }
 
 function request(
@@ -88,7 +88,8 @@ export async function memoryProposal(
     existing.value.status === "denied" &&
     existing.value.interactionId === entry.interactionId &&
     existing.value.principalId === scope.owner &&
-    existing.value.approverId === scope.owner &&
+    existing.value.approverId &&
+    mayDecide(existing.value, existing.value.approverId) &&
     existing.value.destination === scope.thread &&
     existing.value.tool === "review_memory"
   )
@@ -132,7 +133,7 @@ export async function decideMemory(
   ref: Mutation,
 ) {
   const allowed = memoryCheck(op);
-  if (op.actor !== op.owner)
+  if (!mayDecide(input, op.actor))
     return Result.err(
       new ActionFailure({ reason: "forbidden", message: "Only the review requester may respond" }),
     );

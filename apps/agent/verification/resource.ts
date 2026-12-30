@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { createClient } from "@libsql/client";
 import { via } from "@wack/verification/check.ts";
 
+import { operationFacts, operationRequest } from "../agent/lib/providers/authorization.ts";
+import { finishWrite } from "../agent/lib/providers/connection.ts";
+import { discordDestination } from "../agent/lib/providers/discord.ts";
+import { remote } from "../agent/lib/providers/policy.ts";
 import { ActionStore } from "../lib/actions.ts";
 import { checkEffect, effectRequest } from "../lib/effects.ts";
 import { decide, effectiveCapabilities } from "../lib/policy.ts";
@@ -22,8 +26,16 @@ export const coverage = [
   "executed",
   "executed",
   "denied",
+  "confirmed",
+  "confirmed",
 ];
-export const requiredSteps = ["Move Check", "Revoke Check", "Move Execute", "Move Revoke Execute"];
+export const requiredSteps = [
+  "Move Check",
+  "Revoke Check",
+  "Move Execute",
+  "Move Revoke Execute",
+  "Move Execute Confirm",
+];
 export const witnesses = {
   owner: "Check",
   routine: "Check",
@@ -32,6 +44,7 @@ export const witnesses = {
   channel: "Move Check",
   "stale-write": "Execute",
   "write-room": "Move Execute",
+  "lost-receipt": "Move Execute Confirm",
 };
 
 function trace(
@@ -61,7 +74,11 @@ function trace(
   return change ? via([before, current, after], change, "Check") : via([before, after], "Check");
 }
 
-async function execute(moved: boolean, revoked: boolean) {
+async function execute(
+  moved: boolean,
+  revoked: boolean,
+  tool?: "edit_message" | "update_auto_mod_rule",
+) {
   const db = createClient({ url: "file::memory:" });
   try {
     await db.executeMultiple(
@@ -92,6 +109,38 @@ async function execute(moved: boolean, revoked: boolean) {
     const start = { phase: "start", scope: "team", owner: true, role: "organizer", moved: false };
     const here = { ...start, moved };
     const final = { ...here, role: revoked ? "member" : "organizer" };
+    if (tool) {
+      const op = remote.get("discord__" + tool);
+      assert.ok(op);
+      const target = { channel_id: effect.channelId };
+      const actions = [{ metadata: target }];
+      const input =
+        tool === "edit_message"
+          ? { ...target, message_id: scope.source, content: "Updated" }
+          : { actions, rule_id: scope.source };
+      assert.ok(discordDestination(scope, input));
+      const facts = operationFacts(op, input);
+      const permitted = async (actor: string) =>
+        decide("organizer", facts.resource, facts.effect, actor === scope.owner) ===
+        "ask_requester";
+      const request = operationRequest(op, scope, input, proposal);
+      assert.ok((await store.propose(request, permitted)).isOk());
+      assert.ok((await store.decide(request, scope.owner, true, permitted)).isOk());
+      assert.ok("reserved" in (await store.claim(request, permitted)));
+      const body =
+        tool === "edit_message"
+          ? { message: { id: scope.source, ...target } }
+          : { rule: { id: scope.source, actions } };
+      const { value, result } = await finishWrite(store, request, op, body, input);
+      assert.ok(value.isOk() && result.isOk() && result.value.providerReceipt);
+      const dispatched = { ...here, phase: "executed" };
+      return via(
+        [start, here, dispatched, { ...here, phase: result.value.status }],
+        "Move",
+        "Execute",
+        "Confirm",
+      );
+    }
     let role = here.role;
     const checked = new Set<string>();
     const check = (actor: string) =>
@@ -137,5 +186,7 @@ export async function paths() {
     await execute(false, false),
     await execute(true, false),
     await execute(true, true),
+    await execute(true, false, "edit_message"),
+    await execute(true, false, "update_auto_mod_rule"),
   ];
 }
