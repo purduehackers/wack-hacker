@@ -13,9 +13,11 @@ import { z } from "zod";
 
 import { guildId } from "../../lib/access.ts";
 import { settlement } from "../../lib/approvals.ts";
+import { discordHistory } from "../../lib/history.ts";
 import { memoryKind, memoryLimits, memoryRef } from "../../lib/memory.ts";
 import { discordId } from "../../lib/policy.ts";
 import type { Progress } from "../../lib/progress.ts";
+import { searchEvidence } from "../../lib/search.ts";
 import { publicEvent, published } from "../connections/cms.ts";
 import { archiveTools, historyReceipt, projectedSources } from "./alexandria.ts";
 import { stagedFiles } from "./artifacts.ts";
@@ -47,7 +49,9 @@ function kind({ name, input }: CallObservation): Milestone["activity"] {
   if (name === "cms__findEvents" || name === "public_events") return "cms";
   if (name === "discord__list_events" || name === "discord_events") return "discord";
   if (name === "write_file" || name === "bash") return "workspace";
-  if (archiveTools.has(name) || name === "search_history") return "history";
+  if (archiveTools.has(name) || discordHistory.has(name) || name === "search_history")
+    return "history";
+  if (name === "exa__web_search_exa" || name === "exa__web_fetch_exa") return "web";
   if (name === "remember") return "memory";
   if (name === "native") return "native";
   if (name === "organizer_action") return "action";
@@ -73,7 +77,9 @@ function lookup(
 ): Milestone["state"] {
   if (failedRead.safeParse(call.output).success) return "failed";
   if (activity === "history")
-    return historyReceipt.safeParse(call.output).success ? "confirmed" : "unknown";
+    return call.name === "search_history" && historyReceipt.safeParse(call.output).success
+      ? "confirmed"
+      : "unknown";
   if (call.name === "public_events")
     return published.safeParse(call.output).success ? "confirmed" : "unknown";
   if (call.name === "discord_events")
@@ -96,6 +102,10 @@ function memory(call: CallObservation): Milestone["state"] {
 
 /** Only the corresponding adapter can vouch for the output of a completed call. */
 function result(call: CallObservation, activity: Milestone["activity"]): Milestone["state"] {
+  if (activity === "web") {
+    if (failedRead.safeParse(call.output).success) return "failed";
+    return searchEvidence(call.output).length ? "confirmed" : "attempted";
+  }
   if (activity === "action") return settlement.safeParse(call.output).data?.status ?? "unknown";
   if (activity === "memory") return memory(call);
   if (activity === "history" || activity === "cms" || activity === "discord")
@@ -126,7 +136,13 @@ export function milestone(call: CallObservation, view?: SessionView): Milestone 
     state: outcome(call, activity),
     at: Date.parse(call.endedAt ?? call.startedAt ?? "") || 0,
   };
-  if (archiveTools.has(call.name) && view && call.outcome === "completed") {
+  if (
+    activity === "history" &&
+    view &&
+    call.state === "completed" &&
+    call.outcome === "completed" &&
+    !call.error
+  ) {
     const sources = projectedSources(view, call.callId);
     if (sources) entry.state = sources.length ? "confirmed" : "failed";
   }

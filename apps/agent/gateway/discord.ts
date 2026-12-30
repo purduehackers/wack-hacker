@@ -8,6 +8,7 @@ import { Result } from "better-result";
 import {
   DiscordAPIError,
   ChannelType,
+  MessageFlags,
   type APIEmbed,
   type ButtonInteraction,
   type Client,
@@ -37,6 +38,7 @@ import { Intake, loadRequest, type RequestData } from "./intake.ts";
 import { Interactions } from "./interactions.ts";
 import type { Ledger, Outcome } from "./ledger.ts";
 import { paint } from "./paint.ts";
+import { notice } from "./progress.ts";
 import { deliverQuestion, questionReply, submitQuestion } from "./question.ts";
 import { Relationships, type Branch } from "./relationships.ts";
 import { route, workContext, type Decision } from "./route.ts";
@@ -141,9 +143,15 @@ export class Discord {
         ? await this.#intake.receive(message, (item) => this.#initiative.observe(item))
         : reply;
     if (job === "ignore") return false;
+    const branch =
+      job.reference && job.branch ? await this.#paths.get(job.parent, job.branch) : undefined;
+    const previous = branch?.refs.find(
+      (ref) => ref.bot && ref.source === job.reference && ref.channel === job.channel,
+    );
     pin(
       job,
       (await this.#pending()).map((entry) => entry.job),
+      previous?.reference,
     );
     const raw = JSON.stringify(job);
     if (!(await this.#ledger.admit(job.source, raw, job.fragments))) return false;
@@ -542,15 +550,20 @@ export class Discord {
       return this.#redirect(job, branch.thread);
     return this.#work(job, data, decision, branch, knowledge);
   }
-  async #allowed(job: Pick<Subject, "thread" | "parent" | "owner" | "organizer">) {
+  async #destination(job: Pick<Subject, "thread" | "parent" | "owner" | "organizer">) {
     const result = await access(this.#client, job.thread, job.parent, job.owner);
-    return result.map(
-      (value) =>
-        value !== "ignore" &&
-        (!job.organizer ||
-          value.member.roles.cache.has(organizerRole) ||
-          value.member.roles.cache.has(DISCORD_IDS.roles.ADMIN)),
+    return result.map((value) =>
+      value !== "ignore" &&
+      (!job.organizer ||
+        value.member.roles.cache.has(organizerRole) ||
+        value.member.roles.cache.has(DISCORD_IDS.roles.ADMIN))
+        ? value.room
+        : false,
     );
+  }
+
+  async #allowed(job: Pick<Subject, "thread" | "parent" | "owner" | "organizer">) {
+    return (await this.#destination(job)).map(Boolean);
   }
 
   async #unverified(job: Final, raw: string, text: string) {
@@ -648,6 +661,12 @@ export class Discord {
     const post = await target.send(payload);
     if (!post.id) return;
     console.info("Discord reply", { ms: Date.now() - job.at, work: !!job.objective });
+    await this.#recordReply(job, post.id, job.question);
+    await remember(this.#ledger, job, post.id);
+    await this.#finish(job.source, saved, "delivered");
+  }
+
+  async #recordReply(job: Ready | Running | Final, id: string, question = false) {
     if (job.branch) {
       await this.#paths.record(
         {
@@ -655,17 +674,43 @@ export class Discord {
           channel: job.thread,
           owner: this.#client.user.id,
           at: Date.now(),
-          source: post.id,
+          source: id,
           reference: job.source,
           direct: false,
           text: "",
         },
         job.branch,
-        { bot: true, question: job.question ?? false },
+        { bot: true, question },
       );
     }
-    await remember(this.#ledger, job, post.id);
-    await this.#finish(job.source, saved, "delivered");
+  }
+
+  /** Reserve an optional update in the same fenced transition as its work. Only final replies retry. */
+  async #save(job: Work, raw: string) {
+    const active = job.phase === "ready" || job.phase === "running" ? job : undefined;
+    const update = active && notice(active, Date.now());
+    if (active && update?.kind === "announce") active.notices = update.state;
+    const saved = JSON.stringify(job);
+    const current = saved === raw || (await this.#ledger.replace(job.source, raw, saved));
+    if (current && active && update?.kind === "announce")
+      await Result.tryPromise(() => this.#announce(active, saved, update.text));
+    return { saved, current };
+  }
+
+  async #announce(job: Ready | Running, saved: string, text: string) {
+    const target = await this.#destination(job);
+    if (
+      Result.isError(target) ||
+      !target.value ||
+      !(await this.#ledger.replace(job.source, saved, saved))
+    )
+      return;
+    const post = await target.value.send({
+      ...paint(text, job.source, job.thread === job.channel),
+      nonce: "p" + job.source + "-" + (job.notices?.sent.length ?? 0),
+      flags: MessageFlags.SuppressNotifications,
+    });
+    await this.#recordReply(job, post.id);
   }
 
   async #finish(source: string, raw: string, outcome: Outcome = "retired") {
@@ -696,8 +741,8 @@ export class Discord {
       await this.#finish(job.source, raw);
       return;
     }
-    const saved = JSON.stringify(next);
-    if (await this.#ledger.replace(job.source, raw, saved)) await this.#step(next, saved);
+    const { current, saved } = await this.#save(next, raw);
+    if (current) await this.#step(next, saved);
   }
 
   async #start(job: Ready, raw: string) {
@@ -819,9 +864,9 @@ export class Discord {
       ))
     )
       return;
-    const saved = JSON.stringify(next);
-    if (next === job || (saved !== raw && !(await this.#ledger.replace(job.source, raw, saved))))
-      return;
+    if (next === job) return;
+    const { current, saved } = await this.#save(next, raw);
+    if (!current) return;
     if (next.phase === "paint") await this.#step(next, saved);
     if (next.phase === "running" && receipt.kind === "pending" && receipt.question)
       await deliverQuestion(this.#client, this.#ledger, next, saved, receipt.question);

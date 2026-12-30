@@ -18,8 +18,9 @@ import {
   repaint,
   type PaintEvent,
 } from "../gateway/paint.ts";
+import { notice } from "../gateway/progress.ts";
 import { workContext } from "../gateway/route.ts";
-import { advance, withCorrection, type Running } from "../gateway/work.ts";
+import { advance, withCorrection, type Ready, type Running } from "../gateway/work.ts";
 import { mayDecide } from "../lib/approvals.ts";
 import { effectRequest } from "../lib/effects.ts";
 import { observation } from "../lib/memory/capture.ts";
@@ -218,6 +219,77 @@ function correctionPath() {
   );
 }
 
+function progressPath() {
+  const job: Ready = {
+    phase: "ready",
+    parent: "room",
+    channel: "room",
+    thread: "thread",
+    source: "first",
+    owner: "one",
+    organizer: false,
+    at: 0,
+    objective: "Check event times",
+  };
+  const start = notice(job, 0);
+  assert.ok(start.kind === "announce");
+  const running = advance(
+    { ...job, notices: start.state },
+    {
+      kind: "pending",
+      session: "session",
+      turn: "turn",
+      progress: {
+        phase: "running",
+        revision: 1,
+        updatedAt: 1000,
+        changes: 0,
+        blocked: false,
+        milestones: [{ activity: "cms", state: "confirmed", at: 1000 }],
+      },
+    },
+  );
+  assert.ok(running.phase === "running" && running.progress);
+  const snapshot = running.progress;
+  const now = 12_000;
+  assert.equal(notice({ ...running, progress: { ...snapshot, blocked: true } }, now).kind, "quiet");
+  assert.equal(
+    notice(
+      {
+        ...running,
+        progress: { ...snapshot, milestones: [{ activity: "cms", state: "unknown", at: 1000 }] },
+      },
+      now,
+    ).kind,
+    "quiet",
+  );
+  const update = notice(running, now);
+  assert.ok(update.kind === "announce" && update.text.includes("website"));
+  const resumed = { ...running, notices: update.state };
+  assert.equal(notice(resumed, 2 * now).kind, "quiet");
+  const final = advance(resumed, { kind: "answer", text: "Friday" });
+  assert.equal(final.phase, "paint");
+  return via(
+    [
+      { phase: "idle" },
+      { phase: "received" },
+      { phase: job.phase, reports: 1 },
+      { phase: running.phase, reports: 1 },
+      { phase: running.phase, reports: 1 + update.state.sent.length },
+      { phase: resumed.phase, lease: 2, reports: 2 },
+      { phase: final.phase },
+      { phase: "delivered" },
+    ],
+    "Admit",
+    "Advance",
+    "Advance",
+    "Report",
+    "Restart",
+    "Advance",
+    "Advance",
+  );
+}
+
 /** Cover delivery, lost acknowledgements and corrections against the active turn. */
 export function controlPaths() {
   const idle = { phase: "idle" };
@@ -250,6 +322,7 @@ export function controlPaths() {
     ),
     via([idle, ...phases(work, "prepare", "pending", "retire")], ...start, "LoseDestination"),
     correctionPath(),
+    progressPath(),
   ];
 }
 
