@@ -10,7 +10,7 @@ REDIS_TEST_URL=redis://127.0.0.1:6389 bun test ./apps/bot/tests/machines ./apps/
 
 ## New member delivery
 
-[Welcome.tla](Welcome.tla) follows a join through screening, first delivery, project discovery and a possible reminder. Posting, stopping and a prior reminder prevent a later reminder claim. The model assumes a scheduled worker eventually makes progress. Its [traces](welcome.ts) use the real bot handlers, the SQL migration and competing updates against local libSQL. They cover the final reminder reservation. Discord acknowledgement is a separate boundary.
+[Welcome.tla](Welcome.tla) follows a join through screening, first delivery, project discovery and a possible reminder. Posting, stopping and a prior reminder prevent a later reminder claim. The model assumes a scheduled worker eventually makes progress. Its [traces](welcome.ts) use the real bot handlers, the SQL migration and competing updates against local libSQL. They cover stopping between a forward and its controls, and the final reminder reservation. Discord acknowledgement is a separate boundary.
 
 ## Ownership of one responsibility
 

@@ -3,7 +3,7 @@
 import { DISCORD_GUILD_ID, DISCORD_IDS } from "@wack/discord/constants.ts";
 import { publishedNight } from "@wack/events/event-feed.ts";
 import { Result } from "better-result";
-import { ChannelType, type Client, MessageType } from "discord.js";
+import { ChannelType, type Client, escapeMarkdown, MessageType } from "discord.js";
 
 import { day, type Profile, type Session } from "./store.ts";
 
@@ -24,11 +24,27 @@ const topics = {
 export interface Post {
   id: string;
   author: string;
+  username: string;
   at: number;
   url: string;
   text: string;
-  image?: string | undefined;
+  media?: boolean;
   replies: number;
+}
+
+function rank(page: Post[], state: Pick<Session, "member" | "topics">, now: number, peer = false) {
+  const candidates = page.filter(
+    (p) =>
+      p.author !== state.member &&
+      p.at <= now &&
+      now - p.at < 30 * day &&
+      (p.text.length >= 20 || (!peer && p.media)),
+  );
+  function score(post: Post) {
+    const matches = state.topics.filter((key) => topics[key].test(post.text)).length;
+    return matches * 5 + Number(peer && !post.replies) * 2 + (post.at - now) / (30 * day);
+  }
+  return candidates.toSorted((left, right) => score(right) - score(left));
 }
 
 /** Exclude the member’s own posts and give unanswered introductions a boost. */
@@ -38,14 +54,7 @@ export function select(
   now: number,
   peer = false,
 ) {
-  const candidates = page.filter(
-    (p) => p.author !== state.member && p.at <= now && now - p.at < 30 * day && p.text.length >= 20,
-  );
-  function score(post: Post) {
-    const matches = state.topics.filter((key) => topics[key].test(post.text)).length;
-    return matches * 5 + Number(peer && !post.replies) * 2 + (post.at - now) / (30 * day);
-  }
-  return candidates.toSorted((left, right) => score(right) - score(left))[0];
+  return rank(page, state, now, peer)[0];
 }
 
 /** Share concurrent reads and let a failed fetch retry on the next request. */
@@ -72,6 +81,7 @@ export function publicPosts(client: Client<true>) {
     const room = source.value;
     if (
       room?.type !== ChannelType.GuildText ||
+      room.nsfw ||
       room.guildId !== DISCORD_GUILD_ID ||
       !room.permissionsFor(room.guild.roles.everyone).has(["ViewChannel", "ReadMessageHistory"])
     )
@@ -82,18 +92,25 @@ export function publicPosts(client: Client<true>) {
     if (Result.isError(fetched)) return [];
     const page = fetched.value;
     return page
-      .filter((m) => m.type === MessageType.Default && !m.author.bot && !m.webhookId && !m.system)
+      .filter(
+        (m) =>
+          m.type === MessageType.Default &&
+          !m.author.bot &&
+          !m.webhookId &&
+          !m.system &&
+          !m.poll &&
+          !m.activity &&
+          !m.messageSnapshots.size,
+      )
       .map((m) => ({
         id: m.id,
         url: m.url,
         author: m.author.id,
+        username: m.author.username,
         at: m.createdTimestamp,
         replies: m.thread?.messageCount ?? 0,
-        text: m.cleanContent
-          .replace(/https?:\/\/\S+/gu, "")
-          .replace(/\s+/gu, " ")
-          .trim(),
-        image: m.attachments.find((a) => a.contentType?.startsWith("image/"))?.url,
+        text: m.cleanContent.trim(),
+        media: m.attachments.size > 0 || m.embeds.length > 0,
       }));
   });
 }
@@ -127,6 +144,8 @@ export async function nextNight(now: number) {
 export function excerpt(post: Post) {
   return (
     post.text
+      .replace(/https?:\/\/\S+/gu, "")
+      .replace(/\s+/gu, " ")
       .replace(/[@_*~<>`[\]\\|]/gu, "")
       .slice(0, 170)
       .trim() + (post.text.length > 170 ? "…" : "")
@@ -134,11 +153,12 @@ export function excerpt(post: Post) {
 }
 
 /** Show a real build even if Discord has no recent projects. */
-export async function projectFor(state: Session, read: ReadPosts, now: number, night = nextNight) {
-  const item = select(await read(SHIP, now), state, now);
-  const work = item
-    ? `[look what someone made in #ship!!](${item.url})\n> ${excerpt(item)}`
+export async function projectFor(state: Session, read: ReadPosts, now: number, after?: string) {
+  const ranked = rank(await read(SHIP, now), state, now);
+  const post = ranked[ranked.findIndex((item) => item.id === after) + 1] ?? ranked[0];
+  const work = post
+    ? `[@${escapeMarkdown(post.username)} shared this in #ship](${post.url}). you can ask them how they made it right there.`
     : backup(state);
-  const extra = state.goal === "night" ? "\n\n" + (await night(now)) : "";
-  return { text: work + extra, image: item?.image };
+  const extra = state.goal === "night" && !after ? "\n\n" + (await nextNight(now)) : "";
+  return { text: work + extra, post, more: ranked.length > 1 };
 }

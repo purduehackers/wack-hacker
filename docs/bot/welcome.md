@@ -4,10 +4,10 @@ The [community bot](../../apps/bot/welcome/index.ts) helps a newcomer start a co
 
 ## Member experience
 
-1. After Discord screening, Wack sends one DM. The choices are **Just Looking Around**, **Meet People**, **Hack Night** and **Work on a Project**. Members can also type.
-2. Wack asks about interests. Members can select several topics, pick **Surprise Me** or answer in a sentence. A single message can cover both questions.
-3. Wack shows a relevant public project from `#ship`. The Hack Night path includes the next published event or the calendar.
-4. **Get Event Emails** opens a private form. The events site sends a settings link. The member must enable weekly recommendations and save their preferences. **Skip to Introductions** goes straight to the invitation.
+1. After Discord screening, Wack sends one DM. **Show me a project** goes straight to a recent build.
+2. **Meet people**, **Hack Night** and **Start a project** ask about interests. Members can select several topics, pick **Surprise Me** or type a reply.
+3. Wack forwards a public `#ship` post using Discord’s native snapshot. A separate message credits the maker and links to the original even if the forward fails. **Show another** cycles through available projects. The Hack Night path includes the next published event or the calendar.
+4. **Introduce myself** opens the invitation. **Event emails** is optional. The private form requests a settings link from the events site. The member must enable weekly recommendations and save their preferences.
 5. Wack suggests including a name, a personal detail, a project or interest, and a question. The member writes and posts their own introduction.
 6. After the introduction, Wack points them to a recent introduction or project. It prefers unanswered introductions with a matching interest. A human reply on their post gets a direct link back to the discussion. A two-way exchange leads to a Hack Night invitation.
 

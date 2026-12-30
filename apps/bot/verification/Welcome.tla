@@ -17,14 +17,19 @@ Deliver ==
   /\ phase = "sending"
   /\ greetings' = greetings + 1 /\ phase' = "active"
   /\ UNCHANGED <<reminders, bad>>
-Project ==
-  /\ phase = "active" /\ phase' = "project"
+Forward ==
+  /\ phase = "active" /\ phase' = "forwarded"
   /\ UNCHANGED <<greetings, reminders, bad>>
+Project ==
+  /\ phase \in {"active","forwarded"} \/ (Fault = "late" /\ phase = "stopped")
+  /\ phase' = "project"
+  /\ bad' = (bad \/ phase = "stopped")
+  /\ UNCHANGED <<greetings, reminders>>
 Post ==
-  /\ phase \in {"active","project"} /\ phase' = "posted"
+  /\ phase \in {"active","forwarded","project"} /\ phase' = "posted"
   /\ UNCHANGED <<greetings, reminders, bad>>
 Stop ==
-  /\ phase \in {"waiting","sending","active","project"} /\ phase' = "stopped"
+  /\ phase \in {"waiting","sending","active","forwarded","project"} /\ phase' = "stopped"
   /\ UNCHANGED <<greetings, reminders, bad>>
 Remind ==
   /\ \/ phase = "project"
@@ -39,7 +44,7 @@ Remind ==
   /\ UNCHANGED greetings
 
 Terminal == phase \in {"posted","stopped","reminded"}
-Advance == Claim \/ Deliver \/ Project \/ Post \/ Stop \/ Remind
+Advance == Claim \/ Deliver \/ Forward \/ Project \/ Post \/ Stop \/ Remind
 Next == Advance \/ (Terminal /\ UNCHANGED vars)
 Unfair == Init /\ [][Next]_vars
 Spec == Unfair /\ WF_vars(Advance)
