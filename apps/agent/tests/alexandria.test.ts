@@ -11,6 +11,7 @@ import type { DynamicContext } from "eve/tools";
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import connection from "../agent/connections/alexandria.ts";
 import {
+  archiveTool,
   guardHistory,
   historyInput,
   historyReceipt,
@@ -28,7 +29,9 @@ import { bot, organizer, pilot, usePolicyFixture } from "./policy-fixture.ts";
 usePolicyFixture();
 const archiveToken = "loopback-archive-token-0123456789";
 const botToken = "isolated-bot-token";
-const prior = ["ALEXANDRIA_MCP_TOKEN"].map((key) => [key, process.env[key]] as const);
+const prior = ["ALEXANDRIA_MCP_TOKEN", "ALEXANDRIA_ENABLED"].map(
+  (key) => [key, process.env[key]] as const,
+);
 const { parent, thread, owner } = pilot;
 const first = "100000000000000005";
 const reply = "100000000000000006";
@@ -44,6 +47,7 @@ const threadLink = uri + thread + "/" + reply;
 const result = "1. 2026-01-01  ·  body #1\n   obsolete excerpt\n   " + link + "\n";
 
 beforeEach(() => {
+  process.env.ALEXANDRIA_ENABLED = "true";
   process.env.ALEXANDRIA_MCP_TOKEN = archiveToken;
   process.env.DISCORD_BOT_TOKEN = botToken;
   process.env.WACK_CHANNEL_POLICY = JSON.stringify({
@@ -164,6 +168,19 @@ test("Eve discovers a configured archive reader, with no impersonation by steeri
   );
   expect(await evaluate(ctx)).toBeTruthy();
   process.env.WACK_CHANNEL_POLICY = policy;
+  delete process.env.ALEXANDRIA_ENABLED;
+  expect(await evaluate(ctx)).toBe(wireNull);
+  for (const tool of [archiveTool, researchTool])
+    expect(
+      await authorized(
+        { question: query.question },
+        auth,
+        AbortSignal.timeout(1000),
+        () => panic("Disabled archive checked Discord"),
+        tool,
+      ),
+    ).toBe(false);
+  process.env.ALEXANDRIA_ENABLED = "true";
   delete process.env.ALEXANDRIA_MCP_TOKEN;
   expect(await evaluate(ctx)).toBe(wireNull);
 });
@@ -484,6 +501,7 @@ test("an organizer can open and cite another room from public until their role i
   const member = discordAuth({ ...pilot, organizer: false });
   const session = { current: member, initiator: member };
   expect(await projectHistory(output, session, box.read)).toEqual(receipt);
+  delete process.env.ALEXANDRIA_ENABLED;
   const match = { channel_id: privateRoom, id: first, content: "untrusted" };
   const direct = await projectHistory(
     { messages: [[match]] },

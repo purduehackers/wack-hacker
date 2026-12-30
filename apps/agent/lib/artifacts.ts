@@ -17,7 +17,7 @@ const file = z.strictObject({
   name: z
     .string()
     .max(96)
-    .regex(/^[\w-]+\.(?:txt|md|csv|json|png|svg|jpg|jpeg|webp|gif|pdf|mp4|webm)$/iu),
+    .regex(/^[\w-]+\.(?:txt|md|csv|json|png|svg|jpg|jpeg|webp|gif|pdf|mp4|webm|mp3|wav)$/iu),
   description: z.string().max(500),
   size: z.int().min(1).max(maxBytes),
 });

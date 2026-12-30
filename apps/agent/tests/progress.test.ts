@@ -12,13 +12,43 @@ import {
 
 import { milestone, project } from "../agent/lib/progress.ts";
 import { receiptOutput } from "../agent/lib/receipt.ts";
-import { changes, stepKind, updateKind } from "../agent/lib/updates.ts";
+import { changes, modelMessages, stepKind, updateKind } from "../agent/lib/updates.ts";
 import { workContext } from "../gateway/route.ts";
 import { guildId } from "../lib/access.ts";
 import { memoryLimits } from "../lib/memory.ts";
 import { progress as schema } from "../lib/progress.ts";
 import { wireNull } from "../lib/wire.ts";
 import { pilot } from "./policy-fixture.ts";
+
+test("an interrupted tool batch keeps real results and reports gaps only in the prompt", () => {
+  const write = { type: "tool-call", callId: "a", toolName: "write_file", input: {} } as const;
+  const history = [
+    {
+      role: "assistant",
+      content: [
+        write,
+        { ...write, callId: "b" },
+        { ...write, callId: "c", providerExecuted: true },
+      ],
+    },
+    {
+      role: "tool",
+      content: [{ type: "tool-result", callId: "a", toolName: write.toolName, output: "saved" }],
+    },
+    { role: "user", content: "make the file larger" },
+    { role: "assistant", content: [{ ...write, callId: "d" }] },
+  ] as const;
+  const projected = modelMessages(history);
+  expect(projected).toHaveLength(6);
+  expect(projected.slice(0, 2)).toEqual(history.slice(0, 2));
+  expect(projected[2]).toMatchObject({ role: "tool", content: [{ callId: "b", isError: true }] });
+  expect(projected[3]).toEqual(history[2]);
+  expect(projected.at(-1)).toMatchObject({
+    role: "tool",
+    content: [{ callId: "d", isError: true }],
+  });
+  expect(modelMessages(projected)).toEqual(projected);
+});
 
 const call = {
   name: "discord__list_events",

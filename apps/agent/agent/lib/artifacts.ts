@@ -21,7 +21,7 @@ export const publication = z.strictObject({
     .string()
     .max(512)
     .regex(
-      /^\/(?:workspace|wack\/projects\/[\w][\w.-]{0,99})\/(?:[\w-]+\/)*[\w-]{1,85}\.(?:txt|md|csv|json|png|jpg|jpeg|webp|gif|pdf|mp4|webm)$/iu,
+      /^\/(?:workspace|wack\/projects\/[\w][\w.-]{0,99})\/(?:[\w-]+\/)*[\w-]{1,85}\.(?:txt|md|csv|json|png|jpg|jpeg|webp|gif|pdf|mp4|webm|mp3|wav)$/iu,
     ),
   sha256: z.hash("sha256"),
   description: z.string().trim().min(1).max(500),

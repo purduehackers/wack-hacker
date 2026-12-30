@@ -23,13 +23,13 @@ export const credentials = new Map(
   }),
 );
 
-/** The MCP server requires its dedicated archive bearer. */
+/** Archive research is opt-in even when a deployment already has its bearer. */
 export function archiveToken() {
   return z
     .string()
     .trim()
     .regex(/^[!-~]{32,1024}$/u)
-    .safeParse(process.env.ALEXANDRIA_MCP_TOKEN).data;
+    .safeParse(process.env.ALEXANDRIA_ENABLED === "true" && process.env.ALEXANDRIA_MCP_TOKEN).data;
 }
 
 /** Reader credentials suffice for Commit Overflow lookups. Publishing also requires a publisher. */

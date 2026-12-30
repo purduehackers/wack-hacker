@@ -11,7 +11,12 @@ import {
   type SessionView,
   turns,
 } from "eve/events";
-import { defineHarness, defineState, type HarnessRequestContext } from "eve/experimental/harness";
+import {
+  defineHarness,
+  defineState,
+  type HarnessRequest,
+  type HarnessRequestContext,
+} from "eve/experimental/harness";
 import { sessions } from "eve/server";
 import { z } from "zod";
 
@@ -205,6 +210,40 @@ async function background(ctx: HarnessRequestContext) {
   return { stale, knowledge, selected, scope };
 }
 
+/** Close interrupted tool batches in the model prompt only. Execution receipts stay untouched. */
+export function modelMessages(history: HarnessRequest["messages"]) {
+  const pending = new Map<string, string>();
+  const messages: HarnessRequest["messages"][number][] = [];
+  function flush() {
+    if (!pending.size) return;
+    messages.push({
+      role: "tool",
+      content: [...pending].map(([callId, toolName]) => ({
+        type: "tool-result" as const,
+        callId,
+        toolName,
+        isError: true,
+        outputKind: "text" as const,
+        output:
+          "No result was recorded. Check existing work before continuing. Never repeat an uncertain write.",
+      })),
+    });
+    pending.clear();
+  }
+  for (const entry of history) {
+    if (entry.role === "user" || entry.role === "system") flush();
+    else if (Array.isArray(entry.content))
+      for (const part of entry.content) {
+        if (entry.role === "assistant" && part.type === "tool-call" && !part.providerExecuted)
+          pending.set(part.callId, part.toolName);
+        if (entry.role === "tool" && part.type === "tool-result") pending.delete(part.callId);
+      }
+    messages.push(entry);
+  }
+  flush();
+  return messages;
+}
+
 /** Project the owner's current instructions once into each model context without editing history. */
 export const updates = defineHarness({
   /** MCP failures can include provider data even when the normal projection never runs. */
@@ -258,7 +297,9 @@ export const updates = defineHarness({
     const { stale, knowledge, selected, scope } = await background(ctx);
     // An earlier summary or tool call may quote a revoked fact. Keep the current request and its fresh Discord context.
     const start = request.messages.findLastIndex((part) => part.role === "user");
-    const messages = stale ? request.messages.slice(Math.max(0, start)) : [...request.messages];
+    const messages = modelMessages(
+      stale ? request.messages.slice(Math.max(0, start)) : request.messages,
+    );
     if (
       ctx.purpose !== "turn" ||
       session.parent ||
@@ -268,7 +309,7 @@ export const updates = defineHarness({
       auth.attributes.guildId !== guildId ||
       session.auth.steeredBy?.length
     )
-      return stale ? { ...request, messages } : request;
+      return { ...request, messages };
     const origin = jsonCodec(discordOrigin.strip()).safeParse(turn.metadata?.origin).data;
     const evidence = z.string().max(6000).safeParse(turn.metadata?.evidence).data;
     const relevant = knowledge.filter((item) =>

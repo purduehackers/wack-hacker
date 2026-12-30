@@ -23,6 +23,6 @@ export default defineDynamic((ctx) => {
   return connection(ctx, "discord", {
     ...server,
     description:
-      "Purdue Hackers Discord. Use guild_id 772576325897945119. Use the requester’s access for reads. Use Alexandria to search across channels.",
+      "Purdue Hackers Discord. Use guild_id 772576325897945119. Use the requester’s access for reads. Use search_messages across the guild or narrow by channel and author. Open the relevant messages for context.",
   });
 });

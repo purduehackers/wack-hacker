@@ -126,7 +126,11 @@ async function exportsFor(
     turn: "turn",
   };
   const stored = await stageFiles(db, { ...job, workspace: "native" }, "export", [
-    { name: "demo.png", description: "", bytes: Buffer.from("demo") },
+    {
+      name: action === "ExportAway" ? "demo.mp3" : "demo.png",
+      description: "",
+      bytes: Buffer.from("demo"),
+    },
   ]);
   assert.ok(stored.isOk());
   const completed = traces[0];

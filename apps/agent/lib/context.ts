@@ -40,8 +40,9 @@ function abilities(grants: Capability[]) {
       storage && "Create charts, CSVs and Commit Overflow avatars as Discord attachments",
     "history.search":
       hasCredentials(["DISCORD_BOT_TOKEN"]) &&
-      !!archiveToken() &&
-      "Search Discord history across channels with Alexandria and cite messages accessible to the requester",
+      (archiveToken()
+        ? "Search Discord history with Alexandria or Discord search. Cite accessible original messages"
+        : "Search Discord messages across channels with Discord search and cite accessible originals"),
     "organization.read":
       "Investigate project issues and answer with organizer records from connected services",
     "organization.draft": "Prepare project plans, announcements and drafts",
