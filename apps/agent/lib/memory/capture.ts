@@ -97,13 +97,8 @@ async function admit(
   const expires = Math.min(data.expiresAt ?? now + duration, now + duration);
   if (expires <= now) return [];
   const id = crypto.randomUUID();
-  const scopeType = note.kind === "preference" ? "member" : scope.kind;
-  const scopeId =
-    note.kind === "preference"
-      ? subject.owner
-      : scope.kind === "project"
-        ? scope.projectId
-        : guildId;
+  const scopeType = note.kind === "preference" ? "member" : scope;
+  const scopeId = note.kind === "preference" ? subject.owner : guildId;
   const result = await Result.tryPromise(async () => {
     const rows = await db.batch(
       [

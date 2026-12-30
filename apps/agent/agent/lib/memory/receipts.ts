@@ -50,7 +50,7 @@ function description(kind: Effect["kind"]) {
             ? "Wack granted an approved Discord role"
             : "Wack revoked a configured Discord role",
         procedure:
-          "For a Discord role change, check the eligible role and recipient, obtain a separate organizer's approval and confirm the operation with Discord.",
+          "For a Discord role change, check the eligible role and recipient, obtain a second admin's approval and confirm the operation with Discord.",
       };
   }
 }
@@ -83,7 +83,6 @@ function statements(
   content: string,
 ): InStatement[] {
   const id = crypto.randomUUID();
-  const project = channelPolicy(scope.parent).memory === "project";
   const at = record.updatedAt;
   const expires = at + memoryLimits.reviewMs;
   return [
@@ -97,8 +96,8 @@ function statements(
         scope.parent,
         scope.thread,
         scope.owner,
-        project ? "project" : "organizers",
-        project ? scope.thread : guildId,
+        "organizers",
+        guildId,
         kind,
         content,
         kind === "fact" ? "verified" : "candidate",
@@ -138,9 +137,7 @@ function reviewable(intent: string) {
 }
 
 function procedureOrigin(scope: Subject, channel: string) {
-  return channel === scope.parent && channelPolicy(scope.parent).memory === "review"
-    ? { ...scope, thread: scope.parent }
-    : scope;
+  return channel === scope.parent ? { ...scope, thread: scope.parent } : scope;
 }
 
 /** The Eve call and durable action must agree. A repeated poll can neither replace nor renew a record. */
@@ -263,6 +260,7 @@ export async function captureTurn(
     !discordId.safeParse(op.source).success ||
     !note ||
     (note.channel !== op.parent && note.channel !== op.thread) ||
+    channelPolicy(op.parent).memory === "ephemeral" ||
     audience(op) === "off"
   )
     return;

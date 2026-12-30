@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 
 import { panic } from "better-result";
 
+import { guildId } from "../../lib/access.ts";
 import { memoryLimits } from "../../lib/memory.ts";
 import { capture, observation } from "../../lib/memory/capture.ts";
 import { recall, validProposalSources } from "../../lib/memory/recall.ts";
@@ -104,11 +105,13 @@ test("the same candidate can survive a restart before review and cannot authoriz
   expect(await reviewProposal(subject, candidate, db)).toEqual(card);
   expect(await validProposalSources(subject, candidate, async () => false, db)).toBe(false);
   expect(await validProposalSources(subject, candidate, async () => true, db)).toBe(true);
-  expect(await review({ ...subject, thread: subject.parent }, candidate, "approve", db)).toBe(
-    false,
-  );
+  expect(
+    await review(subject, { ...candidate, revision: candidate.revision + 1 }, "approve", db),
+  ).toBe(false);
   expect(await review({ ...subject, organizer: false }, candidate, "approve", db)).toBe(false);
-  expect(await review(subject, candidate, "approve", db, "action-1")).toBe(true);
+  expect(
+    await review({ ...subject, thread: subject.parent }, candidate, "approve", db, "action-1"),
+  ).toBe(true);
   expect(await review(subject, candidate, "approve", db, "action-2")).toBe(false);
   expect(await capture(subject, input, db)).toBeUndefined();
   expect((await db.execute("SELECT action_id FROM memory_reviews")).rows).toMatchObject([
@@ -134,7 +137,7 @@ test("retention is opt-in and follows authenticated channel and project policy",
   expect(await reviewProposal(member, candidate, db)).toBeUndefined();
   expect(await reviewQueue(subject, db)).toHaveLength(1);
   expect((await db.execute("SELECT scope_type,scope_id FROM memories")).rows).toMatchObject([
-    { scope_type: "project", scope_id: subject.thread },
+    { scope_type: "public", scope_id: guildId },
   ]);
 });
 

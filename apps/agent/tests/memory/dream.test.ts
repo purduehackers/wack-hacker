@@ -11,7 +11,7 @@ import { dream } from "../../lib/memory/dream.ts";
 import { recall, validProposalSources } from "../../lib/memory/recall.ts";
 import { review, reviewProposal, reviewQueue, revokeSource } from "../../lib/memory/store.ts";
 import type { Subject } from "../../lib/wire.ts";
-import { configure, fixture } from "./fixture.ts";
+import { configure, fixture, legacyProject } from "./fixture.ts";
 
 const daily = { daily: true, check: async () => true };
 const decision = "We decided to hold Hack Night in the atrium.";
@@ -331,6 +331,7 @@ test("an explicitly shared project consolidates siblings and can lose one source
   const other = { ...subject, source: second, thread: third };
   const first = await add(db, subject);
   const next = await add(db, other, "We agreed to bring a projector to Hack Night.");
+  await legacyProject(db, "parent:" + subject.parent);
   const content = "We need a projector for Hack Night in the atrium.";
   expect(
     await dream(
@@ -362,6 +363,7 @@ test("a shared project cannot expand its scope while a plan is in flight", async
   configure(subject.parent, false, true);
   const one = await add(db, subject);
   const two = await add(db, { ...subject, source: second, thread: third });
+  await legacyProject(db, "parent:" + subject.parent);
   expect(
     await dream(
       async () => {

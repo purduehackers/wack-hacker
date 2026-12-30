@@ -12,7 +12,7 @@ import { recall, stillVisible } from "../../lib/memory/recall.ts";
 import { review, reviewProposal, reviewQueue } from "../../lib/memory/store.ts";
 import { channelPolicies } from "../../lib/policy.ts";
 import type { Subject } from "../../lib/wire.ts";
-import { configure, fixture } from "../memory/fixture.ts";
+import { configure, fixture, legacyProject } from "../memory/fixture.ts";
 import { disclosurePaths } from "./disclosure.ts";
 
 const second = "810000000000000005";
@@ -84,6 +84,7 @@ async function consolidate(db: Client, subject: Subject) {
 async function seed(db: Client, subject: Subject, input: Scenario): Promise<MemoryRef> {
   configure(subject.parent, input.scope === "thread", input.scope !== "thread");
   const ref = await propose(db, subject, input.scope === "personal" ? preference : decision);
+  if (input.scope === "thread") await legacyProject(db, subject.thread);
   if (!input.verified) return ref;
   if (input.scope === "parent") {
     const duplicate = await propose(
@@ -91,6 +92,7 @@ async function seed(db: Client, subject: Subject, input: Scenario): Promise<Memo
       { ...subject, source: second, owner: peer, thread: secondThread },
       decision,
     );
+    await legacyProject(db, "parent:" + subject.parent);
     const merged = await dream(
       async () => [{ kind: "merge", sourceIds: [duplicate.id], targetId: ref.id }],
       { daily: true, check: async () => true },

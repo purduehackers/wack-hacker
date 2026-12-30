@@ -144,14 +144,6 @@ export function participates(
   return !!settings && includesChannel(settings.DISCORD_CHANNEL_IDS, parent);
 }
 
-/** Public projects can collect proposals for team review. */
-export function publicProjectReview(
-  parent: string,
-  settings: PolicySettings | undefined = policySettings.safeParse(process.env).data,
-) {
-  return channelPolicy(parent, settings).memory === "project";
-}
-
 interface Scope {
   principal: Principal;
   organizer?: boolean;

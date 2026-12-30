@@ -2,7 +2,7 @@
 EXTENDS Naturals
 CONSTANT Fault
 
-\* A sibling or matching organizer-room lookup. The source's capture scope stays fixed, even if
+\* A legacy project lookup or a team lookup from another conversation. The source's capture scope stays fixed, even if
 \* the project owner enables parent-wide knowledge after the fact.
 VARIABLES phase, scope, linked, verified, revision, member, shared, first, second
 inputs == <<scope, linked>>

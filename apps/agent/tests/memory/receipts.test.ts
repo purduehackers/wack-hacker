@@ -227,8 +227,8 @@ test("reviewed procedure candidates keep the action receipt and original message
   await run.confirm();
   await run.capture();
   expect(await recall(op, "Wack", allow, db)).toHaveLength(1);
-  expect(await recall({ ...op, thread: op.parent }, "Wack", allow, db)).toEqual([]);
-  expect(await recall({ ...op, thread: approver }, "Wack", allow, db)).toEqual([]);
+  expect(await recall({ ...op, thread: op.parent }, "Wack", allow, db)).toHaveLength(1);
+  expect(await recall({ ...op, thread: approver }, "Wack", allow, db)).toHaveLength(1);
   const applied = await dream(
     async ({ candidates }) => {
       const item = candidates[0];
@@ -244,7 +244,7 @@ test("reviewed procedure candidates keep the action receipt and original message
   expect(await reviewQueue(op, db)).toMatchObject([
     { kind: "procedure", content: "Confirm the exact announcement." },
   ]);
-  expect(await reviewQueue({ ...op, thread: approver }, db)).toEqual([]);
+  expect(await reviewQueue({ ...op, thread: approver }, db)).toHaveLength(1);
   expect(await revokeSource(op.source, db)).toBe(2);
 });
 

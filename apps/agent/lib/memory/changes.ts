@@ -75,27 +75,22 @@ export function prompt(hit: MemoryHit, decision: Mutation["decision"]) {
       ? "\nReplaces " + hit.replaces.id + " revision " + hit.replaces.revision + "."
       : "";
   const question = {
-    approve:
-      "Verify this " +
-      hit.kind +
-      (hit.organization
-        ? " for organizers?"
-        : hit.shared
-          ? " for this project?"
-          : " for this thread?"),
+    approve: "Verify this " + hit.kind + "?",
     dispute: "Dispute this " + hit.kind + " and pause its use?",
     resolve: "Resolve the dispute and restore this " + hit.kind + "?",
     revoke: "Revoke this " + hit.kind + " and remove its contents?",
   };
-  const audience = hit.organization
-    ? "\nDecisions and procedures can be recalled in organizer rooms with matching access."
-    : hit.shared
-      ? "\nThis applies across the parent channel and its public threads."
-      : "";
+  const audience = {
+    organizers: "\nOrganizers can recall this in any conversation, including public replies.",
+    public: "\nAnyone can recall this in a conversation with Wack.",
+    member: "\nOnly you can recall this preference.",
+    project: "\nThis applies across the parent channel and its public threads.",
+    thread: "\nThis applies to this thread.",
+  }[hit.scope ?? "thread"];
   return question[decision ?? "approve"] + audience + prior + "\n\n" + body;
 }
 
-/** Existing verify cards retain their original fingerprint across releases. */
+/** Bind the approval to the displayed audience, contents and revision. */
 export function boundChange(hit: MemoryHit, decision: Mutation["decision"]) {
   return {
     id: hit.id,
@@ -129,7 +124,7 @@ export async function confirmedChange(
     db.execute({
       sql: `SELECT 1 FROM memory_reviews r JOIN memories m ON m.id=r.memory_id
       WHERE r.action_id=? AND r.memory_id=? AND r.revision=? AND r.decision=?
-        AND r.reviewer_id=? AND m.guild_id=? AND m.parent_id=? AND m.organizer=?`,
+        AND r.reviewer_id=? AND m.guild_id=? AND m.organizer<=?`,
       args: [
         record.id,
         input.id,
@@ -137,7 +132,6 @@ export async function confirmedChange(
         input.decision ?? "approve",
         scope.owner,
         guildId,
-        scope.parent,
         Number(scope.organizer),
       ],
     }),

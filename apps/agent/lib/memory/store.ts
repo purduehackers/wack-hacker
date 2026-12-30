@@ -6,13 +6,7 @@ import { z } from "zod";
 
 import { discordAuth, guildId, hasCapability, recheckCapability } from "../access.ts";
 import { database } from "../database.ts";
-import {
-  memoryHit,
-  memoryLimits,
-  type MemoryHit,
-  type MemoryRef,
-  type MemoryScope,
-} from "../memory.ts";
+import { memoryHit, memoryLimits, type MemoryHit, type MemoryRef } from "../memory.ts";
 import { decide, channelPolicy, discordId } from "../policy.ts";
 import type { Subject } from "../wire.ts";
 
@@ -89,23 +83,16 @@ export function eligible(item: MemoryRow) {
 }
 
 /** New records belong to the team or community. Project metadata is independent of authority. */
-export function audience(subject: Subject): MemoryScope | "off" {
+export function audience(subject: Subject) {
   if (!hasCapability(discordAuth(subject), "memory.propose")) return "off";
-  const policy = channelPolicy(subject.parent);
-  // Retain project attribution for existing project collections.
-  if (
-    policy.memory === "project" ||
-    (policy.projectScope === "parent" && subject.thread !== subject.parent)
-  )
-    return { kind: "project", projectId: parentProject(subject.parent) || subject.thread };
-  return subject.organizer ? { kind: "organizers" } : { kind: "public" };
+  return subject.organizer ? "organizers" : "public";
 }
 
 /** Only the authenticated organizer can use shared records. */
 export function organizerKnowledge(subject: Subject) {
   return (
     subject.organizer &&
-    audience({ ...subject, thread: subject.parent }) !== "off" &&
+    audience(subject) === "organizers" &&
     hasCapability(discordAuth(subject), "organization.read")
   );
 }
@@ -151,8 +138,7 @@ export function project(item: MemoryRow): MemoryHit {
 
 function card(item: MemoryRow) {
   const hit = project(item);
-  if (sharedProject(item)) hit.shared = true;
-  if (organizational(item)) hit.organization = true;
+  hit.scope = item.scope_type === "project" && !sharedProject(item) ? "thread" : item.scope_type;
   return hit;
 }
 
@@ -178,13 +164,9 @@ async function reviewer(subject: Subject) {
   return recheckCapability(auth, "memory.review");
 }
 
-/** Project cards are public. A member preference can never appear on one, even for its author. */
+/** Only organizers can review a proposal. Personal records also require ownership. */
 function reviewable(subject: Subject, item: MemoryRow) {
-  return (
-    subject.organizer &&
-    inScope(subject, item) &&
-    (item.thread_id === subject.thread || sharedProject(item) || organizational(item))
-  );
+  return subject.organizer && inScope(subject, item);
 }
 
 /** Distinguish storage failure from a successful query with no pending reviews. */
@@ -197,8 +179,8 @@ export async function readReviewQueue(
   if (db && (await reviewer(subject))) {
     const query = await Result.tryPromise(() =>
       db.execute({
-        sql: `SELECT * FROM memories m WHERE guild_id = ? AND parent_id = ?
-          AND (thread_id = ? OR (scope_type='project' AND scope_id=?) OR ${organizationNote})
+        sql: `SELECT * FROM memories m WHERE guild_id = ?
+          AND (scope_type<>'project' OR (parent_id=? AND (thread_id=? OR scope_id=?)))
           AND status IN (?,?) AND organizer<=? AND (scope_type <> 'member' OR scope_id = ?) AND ${backed}
           ORDER BY created_at DESC, id LIMIT ?`,
         args: [

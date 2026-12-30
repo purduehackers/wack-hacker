@@ -237,9 +237,9 @@ test("both readers reject missing, edited, automated, forwarded or misattributed
   }
 });
 
-test("sibling evidence must be a public thread of the same explicitly shared project", async () => {
+test("sibling evidence needs a verified public thread of the source parent", async () => {
   await using box = fixture();
-  configure(parent, false, true);
+  configure(parent);
   const sibling = { ...item, channel: "100000000000000099" };
   const room = { ...box.auth.child, id: sibling.channel };
   box.auth.responses.set("/channels/" + sibling.channel, room);

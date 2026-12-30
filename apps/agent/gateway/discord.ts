@@ -29,7 +29,7 @@ import type { MemoryHit } from "../lib/memory.ts";
 import { captureReply } from "../lib/memory/capture.ts";
 import { sourceCheck } from "../lib/memory/discord.ts";
 import { recall, stillVisible } from "../lib/memory/recall.ts";
-import { channelPolicy, publicProjectReview } from "../lib/policy.ts";
+import { channelPolicy } from "../lib/policy.ts";
 import type { Subject } from "../lib/wire.ts";
 import { conversation, originOf } from "./context.ts";
 import { auditCommand, control, status } from "./controls.ts";
@@ -859,8 +859,7 @@ export class Discord {
       (job.progress?.blocked ||
         (receipt.kind === "pending" && receipt.approval) ||
         next.phase === "paint" ||
-        job.organizer ||
-        publicProjectReview(job.parent, this.#config)) &&
+        job.organizer) &&
       !(await this.#interactions.sync(
         job,
         receipt.kind === "pending" ? receipt.approval : undefined,

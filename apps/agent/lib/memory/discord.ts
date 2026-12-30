@@ -21,7 +21,6 @@ import { historyAccess } from "../history.ts";
 import type { SourceCheck } from "../memory.ts";
 import { channelIds, discordId, channelPolicy } from "../policy.ts";
 import type { Subject } from "../wire.ts";
-import { parentProject } from "./store.ts";
 
 async function equivalent(destination: string, parent: string, read: DiscordReader) {
   if (parent === destination) return true;
@@ -63,10 +62,7 @@ function checked(subject: Subject, read: DiscordReader, fetchMessage: SourceChec
   const parents = new Map<string, Promise<boolean>>();
   return async (ref) => {
     if (
-      ((!ref.parent || ref.parent === subject.parent) &&
-        ref.channel !== subject.parent &&
-        ref.channel !== subject.thread &&
-        !parentProject(subject.parent)) ||
+      (!ref.parent && ref.channel !== subject.parent && ref.channel !== subject.thread) ||
       !discordId.safeParse(ref.channel).success ||
       !discordId.safeParse(ref.source).success ||
       !discordId.safeParse(ref.owner).success

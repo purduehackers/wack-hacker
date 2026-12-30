@@ -22,13 +22,6 @@ export const memoryKind = z.enum([
   "lore",
 ]);
 export type MemoryKind = z.output<typeof memoryKind>;
-export const memoryScope = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("public") }),
-  z.strictObject({ kind: z.literal("organizers") }),
-  z.strictObject({ kind: z.literal("project"), projectId: z.string().min(1) }),
-  z.strictObject({ kind: z.literal("member"), memberId: z.string().min(1) }),
-]);
-export type MemoryScope = z.output<typeof memoryScope>;
 export const memoryRef = z.strictObject({ id: z.uuid(), revision: z.int().nonnegative() });
 export type MemoryRef = z.output<typeof memoryRef>;
 export const memoryHit = memoryRef.extend({
@@ -37,8 +30,7 @@ export const memoryHit = memoryRef.extend({
 });
 export type MemoryHit = z.output<typeof memoryHit> & {
   replaces?: MemoryRef;
-  shared?: boolean;
-  organization?: boolean;
+  scope?: "public" | "organizers" | "member" | "project" | "thread";
 };
 export type SourceCheck = (source: {
   channel: string;

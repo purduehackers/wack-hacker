@@ -238,13 +238,13 @@ test("shared cards name the audience and stale listings cannot disclose referenc
     Result.ok([]),
   );
   const pending = await card(ref);
-  expect(pending.text).toContain("parent channel");
+  expect(pending.text).toContain("including public replies");
   expect(await pending.decide("approve")).toMatchObject({ value: { status: "authorized" } });
   expect((await pending.issue()).status).toBe("confirmed");
   expect(await validReviewRefs(subject, [ref], visible, db, "pending")).toEqual(Result.ok([]));
   const input = { ...ref, revision: ref.revision + 1, decision: "dispute" as const };
   const dispute = await card(input);
-  expect(dispute.text).toContain("parent channel");
+  expect(dispute.text).toContain("including public replies");
   const duringCheck = async () => {
     await dispute.decide("approve");
     expect((await dispute.issue()).status).toBe("confirmed");

@@ -59,3 +59,14 @@ export async function fixture() {
   configure(subject.parent);
   return { db, subject };
 }
+
+/** Preserve coverage for project records written before scope followed the requester. */
+export async function legacyProject(db: Client, scope: string) {
+  await db.batch(
+    [
+      { sql: "UPDATE memories SET scope_type='project', scope_id=?", args: [scope] },
+      { sql: "UPDATE memory_evidence SET source_scope='project', scope_id=?", args: [scope] },
+    ],
+    "write",
+  );
+}

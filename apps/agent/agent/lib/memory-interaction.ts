@@ -3,7 +3,6 @@
 import { Result } from "better-result";
 import type { SessionInfo } from "eve/context";
 import type { Interaction } from "eve/events";
-import { z } from "zod";
 
 import {
   discordAuth,
@@ -30,7 +29,6 @@ import {
 } from "../../lib/memory/changes.ts";
 import { restSourceCheck } from "../../lib/memory/discord.ts";
 import { review } from "../../lib/memory/store.ts";
-import { publicProjectReview } from "../../lib/policy.ts";
 import { type Decision, subject, type Subject } from "../../lib/wire.ts";
 
 const closed = "closed";
@@ -73,13 +71,7 @@ export async function memoryProposal(
 ) {
   const store = actionStore();
   const ref = mutation.safeParse(entry.call?.input).data;
-  if (
-    !store ||
-    !ref ||
-    entry.call?.name !== "review_memory" ||
-    (!scope.organizer && !publicProjectReview(scope.parent))
-  )
-    return closed;
+  if (!store || !ref || entry.call?.name !== "review_memory" || !scope.organizer) return closed;
   const ids = {
     sessionId,
     turnId: entry.turnId,
@@ -168,15 +160,9 @@ export async function decideMemory(
     : Result.err(new ActionFailure({ reason: "unavailable", message: "Rejection unavailable" }));
 }
 
-/** Public project sessions can request a role check without inheriting the organizer identity. */
+/** Only the initiating organizer can start a review. */
 export function reviewSession(auth: SessionInfo["auth"]) {
-  const current = auth.current;
-  return (
-    sessionCapability(auth, "memory.review") ||
-    (current?.attributes.organizer === "false" &&
-      publicProjectReview(z.string().safeParse(current.attributes.channelId).data ?? "") &&
-      sessionCapability(auth, "memory.propose"))
-  );
+  return sessionCapability(auth, "memory.review");
 }
 
 /** Eve retains the requesting principal during execution. A click cannot change the tool scope. */

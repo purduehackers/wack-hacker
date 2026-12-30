@@ -56,7 +56,7 @@ function enabled() {
     : config.DISCORD_CHANNEL_IDS;
   return ids.filter((id) => {
     const policy = channelPolicy(id, config);
-    return policy.memory !== "ephemeral" && policy.capabilities.includes("memory.propose");
+    return policy.memory !== "ephemeral";
   });
 }
 

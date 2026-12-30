@@ -10,7 +10,7 @@ import { readMemories, recall, stillVisible } from "../../lib/memory/recall.ts";
 import { expire, review, reviewProposal, revokeSource } from "../../lib/memory/store.ts";
 import { channelPolicies } from "../../lib/policy.ts";
 import type { Subject } from "../../lib/wire.ts";
-import { configure, fixture } from "./fixture.ts";
+import { configure, fixture, legacyProject } from "./fixture.ts";
 
 const decision = "We decided to hold the soldering workshop in the atrium.";
 const peer = "810000000000000010";
@@ -115,14 +115,14 @@ test("a member preference belongs to its speaker across conversations", async ()
   }
 });
 
-test("review preserves a project deadline and a decision stays in its original project", async () => {
+test("project deadlines survive team recall in another conversation", async () => {
   const { db, subject } = await fixture();
   configure(subject.parent, true);
   process.env.ORGANIZER_CHANNEL_IDS = subject.parent;
   const deadline = Date.now() + 60_000;
   const ref = await approved(db, subject, decision, deadline);
   expect(await stillVisible(subject, [ref], visible, db)).toBe(true);
-  expect(await recall({ ...subject, thread: sibling }, "soldering", visible, db)).toEqual([]);
+  expect(await recall({ ...subject, thread: sibling }, "soldering", visible, db)).toHaveLength(1);
   expect(await expire(db, deadline - 1)).toBe(0);
   expect(await expire(db, deadline)).toBe(1);
   expect(await recall(subject, "soldering", visible, db)).toEqual([]);
@@ -197,10 +197,11 @@ test("storage failure skips recall and withholds answers that depended on memory
   expect(await stillVisible(subject, [], visible, db)).toBe(true);
 });
 
-test("parent sharing is explicit at capture and recall and never widens a legacy note", async () => {
+test("new decisions follow the requester without widening a legacy project note", async () => {
   const { db, subject } = await fixture();
   configure(subject.parent, true);
   const legacy = await approved(db, subject);
+  await legacyProject(db, subject.thread);
   const other = { ...subject, thread: sibling };
   configure(subject.parent, false, true);
   expect(await stillVisible(subject, [legacy], visible, db)).toBe(true);
@@ -219,6 +220,6 @@ test("parent sharing is explicit at capture and recall and never widens a legacy
   expect(await stillVisible(other, [preference], visible, db)).toBe(true);
   expect(await stillVisible({ ...other, organizer: false }, [shared], visible, db)).toBe(false);
   configure(subject.parent);
-  expect(await stillVisible(other, [shared], visible, db)).toBe(false);
+  expect(await stillVisible(other, [shared], visible, db)).toBe(true);
   expect(await stillVisible(subject, [legacy], visible, db)).toBe(true);
 });
