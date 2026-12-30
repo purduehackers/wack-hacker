@@ -1,6 +1,16 @@
 # Wack Hacker
 
-Wack Hacker runs in production. Wack Devver runs from the `codex/wack-eve-mcp-daemon` branch in Vercel’s `devver` environment. Each environment has one Discord identity.
+## Environments
+
+| Stage       | Git source                   | Vercel                                | Discord                                     |
+| ----------- | ---------------------------- | ------------------------------------- | ------------------------------------------- |
+| Development | Feature branches from `main` | Local Development and branch previews | No live bot credentials                     |
+| Staging     | `staging`                    | Custom `staging` environment          | Wack Devver in #clankers and #p-wack-hacker |
+| Production  | `main`                       | Production                            | Wack Hacker                                 |
+
+Start each change from the latest `main`. Open a pull request against `main` and merge the candidate into `staging` to test it with Devver. Once verified, merge the reviewed pull request into `main`. GitHub triggers both deployments.
+
+Production and staging use separate Discord tokens, ingress secrets, Redis, Turso and organizer computers. Some provider accounts are shared, so changes made through Devver can affect real services. Only production can publish to Commit Overflow.
 
 ## Workspace
 
