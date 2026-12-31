@@ -8,7 +8,7 @@ import { executeBash } from "../lib/sandbox/executeBash.ts";
 
 const durableBash = defineWorkflowTool({
   description:
-    "Run shell, jq, Python or JavaScript in an isolated workspace. Files persist between calls. Each call starts a fresh shell with a 10-second limit. Network access, native processes and background jobs are unavailable. Inspect files before repeating a command with an uncertain outcome.",
+    "Run shell, curl, jq, Python or JavaScript in a virtual workspace with public internet access. Files persist between calls. Each call starts a fresh shell with a 10-second limit. Native processes and background jobs are unavailable.",
   inputSchema: z.strictObject({ command: z.string().min(1).max(65_536) }),
   execute: executeBash,
 });

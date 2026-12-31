@@ -52,7 +52,6 @@ export interface NativeProgram {
   cwd?: string;
   args: string[];
   input?: { path: string; content: Buffer };
-  work?: boolean;
   output?: string;
 }
 
@@ -111,9 +110,7 @@ export async function nativeProgram(task: NativeTask, session: string, store: Wo
     case "work":
       if (task.command.includes("\0") || Buffer.byteLength(task.command) > 32_768)
         return rejected();
-      return task.kind === "work"
-        ? Result.ok({ ...program(build, task.command), work: true })
-        : Result.ok(program(task.command));
+      return Result.ok(program(build, task.command));
     case "list":
       return Result.ok(program("ls -A | head -n 100"));
     case "read":

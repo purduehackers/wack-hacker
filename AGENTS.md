@@ -46,6 +46,11 @@ The gateway sends at most one progress update after the acknowledgement, includi
 Only a fetch in the current thread gets the larger quote budget. Keep a digest for each quoted message.
 Check current access and message digests again before reuse and delivery.
 
+## Sandbox networking
+
+Give disposable and shared Linux VMs unrestricted outbound internet access. Apply the same policy when resuming older projects.
+The in-process virtual shell can reach public sites. Keep the host's private network and credentials outside the workspace.
+
 ## Frontend
 
 Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.

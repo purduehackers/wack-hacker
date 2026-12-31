@@ -50,8 +50,10 @@ function abilities(grants: Capability[]) {
       storage &&
       "Request approval to post announcements, change roles or update connected services",
     "workspace.virtual":
-      storage && "Run Python, JavaScript or shell commands and keep files for this session",
-    "workspace.native": storage && "Run native programs in a disposable offline Linux sandbox",
+      storage &&
+      "Run Python, JavaScript or shell commands with curl and keep files for this session",
+    "workspace.native":
+      storage && "Run Linux programs with internet access, download files and process audio",
     "memory.propose": storage && "Propose decisions and procedures for review",
     "memory.review": storage && "Review and correct shared knowledge",
   } satisfies Record<Capability, string | false>;

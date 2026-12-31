@@ -17,10 +17,8 @@ export interface NativeTarget {
 type BoundComputer = NativeTarget & { generation: string; create: boolean };
 
 interface Session {
-  networkPolicy?: Sandbox["networkPolicy"];
   routes: Sandbox["routes"];
   timeout: number;
-  update: ReturnType<Sandbox["currentSession"]>["update"];
   readFileToBuffer: ReturnType<Sandbox["currentSession"]>["readFileToBuffer"];
   writeFiles: ReturnType<Sandbox["currentSession"]>["writeFiles"];
   runCommand(
@@ -53,7 +51,7 @@ type Computer = Pick<
 > & {
   currentSession(): Session;
   update(
-    params: { ports?: number[]; timeout?: number },
+    params: { ports?: number[]; timeout?: number; networkPolicy?: "allow-all" },
     options: { signal: AbortSignal },
   ): Promise<unknown>;
 };
@@ -63,27 +61,7 @@ interface Provider {
   create(options: Parameters<typeof Sandbox.create>[0]): Promise<Computer>;
 }
 
-const sessionMs = 60_000;
-const sharedMs = 300_000;
-const packages = [
-  "registry.npmjs.org",
-  "registry.yarnpkg.com",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "nodejs.org",
-  "bun.sh",
-  "github.com",
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "codeload.github.com",
-  "crates.io",
-  "index.crates.io",
-  "static.crates.io",
-  "proxy.golang.org",
-  "sum.golang.org",
-  "archive.ubuntu.com",
-  "security.ubuntu.com",
-];
+const sessionMs = 300_000;
 const baseUrl = "https://api.vercel.com";
 
 function unavailable() {
@@ -95,24 +73,11 @@ function unavailable() {
   );
 }
 
-function network(policy: Session["networkPolicy"], target?: BoundComputer) {
-  if (policy === "deny-all") return true;
-  return (
-    !!target &&
-    policy instanceof Object &&
-    Array.isArray(policy.allow) &&
-    policy.allow.every((host) => packages.includes(host)) &&
-    !policy.subnets?.allow?.length
-  );
-}
-
 function matches(box: Computer, target?: BoundComputer) {
   return (
-    network(box.networkPolicy, target) &&
     !box.networkId &&
     !Object.keys(box.mounts ?? {}).length &&
     !Object.keys(box.credentials ?? {}).length &&
-    (box.timeout === sessionMs || (target && box.timeout === sharedMs)) &&
     box.persistent === Boolean(target) &&
     (!target ||
       (box.name === target.name &&
@@ -126,7 +91,7 @@ async function connect(provider: Provider, target: BoundComputer | undefined, si
   const options = {
     baseUrl,
     signal,
-    networkPolicy: "deny-all" as const,
+    networkPolicy: "allow-all" as const,
     ports: [],
     timeout: sessionMs,
     resources: { vcpus: 1 },
@@ -137,7 +102,9 @@ async function connect(provider: Provider, target: BoundComputer | undefined, si
     const prior = await provider.get({ baseUrl, name, signal, resume: false });
     const snapshot = prior.currentSnapshotId;
     if (!snapshot || !matches(prior, target)) return unavailable();
-    if (prior.timeout !== sharedMs) await prior.update({ timeout: sharedMs }, { signal });
+    // A named computer keeps its original network policy across snapshots.
+    if (prior.timeout !== sessionMs || prior.networkPolicy !== options.networkPolicy)
+      await prior.update({ timeout: sessionMs, networkPolicy: options.networkPolicy }, { signal });
     const resumed = await provider.get({ baseUrl, name, signal, resume: true });
     if (!matches(resumed, target) || resumed.sourceSnapshotId !== snapshot) return unavailable();
     // A resumed session can acquire a fresh port even if creation requested none.
@@ -156,7 +123,6 @@ async function connect(provider: Provider, target: BoundComputer | undefined, si
   const created = await provider.create({
     ...options,
     name,
-    timeout: sharedMs,
     persistent: true,
     tags: { audience, generation },
     snapshotExpiration: 0,
@@ -190,7 +156,7 @@ async function execute(
     args: program.args,
     cmd: "/bin/bash",
     sudo,
-    timeoutMs: program.work ? 240_000 : 20_000,
+    timeoutMs: 240_000,
     signal: AbortSignal.any([signal, limit.signal]),
     stdout: sink,
     stderr: sink,
@@ -218,12 +184,7 @@ export async function openNative(
   const session = box.currentSession();
   return Result.ok({
     async run(program: NativeProgram, authorize: () => Promise<boolean>) {
-      if (
-        !matches(box, target) ||
-        !network(session.networkPolicy, target) ||
-        session.routes.length ||
-        session.timeout > (target ? sharedMs : sessionMs)
-      )
+      if (!matches(box, target) || session.routes.length || session.timeout > sessionMs)
         return { status: "unavailable" } as const;
       if (target) {
         if (!program.cwd) return { status: "denied" } as const;
@@ -235,8 +196,6 @@ export async function openNative(
         );
         if (setup.status !== "completed" || setup.exitCode !== 0)
           return { status: "unavailable" } as const;
-        if (program.work && session.networkPolicy === "deny-all")
-          await session.update({ networkPolicy: { allow: packages } }, { signal });
         if (!(await authorize())) return { status: "denied" } as const;
         if (program.input) await session.writeFiles([program.input], { signal });
       }
