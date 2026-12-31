@@ -4,6 +4,7 @@ import { access } from "@wack/discord/access.ts";
 import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { includesChannel } from "@wack/discord/ids.ts";
 import { retryable } from "@wack/discord/nonce.ts";
+import { canUseBot, stagingDenied } from "@wack/discord/staging.ts";
 import { Result } from "better-result";
 import {
   DiscordAPIError,
@@ -143,6 +144,14 @@ export class Discord {
         ? await this.#intake.receive(message, (item) => this.#initiative.observe(item))
         : reply;
     if (job === "ignore") return false;
+    if (job === "denied" || !canUseBot(this.#config, job.owner)) {
+      if (
+        message.channel.isSendable() &&
+        (await this.#ledger.cas("denied:" + message.id, undefined, "sent", 86_400))
+      )
+        await message.channel.send(paint(stagingDenied, message.id, true));
+      return false;
+    }
     const branch =
       job.reference && job.branch ? await this.#paths.get(job.parent, job.branch) : undefined;
     const previous = branch?.refs.find(
@@ -792,6 +801,7 @@ export class Discord {
   }
 
   async #delivery(job: Work) {
+    if (!canUseBot(this.#config, job.owner)) return "retire";
     if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return "retire";
     if (
       Date.now() - job.at >

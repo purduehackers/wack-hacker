@@ -1,9 +1,10 @@
-import { channelIds, discordId, includesChannel } from "@wack/discord/ids.ts";
+import { channelIds, includesChannel } from "@wack/discord/ids.ts";
+import { botAccess } from "@wack/discord/staging.ts";
 import { z } from "zod";
 
 export const settings = z
   .object({
-    DISCORD_BOT_CLIENT_ID: discordId,
+    ...botAccess.shape,
     DISCORD_BOT_TOKEN: z.string().trim().min(1),
     REDIS_URL: z.url({ protocol: /^rediss?$/u }),
     DISCORD_CHANNEL_IDS: channelIds.default(["*"]),

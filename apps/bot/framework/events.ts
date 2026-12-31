@@ -4,6 +4,7 @@ import { addressed } from "@wack/discord/access.ts";
 import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { includesChannel } from "@wack/discord/ids.ts";
 import { guildId, organizerAudience } from "@wack/discord/members.ts";
+import { canUseBot } from "@wack/discord/staging.ts";
 import type { KnownError } from "@wack/io/errors.ts";
 import { Result } from "better-result";
 import {
@@ -222,6 +223,7 @@ function calendar(
       client.user.id !== deps.config.DISCORD_BOT_CLIENT_ID ||
       !handlers.length ||
       event.guildId !== guildId ||
+      !canUseBot(deps.config, user.id) ||
       user.bot
     )
       return;
@@ -260,6 +262,11 @@ function speaker(message: Message, context: EventContext) {
   };
 }
 
+/** The bot's own green markers can update Commit Overflow records. */
+function ownMarker({ emoji }: EventPayloads["reactionAdd"]["reaction"]) {
+  return emoji.id === "1054579874616066068" || (!emoji.id && emoji.name === "🟩");
+}
+
 /** Ignore other bots and verify visibility before routing each Discord event. */
 export function attachEventRouter(client: Client<true>, deps: RouterDeps): void {
   const { config, tasks } = deps;
@@ -284,6 +291,7 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
   }
   client.on(Events.MessageCreate, (message) => {
     if (message.author.bot || message.webhookId || message.guildId !== guildId) return;
+    if (!canUseBot(config, message.author.id)) return;
     scoped(message.channel, () =>
       runAll(registry.message, message, speaker(message, context), deps),
     );
@@ -301,6 +309,7 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
       const message = loaded.value;
       if (
         message.author.bot ||
+        !canUseBot(config, message.author.id) ||
         message.webhookId ||
         message.guildId !== guildId ||
         message.channelId !== updated.channelId ||
@@ -317,6 +326,7 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
   });
   client.on(Events.MessageDelete, (message) => {
     if (message.guildId !== guildId || message.author?.bot || message.webhookId) return;
+    if (!canUseBot(config, message.author?.id)) return;
     scoped(message.channel, () => runAll(registry.messageDelete, message, context, deps));
   });
 
@@ -325,15 +335,8 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
     (reaction: EventPayloads["reactionAdd"]["reaction"], user: ReactorLike) => {
       if (reaction.message.guildId !== guildId) return;
       const own = user.id === botUserId;
-      if (
-        own &&
-        !(
-          reaction.emoji.id === "1054579874616066068" ||
-          (!reaction.emoji.id && reaction.emoji.name === "🟩")
-        )
-      )
-        return;
-      if (!own && user.bot) return;
+      if (own && !ownMarker(reaction)) return;
+      if (!own && (user.bot || !canUseBot(config, user.id))) return;
       const bucket = own
         ? registry[kind].filter(
             (handler) =>
@@ -354,9 +357,11 @@ export function attachEventRouter(client: Client<true>, deps: RouterDeps): void 
   client.on(Events.MessageReactionRemove, reactionEvent("reactionRemove"));
   calendar(context, registry.scheduledEventUserAdd, deps);
   client.on(Events.ThreadCreate, (thread, created) => {
-    if (created) scoped(thread, () => runAll(registry.threadCreate, thread, context, deps));
+    if (created && canUseBot(config, thread.ownerId))
+      scoped(thread, () => runAll(registry.threadCreate, thread, context, deps));
   });
   client.on(Events.ThreadDelete, (thread) => {
+    if (!canUseBot(config, thread.ownerId)) return;
     scoped(thread, () => runAll(registry.threadDelete, thread, context, deps));
   });
 }

@@ -3,6 +3,7 @@
 import { discordId, includesChannel } from "@wack/discord/ids.ts";
 import { DISCORD_IDS } from "@wack/discord/index.ts";
 import { discordRead, guildId, recheckMember, type DiscordReader } from "@wack/discord/members.ts";
+import { canUseBot, stagingDenied } from "@wack/discord/staging.ts";
 import { Result } from "better-result";
 import {
   ChannelType,
@@ -110,7 +111,9 @@ export async function dispatchBadge(
     input.message.channelId !== input.channelId
   )
     return;
-  if (await ledger.cas("command:" + input.id, undefined, "claimed", 86_400)) await open(input);
+  if (!(await ledger.cas("command:" + input.id, undefined, "claimed", 86_400))) return;
+  if (canUseBot(config, input.user.id)) await open(input);
+  else await notice(input, stagingDenied);
 }
 /** Only registered commands may consume their interaction IDs. */
 export async function dispatch(
@@ -127,6 +130,10 @@ export async function dispatch(
   if (!command) return;
   if (!(await ledger.cas("command:" + input.id, undefined, "claimed", 86_400)) || !fresh(input))
     return;
+  if (!canUseBot(config, input.user.id)) {
+    await notice(input, stagingDenied);
+    return;
+  }
   // A private acknowledgement reserves the reply while Discord verifies current access.
   const role = requirement(input, command.builder.name);
   const deferred = input.isChatInputCommand() && role !== "member";

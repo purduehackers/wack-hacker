@@ -3,14 +3,15 @@
 import { expect, test } from "bun:test";
 
 import { DISCORD_IDS } from "@wack/discord/index.ts";
+import { stagingDenied } from "@wack/discord/staging.ts";
 import { Transient } from "@wack/io/errors.ts";
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import { ChannelType, MessageFlags, SlashCommandBuilder } from "discord.js";
 
 import { Ledger } from "../coordination.ts";
-import { dispatch } from "../framework/dispatch.ts";
-import type { Settings } from "../settings.ts";
+import { dispatch, dispatchBadge } from "../framework/dispatch.ts";
+import { settings, type Settings } from "../settings.ts";
 import { pilot } from "./fixture.ts";
 import { config, fixture } from "./interaction.ts";
 
@@ -18,6 +19,34 @@ const { owner, parent } = pilot;
 const peer = "100000000000000009";
 const admin = DISCORD_IDS.roles.ADMIN;
 const open: Settings = { ...config, ORGANIZER_CHANNEL_IDS: [] };
+
+test("Devver rejects unlisted admins privately and admits listed callers", async () => {
+  await using box = fixture();
+  const env = {
+    ...config,
+    DISCORD_CHANNEL_IDS: parent,
+    ORGANIZER_CHANNEL_IDS: parent,
+    VERCEL_TARGET_ENV: "staging",
+    STAGING_WHITELIST: peer,
+  };
+  const denied = settings.safeParse(env).data ?? panic("Invalid staging settings");
+  const input = box.entry("ping");
+  await box.run(input, denied);
+  await box.run(input, denied);
+  const button = box.entry("badge", { source: "button" });
+  if (!button.isButton()) return panic("Expected a badge button");
+  await dispatchBadge(button, denied, box.ledger, async () => {
+    box.calls.push("opened");
+  });
+  const refusal = { content: stagingDenied, flags: MessageFlags.Ephemeral };
+  expect(box.replies).toEqual([refusal, refusal]);
+  expect(box.calls).toEqual([]);
+  const listed =
+    settings.safeParse({ ...env, STAGING_WHITELIST: peer + ", " + owner }).data ??
+    panic("Invalid list");
+  await box.run(box.entry("ping"), listed);
+  expect(box.calls).toEqual(["ping"]);
+});
 
 test("public commands each run once, even on duplicate interactions", async () => {
   await using box = fixture();
