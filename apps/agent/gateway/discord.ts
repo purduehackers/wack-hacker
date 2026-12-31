@@ -1,4 +1,4 @@
-/** @fileoverview One daemon owns Discord. Only the requester controls a live Eve turn. */
+/** @fileoverview One daemon owns Discord. Controls keep the original task identity across retries. */
 
 import { access } from "@wack/discord/access.ts";
 import { DISCORD_IDS } from "@wack/discord/constants.ts";
@@ -54,6 +54,7 @@ import {
   pin,
   remember,
   withCorrection,
+  stopRequested,
   type Work,
   type Received,
   type Ready,
@@ -215,9 +216,19 @@ export class Discord {
     return Result.isOk(allowed) && allowed.value;
   }
 
-  async #status(job: Received, data: RequestData, live?: Running | Ready, competing = false) {
+  async #status(job: Received, data: RequestData, relevant: Work[], live?: Running) {
+    const target =
+      live ??
+      relevant.find((item): item is Ready => item.phase === "ready" && item.thread === job.channel);
+    const competing = relevant.some(
+      (item) =>
+        item !== target &&
+        (item.phase === "received"
+          ? item.channel === job.channel
+          : item.thread === job.channel && !!item.objective),
+    );
     const { text } = data;
-    const task = live ?? (await latest(this.#ledger, job.channel)).task;
+    const task = target ?? (await latest(this.#ledger, job.channel)).task;
     if (
       !task ||
       task.thread !== job.channel ||
@@ -235,7 +246,7 @@ export class Discord {
       return answer(job, "I can't verify a task here.");
     const progress = "progress" in task ? task.progress : undefined;
     const viewer = job.owner === task.owner ? "requester" : "public";
-    const snapshot = { ...task, done: !live, progress };
+    const snapshot = { ...task, done: !target, progress };
     const command = auditCommand(speaker, task, text, job.reference);
     if (command && !competing && (!task.branch || !job.branch || job.branch === task.branch)) {
       const result = await contact(this.#config, command);
@@ -252,14 +263,14 @@ export class Discord {
 
   async #change(job: Received, data: RequestData, stop: boolean, live?: Running) {
     const target = job.target;
-    if (live && job.owner !== live.owner) {
+    if (live && job.owner !== live.owner && !(stop && this.#subject(job, data).organizer)) {
       const suggestion = data.inputs[0];
       if (!stop && suggestion && job.branch)
         await this.#paths.record(suggestion, job.branch, { suggestion: true });
       return answer(
         job,
         stop
-          ? "Only the requester can stop this task."
+          ? "Only the requester or an organizer in this thread can stop this task."
           : "I'll leave that as a suggestion. The requester can confirm the change.",
       );
     }
@@ -270,7 +281,7 @@ export class Discord {
       (target.turn && live.turn !== target.turn) ||
       live.session !== target.session
     )
-      return answer(job, "I couldn't identify the original running turn. I left the task alone.");
+      return answer(job, "I can't find the original task running here.");
     const allowed = await this.#allowed(live);
     if (Result.isError(allowed) || !allowed.value)
       return answer(job, "I can't verify access to this task.");
@@ -304,7 +315,7 @@ export class Discord {
     const result = await contact(
       this.#config,
       stop
-        ? op
+        ? { ...op, actor: job.owner }
         : {
             ...op,
             action: "amend",
@@ -317,11 +328,14 @@ export class Discord {
     if (Result.isError(result) || !result.value.success) return "retry" as const;
     const receipt = result.value.data;
     if (stop) {
-      const accepted =
-        receipt.kind === "pending" && receipt.turn === op.turn && receipt.session === live.session;
-      if (accepted && receipt.progress?.phase === "cancellation-requested") {
+      const accepted = stopRequested(op, receipt);
+      if (accepted) {
         const row = (await this.#pending()).find((entry) => entry.job.source === live.source);
-        if (row?.job.phase === "running" && row.job.turn === op.turn)
+        if (
+          row?.job.phase === "running" &&
+          row.job.session === op.session &&
+          (!row.job.turn || row.job.turn === op.turn)
+        )
           await this.#ledger.replace(
             live.source,
             row.raw,
@@ -338,7 +352,7 @@ export class Discord {
       if (amended !== row.job)
         await this.#ledger.replace(live.source, row.raw, JSON.stringify(amended));
     }
-    return answer(job, "I saved that change for the next step.");
+    return answer(job, "I received your change.");
   }
 
   async #record(job: Received, data: RequestData) {
@@ -388,6 +402,11 @@ export class Discord {
     const current = workContext(active, subject);
     const decision = await route(data.text, undefined, {
       origin,
+      activeThreadTask:
+        !!active &&
+        active.parent === job.parent &&
+        active.thread === job.channel &&
+        job.channel !== job.parent,
       destination: subject,
       environment: {
         capabilities: grants,
@@ -411,7 +430,7 @@ export class Discord {
   async #work(
     job: Received,
     data: RequestData,
-    { title, inline }: Extract<Decision, { kind: "work" }>,
+    { title, inline, recap }: Extract<Decision, { kind: "work" }>,
     branch?: Branch,
     knowledge?: MemoryHit[],
   ) {
@@ -428,6 +447,7 @@ export class Discord {
       branch: job.branch,
       phase: "ready" as const,
       objective: title,
+      recap,
     };
     const subject = this.#subject(job, data);
     const here = async () => ({
@@ -476,8 +496,6 @@ export class Discord {
     const { text } = data;
     const action = control(text);
     void this.#track(this.#indicate(job));
-    if (job.ambiguous)
-      return answer(job, "Which conversation do you mean? Reply to the message I should use.");
     const pending = await this.#pending();
     if (!pending.some((entry) => entry.job.source === job.source)) return "retry" as const;
     const records = pending
@@ -488,7 +506,7 @@ export class Discord {
     const live = relevant.find(
       (item): item is Running => item.phase === "running" && item.thread === job.channel,
     );
-    if (action === "stop") return this.#change(job, data, true, live);
+    if (job.control === "stop" || action === "stop") return this.#change(job, data, true, live);
     if (
       job.branch &&
       records.some(
@@ -515,21 +533,9 @@ export class Discord {
       recallTask,
     ]);
     if (!(await this.#ledger.renew())) return "retry" as const;
-    if (decision.kind === "status") {
-      const target =
-        live ??
-        relevant.find(
-          (item): item is Ready => item.phase === "ready" && item.thread === job.channel,
-        );
-      const competing = relevant.some(
-        (item) =>
-          item !== target &&
-          (item.phase === "received"
-            ? item.channel === job.channel
-            : item.thread === job.channel && !!item.objective),
-      );
-      return this.#status(job, data, target, competing);
-    }
+    if (decision.kind === "status") return this.#status(job, data, relevant, live);
+    // Persist the decision so a retry after a lost receipt cannot turn it into a chat reply.
+    if (decision.kind === "stop") return { ...job, control: decision.kind };
     if (decision.kind === "amend") return this.#change(job, data, false, live);
     if (decision.kind === "silent") return "ignore" as const;
     if (decision.kind === "react") {
@@ -786,6 +792,7 @@ export class Discord {
     return contact(this.#config, {
       action: "start",
       origin: originOf(data),
+      recap: job.recap,
       source,
       owner,
       parent,

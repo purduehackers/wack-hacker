@@ -20,10 +20,13 @@ export function toolApproval(decision: ReturnType<typeof decide>) {
   return "denied";
 }
 
-export interface PendingProposal {
+/** A stored decision suffices for cancellation. Only an approval requires the full proposal. */
+export interface StoredReview {
   record: ActionRecord;
-  input: ActionRequest;
   check: Recheck;
+}
+export interface PendingProposal extends StoredReview {
+  input: ActionRequest;
   text: string;
 }
 

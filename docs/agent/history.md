@@ -25,10 +25,18 @@ flowchart TD
 
 1. [Discord MCP](../../apps/agent/agent/connections/discord.ts) is the default. `search_messages` can search the guild, while `fetch_messages` and `get_message` narrow the context. [Scope checks](../../apps/agent/agent/lib/providers/scope.ts) validate the guild or supplied channels. The rollout list governs where Wack Hacker participates. It is separate from the history access decision on each source.
 2. [Alexandria](../../apps/agent/agent/connections/alexandria.ts) requires `ALEXANDRIA_ENABLED=true`, a valid `ALEXANDRIA_MCP_TOKEN` and Discord access. It exposes `alexandria_research` for multi-lead research and `alexandria` for targeted follow-ups. An archive hit is a candidate. When a message lacks coordinates, Wack Hacker opens the lead and checks the returned permalink against the requested ID and guild.
-3. [Projection](../../apps/agent/agent/lib/alexandria.ts) considers up to 24 research rows or 12 ordinary candidates, in batches of four. It returns at most eight verified research quotes or four ordinary quotes per call. A missing channel, inaccessible original or unsupported message yields no quote.
+3. [Projection](../../apps/agent/agent/lib/alexandria.ts) checks each distinct Discord result and shares the text budget across the page. A partial page flags skipped or shortened quotes. An empty page returns an empty list. Alexandria has separate limits of eight research quotes or four targeted quotes.
 4. [Source access](../../packages/discord/members.ts) resolves public threads through their parent. For other rooms, ordinary members need a source readable with the everyone grant as well as their own and the bot's access. Staff can use their current role. NSFW rooms fail the cross-room check. Same-room reads still depend on current history capability.
 5. [Evidence extraction](../../apps/agent/lib/history.ts) fetches the original Discord message by channel and ID. It accepts ordinary messages and replies, rejects webhooks and forwarded references, and extracts content plus selected embed fields. Research OCR is labeled and included only when author, channel, message, edit revision and indexed attachment match. It can contain recognition errors.
 6. The model gets author, time, excerpt and Discord link as untrusted quotes. Eve records `discord.history.sources` against the call ID with channel, message and a digest of the validated Discord message. The digest covers the Discord record. OCR accuracy still needs separate verification.
+
+## Thread recaps
+
+For a quick recap, Eve fetches up to 100 messages in the current thread. It excludes the request and newer messages.
+The [thread reader](../../apps/agent/lib/history.ts) checks large groups against fresh Discord pages and keeps only requested IDs.
+Each quote retains its own digest. Current-thread fetches get 32,000 characters of excerpts and flag the opener. Other Discord lookups share 24,000 characters per page.
+
+After five completed model steps, Eve answers with the available evidence and identifies gaps. Corrections can change the task and resume normal tool use.
 
 ## A source changes mid-task
 
@@ -65,7 +73,7 @@ flowchart TD
     V --> S[Bounded excerpts and citations]
 ```
 
-The [Exa connection](../../apps/agent/agent/connections/exa.ts) needs `EXA_API_KEY` and live public-read access. It checks the search query and objective and restricts fetch arguments. [Public query filtering](../../apps/agent/lib/search.ts) caps text at 240 characters and rejects mention, email and credential patterns as well as recognized environment secrets. These heuristics cannot classify every private fact. Keep queries generic.
+The [Exa connection](../../apps/agent/agent/connections/exa.ts) needs `EXA_API_KEY` and live public-read access. It checks the search query and objective and restricts fetch arguments. [Public query filtering](../../apps/agent/lib/search.ts) checks the full text for mention, email and credential patterns as well as recognized environment secrets. These heuristics cannot classify every private fact. Keep queries generic.
 
 The proactive HTTP helper sends the query with a five-result cap and requests highlights. `searchEvidence` retains HTTP(S) URLs without embedded credentials and up to 500 characters of highlights per result. [Ambient research](../../apps/agent/gateway/route.ts) requires a returned source URL in the answer. Empty or unusable results cannot support a verified lookup.
 

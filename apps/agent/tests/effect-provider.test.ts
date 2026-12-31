@@ -15,7 +15,7 @@ import {
 import { perform, reconcile } from "../gateway/effect-provider.ts";
 import { guildId, organizerRole, projectServices } from "../lib/access.ts";
 import * as mcp from "../lib/discord-mcp.ts";
-import type { Effect } from "../lib/effects.ts";
+import { effect, type Effect } from "../lib/effects.ts";
 import { channelPolicy } from "../lib/policy.ts";
 import { bot, pilot, usePolicyFixture } from "./policy-fixture.ts";
 
@@ -145,6 +145,15 @@ async function fixture(channel = parent, botId = bot) {
     },
   };
 }
+
+test("announcement text preserves joined emoji and tabs but rejects directional overrides", () => {
+  const content = "Come build 🧑‍💻\t🏳️‍🌈";
+  expect(effect.safeParse({ kind: "announce", content }).data).toEqual({
+    kind: "announce",
+    content,
+  });
+  expect(effect.safeParse({ kind: "announce", content: "a\u202eb" }).success).toBe(false);
+});
 
 test("a single announcement is exact, quiet, bound to the parent and acknowledged by Discord", async () => {
   await using box = await fixture();

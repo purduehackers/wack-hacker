@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 
 import { MockLanguageModelV4 } from "ai/test";
 
+import { paint } from "../gateway/paint.ts";
 import { route, type Decision } from "../gateway/route.ts";
 
 function fixture(text: string, finish: "stop" | "length" = "stop") {
@@ -27,7 +28,7 @@ test("a playful greeting leaves room for an answer in the shared reasoning budge
   expect(await route("meowdy", model)).toEqual({ kind: "reply", text: "Meowdy!" });
   expect(model.doGenerateCalls).toHaveLength(1);
   expect(model.doGenerateCalls[0]).toMatchObject({ reasoning: "minimal", maxOutputTokens: 640 });
-  expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("just says hello");
+  expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("Wack Hacker");
 });
 
 test("a short follow-up can use the conversation instead of the bare-request prompt", async () => {
@@ -107,12 +108,48 @@ test("the router chooses inline answers even for comparisons and community quest
   }
 });
 
-test("a research follow-up reaches Eve even when the router drafts a disclaimer", async () => {
+test("research and file metadata leave the model's response intact", async () => {
+  for (const response of ["reply", "silent", "clarify", "react"] as const) {
+    const text = response === "react" ? "👀" : "It starts at 8.";
+    for (const attachments of [0, 1]) {
+      const model = fixture(
+        JSON.stringify({
+          intent: "research",
+          observation: "none",
+          tone: "serious",
+          response,
+          text,
+        }),
+      );
+      expect(
+        (
+          await route("What time did I say?", model, {
+            context: "Ray: It starts at 8.",
+            environment: { capabilities: [], attachments },
+          })
+        ).kind,
+      ).toBe(response);
+    }
+  }
+});
+
+test("literal mentions reach Discord with notifications disabled", async () => {
+  const text = "Compare @everyone, @here, @hereafter and <@100000000000000001>.";
   const model = fixture(
-    '{"intent":"research","observation":"none","tone":"serious","response":"reply","text":"I only know the current status."}',
+    JSON.stringify({
+      intent: "question",
+      observation: "none",
+      tone: "serious",
+      response: "reply",
+      text,
+    }),
   );
-  const context = "Wack: You're listed as a project lead.";
-  expect((await route("How long have I been doing that?", model, { context })).kind).toBe("work");
+  const decision = await route("Explain the syntax", model);
+  if (decision.kind !== "reply") return expect.unreachable("Expected an inline reply");
+  expect(paint(decision.text, "100000000000000002", true)).toMatchObject({
+    content: text,
+    allowedMentions: { parse: [], repliedUser: false },
+  });
 });
 
 test("a thread can have quick replies and a research request can stay here", async () => {
@@ -144,6 +181,70 @@ test("a thread can have quick replies and a research request can stay here", asy
   });
 });
 
+test("only work on a quick thread comparison uses the recap budget", async () => {
+  const origin = {
+    trigger: "mention" as const,
+    room: "thread" as const,
+    channel: "100000000000000003",
+    name: "Study guide",
+    localTime: "noon",
+    username: "ari",
+    discordRoles: [],
+  };
+  const prompt = "can u summarize this thread and compare the two projects?";
+  const response = (intent: string, choice: string) =>
+    fixture(
+      JSON.stringify({
+        intent,
+        response: choice,
+        tone: "playful",
+        observation: "none",
+        text: "Compare the projects",
+      }),
+    );
+  for (const choice of ["work", "work_here"]) {
+    const decision = await route(prompt, response("recap", choice), { origin });
+    expect(decision).toMatchObject({ kind: "work", recap: true });
+  }
+  expect((await route(prompt, response("recap", "reply"), { origin })).kind).toBe("reply");
+  expect(await route(prompt, response("research", "work"), { origin })).not.toHaveProperty("recap");
+  expect(
+    await route(prompt, response("recap", "work"), { origin: { ...origin, room: "channel" } }),
+  ).not.toHaveProperty("recap");
+  expect(
+    await route(prompt, response("recap", "work"), {
+      origin,
+      environment: { capabilities: [], attachments: 1 },
+    }),
+  ).toHaveProperty("recap");
+});
+
+test("a peer can ask about a running thread task without seeing its details", async () => {
+  for (const activeThreadTask of [true, false]) {
+    const model = fixture(
+      '{"intent":"social","observation":"none","tone":"playful","response":"status","text":""}',
+    );
+    expect(await route("whatchu doing man", model, { activeThreadTask })).toEqual({
+      kind: "status",
+    });
+    const system = model.doGenerateCalls[0]?.prompt[0];
+    expect(system?.content).not.toContain("whatchu doing");
+    expect(system?.role === "system" && system.content.includes("A task is running")).toBe(
+      activeThreadTask,
+    );
+  }
+});
+
+test("a peer's natural language stop discards the router's unverified acknowledgement", async () => {
+  const model = fixture(
+    '{"intent":"operational","observation":"none","tone":"serious","response":"stop","text":"Got it, stopping."}',
+  );
+  const text = "stop doing whatever you're doing";
+  expect(await route(text, model, { activeThreadTask: true })).toEqual({ kind: "stop" });
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt.at(-1))).toContain(text);
+  expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("Use stop");
+});
+
 test("the model can acknowledge, clarify or route a live task control", async () => {
   const reply = (response: string, text: string) =>
     fixture(
@@ -164,10 +265,8 @@ test("the model can acknowledge, clarify or route a live task control", async ()
 
 for (const invalid of [
   "{}",
-  '{"intent":"question","observation":"none","tone":"serious","response":"stop","text":"cancelled"}',
-  '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"@everyone"}',
+  '{"intent":"question","observation":"none","tone":"serious","response":"stop","text":"cancelled","turn":"another"}',
   '{"intent":"question","observation":"none","tone":"serious","response":"work","text":"Next steps","actor":"Ray"}',
-  '{"intent":"question","observation":"none","tone":"serious","response":"reply","text":"<@100000000000000001>"}',
 ])
   test("recovery / " + invalid, async () => {
     const model = fixture(invalid);

@@ -231,10 +231,13 @@ function progressPath() {
     at: 0,
     objective: "Check event times",
   };
-  const start = notice(job, 0);
+  assert.equal(notice(job, 0).kind, "quiet");
+  const admitted = advance(job, { kind: "pending", session: "session" });
+  assert.ok(admitted.phase === "running");
+  const start = notice(admitted, 0);
   assert.ok(start.kind === "announce");
   const running = advance(
-    { ...job, notices: start.state },
+    { ...admitted, notices: start.state },
     {
       kind: "pending",
       session: "session",
@@ -267,13 +270,21 @@ function progressPath() {
   assert.ok(update.kind === "announce" && update.text.includes("website"));
   const resumed = { ...running, notices: update.state };
   assert.equal(notice(resumed, 2 * now).kind, "quiet");
+  for (const state of ["started", "failed", "attempted"] as const) {
+    const progress = {
+      ...snapshot,
+      milestones: [{ activity: "cms" as const, state, at: 2 * now }],
+    };
+    assert.equal(notice({ ...resumed, progress }, 4 * now).kind, "quiet");
+    assert.equal(notice({ ...resumed, progress, recap: true }, 4 * now).kind, "quiet");
+  }
   const final = advance(resumed, { kind: "answer", text: "Friday" });
   assert.equal(final.phase, "paint");
   return via(
     [
       { phase: "idle" },
       { phase: "received" },
-      { phase: job.phase, reports: 1 },
+      { phase: job.phase, reports: 0 },
       { phase: running.phase, reports: 1 },
       { phase: running.phase, reports: 1 + update.state.sent.length },
       { phase: resumed.phase, lease: 2, reports: 2 },
@@ -307,18 +318,22 @@ export function controlPaths() {
       "Advance",
       "Advance",
     ),
-    via(
-      [
-        idle,
-        ...phases(work, "prepare", "pending"),
-        { phase: "running", correction: "stop", actor: 1, branch: 1 },
-        { phase: "paint", correction: "cancelled" },
-        { phase: "retired" },
-      ],
-      ...start,
-      "Pin",
-      "Stop",
-      "Advance",
+    ...[1, 3].map((actor) =>
+      via(
+        [
+          idle,
+          ...phases(work, "prepare", "pending"),
+          { phase: "running", correction: "stop", actor, branch: 1 },
+          { phase: "running", correction: "requested" },
+          { phase: "paint", correction: "cancelled" },
+          { phase: "retired" },
+        ],
+        ...start,
+        "Pin",
+        "Stop",
+        "Cancelled",
+        "Advance",
+      ),
     ),
     via([idle, ...phases(work, "prepare", "pending", "retire")], ...start, "LoseDestination"),
     correctionPath(),
@@ -401,10 +416,16 @@ function providerPaths() {
   return cases.map(([key, body, expected]) => {
     const op = remote.get(key);
     assert.ok(op);
-    const args = { send: true, id: "test" };
+    const args =
+      key === cloud
+        ? {
+            code: 'async () => cloudflare.request({"method":"POST","path":"/accounts/test/email/sending/send"})',
+          }
+        : { send: true, id: "test", to: ["one@example.org", "two@example.org"] };
     const proposal = operationRequest(op, scope, args, ids);
-    assert.equal(proposal.risk, "high-impact");
-    assert.ok(!mayDecide(proposal, scope.owner) && mayDecide(proposal, scope.source));
+    assert.equal(proposal.risk, "communication");
+    assert.ok(mayDecide(proposal, scope.owner));
+    assert.ok(!mayDecide(proposal, scope.source));
     const result = providerReceipt(op, body, args);
     assert.equal(
       result.status === "confirmed" ? result.providerReceipt.split(":")[1] : result.status,
@@ -422,7 +443,7 @@ function providerPaths() {
         ...state,
         risk: proposal.risk,
         policy: reviewer(proposal.risk),
-        approver: index >= 2 ? "peer" : "none",
+        approver: index < 2 ? "none" : "owner",
         receipt: index === 4 && result.status === "confirmed",
       })),
       "Evaluate",
@@ -435,7 +456,8 @@ function providerPaths() {
 /** Compare the live operation, persisted approval and actual responder against the modeled effect. */
 function approvalPaths() {
   const cases = [
-    ["discord__add_reaction", "write", "ask_requester"],
+    ["resend__send-email", "communication", "ask_requester"],
+    ["resend__send-broadcast", "communication", "ask_requester"],
     ["discord__delete_channel", "destructive", "ask_second_organizer"],
     ["discord__bulk_delete_messages", "destructive", "ask_second_admin"],
     ["linear__DeleteIssue", "destructive", "ask_second_organizer"],
@@ -489,6 +511,31 @@ function approvalPaths() {
   });
 }
 
+/** A crash after Cancel must resume with the same denial and zero sends. */
+function declinedBroadcast() {
+  const op = remote.get("resend__send-broadcast");
+  assert.ok(op);
+  const { risk } = operationRequest(op, scope, { broadcastId: "draft" }, ids);
+  const binding = { effect: "communication", risk, policy: reviewer(risk), sends: 0 };
+  const denied = phases(action, "submit", "reject").map((state, index) => ({
+    ...binding,
+    ...state,
+    approver: index === 2 ? "owner" : "none",
+  }));
+  const settled = denied.at(-1);
+  assert.ok(settled);
+  return via(
+    [
+      ...denied.slice(0, -1),
+      ...phases(resume, "crash", "denied").map(({ phase }) => ({ ...settled, resume: phase })),
+    ],
+    "Evaluate",
+    "Decline",
+    "Crash",
+    "Resume",
+  );
+}
+
 function verifyDiscordPolicy() {
   assert.ok(discordDestination(room, { channel_id: room.parent }));
   assert.ok(!discordDestination(room, { channel_id: room.thread, topic: "bypass" }));
@@ -525,7 +572,7 @@ function verifyDiscordPolicy() {
   assert.equal(operationRequest(edit, scope, { id: "1", title: "update" }, ids).risk, "write");
   assert.equal(
     operationRequest(edit, scope, { id: "1", data: { send: true } }, ids).risk,
-    "high-impact",
+    "communication",
   );
   assert.equal(operationRequest(bulk, scope, { channel_id: room.parent }, ids).risk, "high-impact");
   for (const kind of ["grant", "revoke"] as const) {
@@ -630,6 +677,7 @@ export function effectPaths() {
     lostAudience(),
     ...providerPaths(),
     ...approvalPaths(),
+    declinedBroadcast(),
   ];
 }
 

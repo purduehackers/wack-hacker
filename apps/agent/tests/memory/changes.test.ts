@@ -67,7 +67,7 @@ async function setup(cleanup: DisposableStack, request = statement) {
       request: { kind: "approval", prompt: "Memory change" },
     };
     const proposed = await memoryProposal(subject, entry, session.id, expiresAt);
-    if (proposed === "closed" || proposed === "unavailable" || !proposed.record)
+    if (proposed === "closed" || proposed === "unavailable" || !proposed.input)
       return panic("No card.");
     const op: Decision = {
       ...subject,

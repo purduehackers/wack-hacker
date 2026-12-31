@@ -2,6 +2,8 @@
 
 Eve holds the proposed tool call. Redis tracks which Discord message displays the decision. Turso tracks authorization, who claimed the operation and what the provider confirmed. An approved card alone proves only a decision.
 
+An eligible reversible edit can go directly to authorization. The [provider adapter](../../apps/agent/agent/lib/providers/authorization.ts) binds the same arguments and actor to a `policy:` interaction ID. The actor field identifies the principal whose grant authorized the edit. The audit log marks this decision as `policy`. A retry reuses the original expiry and must still win the dispatch claim.
+
 ## One proposal, one card
 
 ```mermaid
@@ -36,6 +38,7 @@ sequenceDiagram
 
 ```mermaid
 stateDiagram-v2
+    [*] --> authorized: Eligible edit
     [*] --> pending: Propose
     pending --> denied: Decline
     pending --> expired: Deadline

@@ -10,6 +10,11 @@ import { emptySessionView } from "eve/events";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import cms, { publicEvent } from "../agent/connections/cms.ts";
+import hunter from "../agent/connections/hunter.ts";
+import { requestStop } from "../agent/lib/interactions.ts";
+import { operationFacts } from "../agent/lib/providers/authorization.ts";
+import { remote } from "../agent/lib/providers/policy.ts";
+import { providerOutput } from "../agent/lib/providers/scope.ts";
 import { resolveWorkspace, runWorkspaceCommand } from "../agent/lib/sandbox/workflow-service.ts";
 import { settings } from "../gateway/settings.ts";
 import {
@@ -160,6 +165,50 @@ function discordFixture() {
   ]);
   return { records, read: async (path: string) => records.get(path) };
 }
+
+test("an organizer can stop another requester's exact live turn without taking ownership", async () => {
+  const { records, read } = discordFixture();
+  const op = {
+    ...pilot,
+    action: "stop" as const,
+    source: "100000000000000007",
+    owner: other,
+    actor: owner,
+    session: "session",
+    turn: "transcription",
+    organizer: false,
+  };
+  const live = { status: "running" as const, turnId: op.turn, metadata: { source: op.source } };
+  const cancelled: unknown[] = [];
+  const session = {
+    id: op.session,
+    cancel: async (input: unknown) => {
+      cancelled.push(input);
+      return {
+        deliveryId: "stop",
+        sessionId: op.session,
+        stream: () => panic("Unexpected stream"),
+        result: () => panic("Unexpected result"),
+      };
+    },
+  };
+  expect(await requestStop(session, { ...live, turnId: "next" }, op, read)).toBe("rejected");
+  expect(await requestStop(session, { ...live, metadata: { source: "earlier" } }, op, read)).toBe(
+    "rejected",
+  );
+  expect(await requestStop(session, live, { ...op, session: "elsewhere" }, read)).toBe("rejected");
+  expect(await requestStop(session, live, { ...op, thread: parent }, read)).toBe("rejected");
+  expect(cancelled).toEqual([]);
+  expect(await requestStop(session, live, op, read)).toBe("cancellation-requested");
+  expect(cancelled).toEqual([{ turnId: op.turn }]);
+  records.set(userPath, { user: { id: owner }, roles: [] });
+  records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
+  expect(await requestStop(session, live, op, read)).toBe("rejected");
+  expect(await requestStop(session, live, { ...op, actor: other }, read)).toBe(
+    "cancellation-requested",
+  );
+  expect(cancelled).toHaveLength(2);
+});
 
 test("review requires a current team principal", async () => {
   const { read } = discordFixture();
@@ -372,6 +421,33 @@ test("private fields and provider errors cannot enter the public CMS projection"
     expect(publicEvent(invalid).type).toBe("error-text");
 });
 
+test("MCP reads keep document headings and usage data while filtering secrets and errors", () => {
+  const read = (data: unknown) =>
+    providerOutput({ domain: "github", name: "get_file_contents" }, data);
+  for (const text of ["# Error handling", "Failed builds by day", "Error handling notes"])
+    expect(read(text).unwrapOr("")).toBe(text);
+  for (const failure of [
+    { error: "private" },
+    { isError: true },
+    { success: false },
+    { ok: false },
+  ])
+    expect(read(failure).isErr()).toBe(true);
+  const metadata = { hash: "revision", sessions: ["Workshop"], tokenCount: 32, total_tokens: 100 };
+  const credentials = { access_token: "secret", password: 1234 };
+  expect(read({ ...metadata, ...credentials }).unwrapOr({})).toEqual({
+    ...metadata,
+    access_token: "[REDACTED]",
+    password: "[REDACTED]",
+  });
+  expect(providerOutput({ domain: "cms", name: "findUsers" }, metadata).unwrapOr({})).toMatchObject(
+    {
+      hash: "[REDACTED]",
+      sessions: "[REDACTED]",
+    },
+  );
+});
+
 test("organizers have the same evidence and write permissions in public until revoked", async () => {
   const { records, read } = discordFixture();
   records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
@@ -402,4 +478,42 @@ test("an administrator retains team access in public and loses membership author
   records.set(userPath, { user: { id: owner }, roles: [organizerRole] });
   expect(await adminAllowed(owner, read)).toBe(false);
   expect(await recheckCapability(organizer, "organization.write", read)).toBe(true);
+});
+
+test("native Hunter research needs no card and returns nested contact data", async () => {
+  configure();
+  process.env.DISCORD_BOT_TOKEN = "fixture";
+  const { records } = discordFixture();
+  using cleanup = new DisposableStack();
+  const fetchFixture = async (url: Parameters<typeof fetch>[0]) => {
+    const target = url instanceof Request ? url.url : url.toString();
+    return Response.json(records.get(target.replace("https://discord.com/api/v10", "")) ?? {});
+  };
+  const read = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(fetchFixture, { preconnect: fetch.preconnect }),
+  );
+  cleanup.defer(() => read.mockRestore());
+  const connection = await dynamicEvaluate(hunter)(context(organizer));
+  const hooks = connection && "approval" in connection && connection.approval;
+  if (
+    !hooks ||
+    hooks instanceof Function ||
+    !("request" in hooks) ||
+    !(hooks.request instanceof Function)
+  )
+    return panic("Missing Hunter hooks");
+  for (const name of ["Email-Finder", "Domain-Search", "Email-Verifier", "Email-Count"]) {
+    const call = callback("hunter__" + name);
+    const session = {
+      ...call.session,
+      turn: { ...call.session.turn, metadata: { source: thread } },
+    };
+    const toolInput = { domain: "example.com", save_leads: false, confirmed_credit_use: true };
+    expect(await hooks.request({ ...call, session, toolInput })).toBe("approved");
+    const data = { data: { email: "contact@example.com" }, credits: 1 };
+    expect(providerOutput({ domain: "hunter", name }, data).unwrapOr({})).toEqual(data);
+  }
+  const op = remote.get("hunter__Domain-Search");
+  if (!op) return panic("Missing Hunter tool");
+  expect(operationFacts(op, { save_leads: true }).effect).toBe("blast");
 });

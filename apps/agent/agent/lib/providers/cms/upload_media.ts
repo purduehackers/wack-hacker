@@ -10,7 +10,7 @@ const UPLOAD_FETCH_TIMEOUT_MS = 15_000;
 export const upload_media = defineTool({
   description:
     "Upload an image from a public URL to the CMS media library. Fetches the URL, then posts to Payload's media collection with the given alt text. Returns the created media record (including its new `id` and `url`).",
-  access: { risk: "write" },
+  access: { risk: "edit" },
   requires: "PAYLOAD_CMS_API_KEY",
   input: z.strictObject({
     url: z

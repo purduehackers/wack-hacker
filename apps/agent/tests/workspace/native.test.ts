@@ -98,9 +98,7 @@ async function fixture() {
   const gets: Parameters<Provider["get"]>[0][] = [];
   const session: Session = {
     routes: [],
-    networkPolicy: "deny-all",
-    timeout: 60_000,
-    async update() {},
+    timeout: 300_000,
     async readFileToBuffer() {
       return Buffer.from("image");
     },
@@ -120,14 +118,15 @@ async function fixture() {
     tags: { audience: pilot.parent },
     currentSnapshotId: "snapshot",
     sourceSnapshotId: "snapshot",
-    timeout: 60_000,
+    timeout: 300_000,
     credentials: undefined,
     mounts: undefined,
     networkId: undefined,
-    networkPolicy: "deny-all",
+    networkPolicy: "allow-all",
     currentSession: () => session,
-    async update() {
-      session.routes = [];
+    async update(options) {
+      if (options.ports) session.routes = [];
+      Object.assign(box, options);
     },
   };
   const sdk: Provider = {
@@ -204,7 +203,7 @@ test("a native file reaches only its authorized Discord answer with the same has
   ).toBe("unavailable");
 });
 
-test("disposable commands always start clean, offline VMs and cannot replay", async () => {
+test("disposable commands get internet access without credentials or repeated execution", async () => {
   const services = await fixture();
   const ctx = caller("call", actor);
   expect(await runNative(scratch, ctx, services)).toEqual({
@@ -223,7 +222,8 @@ test("disposable commands always start clean, offline VMs and cannot replay", as
   for (const options of services.creates) {
     expect(options).toMatchObject({
       persistent: false,
-      networkPolicy: "deny-all",
+      networkPolicy: "allow-all",
+      timeout: 300_000,
       ports: [],
       resources: { vcpus: 1 },
     });
@@ -233,7 +233,7 @@ test("disposable commands always start clean, offline VMs and cannot replay", as
   expect(services.calls[0]).not.toHaveProperty("cwd");
   expect(services.calls[0]).toMatchObject({
     sudo: false,
-    timeoutMs: 20_000,
+    timeoutMs: 240_000,
   });
   expect(services.stops).toHaveLength(2);
   const rows = await services.db.execute("SELECT * FROM native_operations");
@@ -263,7 +263,7 @@ test("the computer follows the organizer, public and steered callers stay isolat
   expect((await runNative(list, ctx, services)).status).toBe("completed");
 });
 
-test("a named machine boots once and resumes only under the original policy", async () => {
+test("a named machine boots once with internet access and resumes its own snapshot", async () => {
   const services = await fixture();
   const first = mock(services.sdk.get.bind(services.sdk));
   services.sdk.get = first;
@@ -272,7 +272,7 @@ test("a named machine boots once and resumes only under the original policy", as
     name,
     persistent: true,
     tags: { audience: pilot.parent },
-    networkPolicy: "deny-all",
+    networkPolicy: "allow-all",
     keepLastSnapshots: { count: 1 },
   });
   expect((await runNative(list, caller("second"), services)).status).toBe("completed");
@@ -283,10 +283,29 @@ test("a named machine boots once and resumes only under the original policy", as
   expect((await runNative(list, caller("lost"), services)).status).toBe("unavailable");
   first.mockRejectedValueOnce({ response: { status: 404 } });
   expect((await runNative(list, caller("missing"), services)).status).toBe("unavailable");
-  services.sdk.get = async () => ({ ...services.box, networkPolicy: "allow-all" });
+  services.sdk.get = async () => ({ ...services.box, networkId: "other" });
   expect((await runNative(list, caller("drift"), services)).status).toBe("unavailable");
   expect(services.creates).toHaveLength(1);
   expect(services.stops).toHaveLength(2);
+});
+
+test("an existing organizer computer drops the old outbound rules before resume", async () => {
+  const services = await fixture();
+  expect((await runNative(list, caller(), services)).status).toBe("completed");
+  const update = mock(services.box.update.bind(services.box));
+  services.box.update = update;
+  const get = services.sdk.get.bind(services.sdk);
+  services.sdk.get = async (options) => {
+    if (options.resume) expect(services.box.networkPolicy).toBe("allow-all");
+    return get(options);
+  };
+  for (const networkPolicy of ["deny-all", { allow: ["pypi.org"] }]) {
+    Object.assign(services.box, { networkPolicy });
+    expect((await runNative(list, caller(crypto.randomUUID()), services)).status).toBe("completed");
+  }
+  expect((await runNative(list, caller("unchanged"), services)).status).toBe("completed");
+  expect(update).toHaveBeenCalledTimes(2);
+  expect(services.creates).toHaveLength(1);
 });
 
 test("resuming a named machine closes provider-added ports before running any commands", async () => {

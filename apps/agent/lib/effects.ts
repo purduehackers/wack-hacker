@@ -7,7 +7,11 @@ import type { ActionRecord, ActionRequest, settlement } from "./approvals.ts";
 import { approvalNote, actionRisk, allowedRole, decide, discordId } from "./policy.ts";
 import type { Subject } from "./wire.ts";
 
-const text = z.string().refine((value) => !/[\p{Cc}\p{Cf}]/u.test(value.replaceAll("\n", "")));
+const text = z
+  .string()
+  .refine(
+    (value) => !/[\p{Cc}\p{Bidi_Control}]/u.test(value.replaceAll("\n", "").replaceAll("\t", "")),
+  );
 export const effect = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("announce"),

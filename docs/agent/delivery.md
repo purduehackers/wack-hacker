@@ -62,7 +62,8 @@ The job age limit is 30 minutes for received and ready, 150 minutes for running 
 
 ```mermaid
 flowchart TD
-    R[Ready objective] --> A[Initial acknowledgement]
+    R[Ready objective] --> T[Eve admits the job]
+    T --> A[Initial acknowledgement]
     E[Eve calls and completed runs] --> P[Project bounded milestones]
     P --> G{Running, unblocked and interval elapsed?}
     G -->|Yes| N[Select one new verified or qualified update]
@@ -73,14 +74,14 @@ flowchart TD
     P --> S[Viewer-specific status on request]
 ```
 
-- Typing is a transient signal, throttled to eight seconds per source and destination. The ready acknowledgement describes intent before the first tool result.
+- Typing is a transient signal, throttled to eight seconds per source and destination. The gateway waits for Eve to admit the job before it announces the objective. Queued follow-ups stay quiet.
 - [Eve progress](../../apps/agent/agent/lib/progress.ts) classifies calls by adapter and validates their outputs. A successful HTTP exchange alone is insufficient. For example, a web call without usable evidence can be `attempted`. An interrupted write can be `unknown`. The [wire projection](../../apps/agent/lib/progress.ts) holds up to 12 milestones and nine file summaries.
-- [Notice selection](../../apps/agent/gateway/progress.ts) waits at least 12 seconds between updates, skips blocked work, prefers staged files and confirmed lookups, and can give one generic check-in after 30 quiet seconds. Sent categories are recorded before the optional post. Losing an update is possible. Repeated polls do not replay it.
+- [Notice selection](../../apps/agent/gateway/progress.ts) waits at least 12 seconds between updates and skips blocked work. It prefers staged files and confirmed lookups. Ordinary work can name a lookup in progress. Internal commands and unsuccessful attempts stay out of the chat. After 30 quiet seconds a generic check-in can fill that slot. Thread recaps get at most one update after the acknowledgement. The gateway records sent categories before the optional post. Losing an update is possible. Repeated polls do not replay it.
 
 ## Committing the final reply
 
 1. Load any eligible staged embeds and [verified files](files.md). Check destination and requester again. Refresh organizer access after file downloads. Recheck [history](history.md) and [memory](memory.md) references. A failed verification before sending can replace the result with a safe explanation. After a possible send the outcome becomes uncertain.
-2. Persist `attempt` before the network write. [paint](../../apps/agent/gateway/paint.ts) strips recognized internal receipt strings, disables mentions, enforces the source nonce and references the original message only in the same room. Over 2,000 characters, it attaches the full text as `wack.md`.
+2. Persist `attempt` before the network write. [paint](../../apps/agent/gateway/paint.ts) strips recognized internal receipt strings, disables mentions, enforces the source nonce and references the original message only in the same room. Over 2,000 characters, it shows the opening paragraph if it fits and attaches the full text as `wack.md`.
 3. If Discord acknowledged a post but Redis missed completion, the same nonce can be retried within the [90-second window](../../packages/discord/nonce.ts). The window starts at the first attempt. An expired attempt needs a Discord check before any manual resend.
 4. Record a reply edge, keep the latest task summary for 30 minutes and finish as delivered. An eligible final Eve reply also gets a seven-day feedback binding. Reaction adds are deduplicated per message, user and emoji. A standard ✅ can ask Eve to finish the latest idle session after a fresh access check. A different actor needs review privileges.
 

@@ -12,7 +12,7 @@ const checking = new Map<string, string>([
 
 const join = new Intl.ListFormat("en");
 
-function milestone(progress: Progress, since: number, sent: string[], now: number) {
+function milestone(progress: Progress, since: number, sent: string[], now: number, recap: boolean) {
   const files = progress.artifacts;
   if (files?.length && !sent.includes("files")) {
     const format = files[0]?.name.split(".").at(-1)?.toUpperCase();
@@ -30,36 +30,33 @@ function milestone(progress: Progress, since: number, sent: string[], now: numbe
       keys: sources.map(([key]) => key),
       text: "I checked " + join.format(sources.map(([, label]) => label)) + ".",
     };
+  const quiet = { keys: [], text: "" };
+  if (sent.includes("waiting")) return quiet;
+  const keys = ["waiting"];
   if (
-    latest &&
-    facts.includes(latest) &&
-    (latest.activity === "native" || latest.activity === "workspace")
-  )
-    return {
-      keys: ["workspace", "native"],
-      text: "The last workspace step finished. I'm still working on the rest.",
-    };
-  const active = latest?.state === "started" && checking.get(latest.activity);
-  if (active && !sent.includes("checking"))
-    return { keys: ["checking"], text: "I'm checking " + active + "." };
-  if (latest?.state === "started" && latest.activity === "native" && !sent.includes("computer"))
-    return { keys: ["computer"], text: "The command is still running on my computer." };
-  if (latest?.state === "attempted" && latest.activity === "web" && !sent.includes("search"))
-    return {
-      keys: ["search"],
-      text: "I've tried a web search. I don't have a verified answer yet.",
-    };
-  if (latest?.state === "failed" && latest.at > since && !sent.includes("failure"))
-    return { keys: ["failure"], text: "I hit a snag on that step. I'm still working on it." };
-  if (now - since >= 30_000 && !sent.includes("waiting"))
-    return { keys: ["waiting"], text: "This is taking a bit. I'm still on it." };
-  return { keys: [], text: "" };
+    !recap &&
+    latest?.state === "started" &&
+    latest.at > since &&
+    !sent.includes(latest.activity)
+  ) {
+    const label = checking.get(latest.activity);
+    if (label) return { keys, text: "I'm checking " + label + "." };
+  }
+  if (now - since >= 30_000 && (!latest || latest.at <= since))
+    return { keys, text: "This is taking a bit. I'm still on it." };
+  return quiet;
 }
 
-/** Use one quiet check-in during a long gap. Skip repeated polls and retries. */
+/** Wait for Eve to admit the job. A queued follow-up may never run. */
 export function notice(job: Ready | Running, now: number) {
   const quiet = { kind: "quiet" } as const;
-  if (job.phase === "ready" && !job.notices) {
+  if (
+    job.phase === "ready" ||
+    job.progress?.blocked ||
+    (job.progress && job.progress.phase !== "running")
+  )
+    return quiet;
+  if (!job.notices) {
     const title = job.objective;
     const text =
       title && title !== "Project discussion"
@@ -67,16 +64,10 @@ export function notice(job: Ready | Running, now: number) {
         : "I'm on it.";
     return { kind: "announce" as const, text, state: { at: now, sent: [] } };
   }
-  if (
-    job.phase !== "running" ||
-    !job.turn ||
-    job.progress?.phase !== "running" ||
-    job.progress.blocked
-  )
-    return quiet;
-  const { at, sent } = job.notices ?? { at: job.at, sent: [] };
-  if (now - at < 12_000) return quiet;
-  const update = milestone(job.progress, at, sent, now);
+  if (!job.turn || !job.progress) return quiet;
+  const { at, sent } = job.notices;
+  if (now - at < 12_000 || (job.recap && sent.length)) return quiet;
+  const update = milestone(job.progress, at, sent, now, !!job.recap);
   if (!update.keys.length) return quiet;
   return {
     kind: "announce" as const,

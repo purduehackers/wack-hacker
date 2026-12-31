@@ -20,6 +20,8 @@ export function usePolicyFixture() {
     WACK_CHANNEL_POLICY: "{}",
     CMS_MCP_URL: "https://cms.example.org",
     CMS_MCP_TOKEN: "fixture",
+    HUNTER_API_KEY: "fixture",
+    RESEND_API_KEY: "fixture",
   };
   const previous = Object.keys(isolated).map((key) => [key, process.env[key]] as const);
   beforeEach(() => {

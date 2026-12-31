@@ -68,14 +68,19 @@ test("website and Discord listings use independent credentials", async () => {
   expect(await website(ctx)).not.toBe(wireNull);
 });
 
-test("the public MCP projection drops restricted events, location, mentions and descriptions", () => {
+test("the public MCP projection keeps full public titles and omits restricted events and metadata", () => {
   const result = publicCalendar(
     {
       events: [
-        { ...listing, id: pilot.parent, scheduled_start_time: "2027-01-17T01:00:00.000Z" },
         {
           ...listing,
-          name: "Hack Night 7.13 @everyone",
+          id: pilot.parent,
+          name: "Demo Day",
+          scheduled_start_time: "2027-01-17T01:00:00.000Z",
+        },
+        {
+          ...listing,
+          name: "Hack Night 7.13 • Build a bot",
           creator: { id: pilot.owner },
           entity_metadata: { location: "private" },
           description: "private",
@@ -93,7 +98,18 @@ test("the public MCP projection drops restricted events, location, mentions and 
     },
     now,
   );
-  expect(result).toEqual({ events: [{ ...event, source }] });
+  expect(result).toEqual({
+    events: [
+      {
+        ...event,
+        id: pilot.parent,
+        name: "Demo Day",
+        scheduled_start_time: "2027-01-17T01:00:00.000Z",
+        source: "https://discord.com/events/" + guildId + "/" + pilot.parent,
+      },
+      { ...event, name: "Hack Night 7.13 • Build a bot", source },
+    ],
+  });
   expect(discordEventReceipt.safeParse(result).success).toBe(true);
   for (const forged of [
     { ...event, source: "wrong" },
@@ -110,7 +126,7 @@ test("distinguish an empty calendar from missing, malformed or foreign MCP resul
         events: [
           { ...listing, channel_id: pilot.parent },
           { ...listing, status: 2 },
-          { ...listing, name: "private" },
+          { ...listing, status: 4 },
         ],
       },
       now,

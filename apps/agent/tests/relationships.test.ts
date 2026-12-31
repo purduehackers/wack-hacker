@@ -52,89 +52,25 @@ test("five simultaneous topics survive a restart without stashing raw messages",
   expect([...state.values()].join("")).not.toMatch(/workshop|How many/u);
 });
 
-test("two topics from one speaker require clarification unless the topic or reply is clear", async () => {
+test("an explicit reference selects a task and a new mention leaves competing tasks alone", async () => {
   const { graph } = room();
   await question(graph, "synth");
   await question(graph, "pcb");
-  expect(await graph.resolve(ask("msg", "turn that into a plan"))).toEqual({ kind: "ambiguous" });
-  expect(await graph.resolve(ask("msg", "can you do it for me?"))).toEqual({ kind: "ambiguous" });
-  expect(await graph.resolve(ask("msg", "the synth one"))).toMatchObject({
-    kind: "match",
-    reason: "continuity",
-    branch: { id: "synth" },
-  });
-  expect(
-    await graph.resolve({ ...ask("msg", "the synth one"), reference: "pcb-bot" }),
-  ).toMatchObject({ kind: "match", reason: "reference", branch: { id: "pcb" } });
-  expect(await graph.resolve({ ...ask("msg", "30"), direct: false })).toEqual({ kind: "ignore" });
-  expect(await graph.resolve(ask("msg", "when is the next Hack Night?"))).toEqual({ kind: "new" });
-});
-
-test("a pending question breaks a tie without overriding an explicit topic or message", async () => {
-  const { graph } = room();
-  await graph.record(ask("synth", "synth workshop"), "synth");
-  await question(graph, "pcb");
-  const follow = ask("next", "can you do it for me?");
-  expect(await graph.resolve(follow)).toMatchObject({
-    kind: "match",
-    reason: "expected",
-    branch: { id: "pcb" },
-  });
-  expect(await graph.resolve({ ...follow, text: "the synth one" })).toMatchObject({
-    kind: "match",
-    branch: { id: "synth" },
-  });
-  expect(await graph.resolve({ ...follow, reference: "synth" })).toMatchObject({
-    kind: "match",
-    reason: "reference",
-    branch: { id: "synth" },
-  });
-  expect(await graph.resolve({ ...follow, owner: "alex" })).toEqual({ kind: "new" });
-  expect(await graph.resolve({ ...follow, direct: false })).toEqual({ kind: "ignore" });
-});
-
-test("recent replies to this speaker break a tie, even if someone else spoke last", async () => {
-  const { graph } = room();
-  const follow = ask("next", "make it shorter");
-  const now = follow.at;
-  for (const [id, offset] of [
-    ["intro", 30_000],
-    ["draft", 7000],
-  ] as const) {
-    await graph.record({ ...ask(id, id), at: now - offset - 500 }, id);
-    await graph.record(
-      { ...ask(id + "-bot", "Here.", "bot"), reference: id, at: now - offset },
-      id,
-      { bot: true },
-    );
+  for (const text of [
+    "turn that into a plan",
+    "the synth one",
+    "can you do it for me?",
+    "when is the next Hack Night?",
+  ]) {
+    const mention = ask("msg", text);
+    expect(await graph.resolve(mention)).toEqual({ kind: "new" });
+    expect(await graph.resolve({ ...mention, direct: false })).toEqual({ kind: "ignore" });
+    expect(await graph.resolve({ ...mention, reference: "pcb-bot" })).toMatchObject({
+      kind: "match",
+      reason: "reference",
+      branch: { id: "pcb" },
+    });
   }
-  await graph.record({ ...ask("other", "more", "alex"), at: now - 1000 }, "intro");
-  await graph.record(
-    { ...ask("other-bot", "OK", "bot"), reference: "other", at: now - 500 },
-    "intro",
-    { bot: true },
-  );
-  expect(await graph.resolve(follow)).toMatchObject({ kind: "match", branch: { id: "draft" } });
-  expect(await graph.resolve({ ...follow, at: now + 68_000 })).toEqual({ kind: "new" });
-});
-
-test("a delayed mention can consult chat without binding to an old task by the word now", async () => {
-  const { graph } = room();
-  const next = ask("next", "do you get it now");
-  const at = next.at - 10 * 60_000;
-  await graph.record({ ...ask("hello", "are you smarter now?"), at: at - 60_000 }, "hello");
-  await graph.record({ ...ask("art", "help me draw a butterfly"), at }, "art");
-  await graph.record(
-    { ...ask("guide", "Step by step?", "bot"), at: at + 1000, reference: "art" },
-    "art",
-    { bot: true, question: true },
-  );
-  expect(await graph.resolve(next)).toEqual({ kind: "new" });
-  expect(await graph.resolve({ ...next, direct: false })).toEqual({ kind: "ignore" });
-  expect(await graph.resolve({ ...next, text: "the butterfly one" })).toMatchObject({
-    kind: "match",
-    branch: { id: "art" },
-  });
 });
 
 test("only the intended speaker gets 75 seconds to answer a question without a ping", async () => {
@@ -147,40 +83,39 @@ test("only the intended speaker gets 75 seconds to answer a question without a p
     reason: "expected",
   });
   expect(await graph.resolve({ ...reply, at: until })).toEqual({ kind: "ignore" });
-  expect(await graph.resolve({ ...reply, owner: "alex" })).toMatchObject({
-    kind: "match",
-    reason: "continuity",
-  });
-  expect(await graph.resolve({ ...reply, text: "yes" })).toEqual({ kind: "ignore" });
+  expect(await graph.resolve({ ...reply, owner: "alex" })).toEqual({ kind: "ignore" });
+  for (const text of [
+    "Friday",
+    "probably Friday",
+    "at 6 pm",
+    "18:00",
+    "yes",
+    "金曜日",
+    "`main`",
+    "/src",
+    "> Friday",
+  ]) {
+    expect(await graph.resolve({ ...reply, text })).toMatchObject({
+      kind: "match",
+      reason: "expected",
+    });
+  }
   expect(await graph.resolve({ ...reply, reference: "unknown" })).toEqual({ kind: "ignore" });
   await graph.record(reply, "synth");
   expect(await graph.resolve({ ...reply, source: "another" })).toEqual({ kind: "ignore" });
 });
 
-test("contributions can supply estimates to one open discussion without addressing Wack", async () => {
+test("unaddressed bystanders cannot take over an open question with a number", async () => {
   const { graph } = room();
   await question(graph, "synth");
-  const alex = { ...ask("a", "probably 30", "alex"), direct: false };
-  const sam = { ...ask("b", "15 irons", "sam"), direct: false };
-  for (const message of [alex, sam]) {
-    const result = await graph.resolve(message);
-    expect(result).toMatchObject({ kind: "match", reason: "continuity", branch: { id: "synth" } });
-    if (result.kind === "match") await graph.record(message, result.branch.id);
+  for (const text of ["probably 30", "15 irons", "yes"]) {
+    expect(await graph.resolve({ ...ask("a", text, "alex"), direct: false })).toEqual({
+      kind: "ignore",
+    });
   }
-  expect(
-    await graph.resolve({ ...ask("c", "when is the next Hack Night?", "alex"), direct: false }),
-  ).toEqual({ kind: "ignore" });
-  expect(await graph.resolve({ ...ask("d", "yes", "sam"), direct: false })).toEqual({
-    kind: "ignore",
-  });
   await question(graph, "pcb");
   expect(await graph.resolve({ ...ask("e", "40 people", "morgan"), direct: false })).toEqual({
     kind: "ignore",
-  });
-  expect(await graph.resolve(ask("f", "turn that synth workshop into a plan"))).toMatchObject({
-    kind: "match",
-    reason: "continuity",
-    branch: { id: "synth" },
   });
 });
 
@@ -195,7 +130,7 @@ test("three people can contribute on one path and each source increments its rev
   await graph.record(sam, "synth");
   const branch = await restart().get(parent, "synth");
   expect(branch?.revision).toBe(4);
-  expect(branch?.participants.toSorted()).toEqual(["alex", "ray", "sam"]);
+  expect(branch?.refs.map((item) => item.owner)).toEqual(["ray", "bot", "alex", "sam"]);
   expect(branch?.expected).toBe("ray");
   expect(branch?.refs.map((ref) => ref.source)).toEqual(["synth", "synth-bot", "a", "b"]);
   await graph.record({ ...ask("q", "How many spare?", "bot"), reference: "b" }, "synth", {

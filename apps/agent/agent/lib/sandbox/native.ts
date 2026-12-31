@@ -111,7 +111,7 @@ export async function runNative(
   )
     return denied;
   const target = task.kind === "run" ? undefined : organizerComputer(auth);
-  const signal = AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(target ? 270_000 : 45_000)]);
+  const signal = AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(270_000)]);
   const authorize = async () =>
     !signal.aborted &&
     permitted(task, auth, target) &&

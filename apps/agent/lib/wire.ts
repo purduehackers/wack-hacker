@@ -42,6 +42,8 @@ const active = subject.extend({
   session: z.string().min(1).max(256),
   turn: z.string().min(1).max(256),
 });
+const stop = active.extend({ action: z.literal("stop"), actor: snowflake.optional() });
+export type Stop = z.output<typeof stop>;
 export const amendment = active.extend({
   action: z.literal("amend"),
   actor: snowflake,
@@ -58,7 +60,7 @@ export type Corrections = z.output<typeof corrections>;
 /** All action details stay in the server record. The button carries only its opaque identifier. */
 export const approval = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/u),
-  text: z.string().min(1).max(5000),
+  text: z.string().min(1).max(100_000),
   review,
   capability: z.enum(["organization.write", "public.create"]).optional(),
   dispatch: effect.optional(),
@@ -105,6 +107,7 @@ export type Audited = z.output<typeof audited>;
 export const operation = z.discriminatedUnion("action", [
   subject.extend({
     action: z.literal("start"),
+    recap: z.literal(true).optional(),
     origin: origin.optional(),
     text: z.string().min(1).max(6000),
     singleSource: z.boolean().optional(),
@@ -113,7 +116,7 @@ export const operation = z.discriminatedUnion("action", [
     files: z.array(file).max(120).optional(),
   }),
   subject.extend({ action: z.literal("read"), session: z.string().min(1).max(256) }),
-  active.extend({ action: z.literal("stop") }),
+  stop,
   active.extend({ action: z.literal("finish") }),
   amendment,
   decision,

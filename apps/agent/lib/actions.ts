@@ -49,6 +49,7 @@ const columns = `id, session_id AS sessionId, turn_id AS turnId, call_id AS call
 
 const registered: readonly ActionRule[] = [
   { provider: "integration", tool: "integrations", risk: "write" },
+  { provider: "integration", tool: "integrations", risk: "communication" },
   { provider: "integration", tool: "integrations", risk: "high-impact" },
   { provider: "memory", tool: "review_memory", risk: "write" },
   { provider: "reminders", tool: "reminder", risk: "communication" },
@@ -74,7 +75,7 @@ function decision(outcome: Outcome, actorId: string, approve: boolean): Outcome 
   return outcome;
 }
 
-/** All effects in this store require a human decision. Reads stay on Eve's allowlisted connections. */
+/** Store policy-authorized edits and reviewed actions under the same dispatch fence. */
 export class ActionStore {
   private readonly client: Pick<Client, "execute">;
   private readonly now: () => number;
@@ -133,6 +134,21 @@ export class ActionStore {
 
   /** Reserve a single interaction. Repeated projections cannot extend the original lifetime. */
   async propose(input: ActionRequest, check: Recheck): Promise<Outcome> {
+    return this.record(input, check, false);
+  }
+
+  /** A policy edit uses the requester's authority without creating a Discord interaction. */
+  async edit(input: ActionRequest, check: Recheck): Promise<Outcome> {
+    if (
+      input.provider !== "integration" ||
+      input.risk !== "write" ||
+      input.interactionId !== "policy:" + actionId(input)
+    )
+      return fail("invalid");
+    return this.record(input, check, true);
+  }
+
+  private async record(input: ActionRequest, check: Recheck, direct: boolean): Promise<Outcome> {
     const parsed = request.safeParse(input);
     if (!parsed.success || parsed.data.expiresAt > this.now() + approvalLifetimeMs)
       return fail("invalid");
@@ -142,8 +158,8 @@ export class ActionStore {
     const written = await this.sql({
       sql: `INSERT INTO action_records (
         id, session_id, turn_id, call_id, interaction_id, principal_id, destination, provider, tool,
-        argument_hash, fingerprint, revision, expires_at, risk, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        argument_hash, fingerprint, revision, expires_at, risk, status, approver_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?) ON CONFLICT DO NOTHING`,
       args: [
         proposal.id,
         proposal.sessionId,
@@ -159,7 +175,8 @@ export class ActionStore {
         proposal.revision,
         proposal.expiresAt,
         proposal.risk,
-        allowed ? "pending" : "denied",
+        allowed ? (direct ? "authorized" : "pending") : "denied",
+        direct && allowed ? proposal.principalId : "",
         now,
         now,
       ],
@@ -180,7 +197,21 @@ export class ActionStore {
   ): Promise<Outcome> {
     const parsed = request.safeParse(input);
     if (!parsed.success || !z.boolean().safeParse(approve).success) return fail("invalid");
-    const proposal = parsed.data;
+    return this.decideBound(parsed.data, actorId, approve, check);
+  }
+
+  /** A reviewer can decline the original card even if the provider can no longer load its draft. */
+  async decline(record: ActionRecord, actorId: string, check: Recheck): Promise<Outcome> {
+    if (!matches(record)) return fail("invalid");
+    return this.decideBound(record, actorId, false, check);
+  }
+
+  private async decideBound(
+    proposal: Proposal,
+    actorId: string,
+    approve: boolean,
+    check: Recheck,
+  ): Promise<Outcome> {
     if (!mayDecide(proposal, actorId)) return fail("forbidden");
     const existing = await this.bound(proposal);
     if (Result.isError(existing)) return existing;

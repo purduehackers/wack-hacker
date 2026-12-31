@@ -389,3 +389,14 @@ test("organizers can inspect their own audit history in the parent and thread", 
   delete process.env.TURSO_AUTH_TOKEN;
   expect(await evaluate(ctx)).toBe(wireNull);
 });
+
+test("policy edits do not appear as personal approval clicks", async () => {
+  using box = await fixture();
+  const base = await box.add();
+  const edit = { ...base, tool: "integrations", provider: "integration", callId: "edit" };
+  edit.interactionId = "policy:" + actionId(edit);
+  expect((await box.store.edit(edit, allow)).isOk()).toBe(true);
+  expect(await box.query({ tool_name: "integrations" })).toMatchObject({
+    actions: [{ decidedBy: "policy", status: "authorized" }],
+  });
+});

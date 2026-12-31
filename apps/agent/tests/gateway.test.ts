@@ -20,7 +20,7 @@ import { Ledger } from "../gateway/ledger.ts";
 import * as router from "../gateway/route.ts";
 import { settings } from "../gateway/settings.ts";
 import { checkBinding } from "../gateway/work.ts";
-import { guildId } from "../lib/access.ts";
+import { guildId, organizerRole } from "../lib/access.ts";
 import { operation } from "../lib/wire.ts";
 
 const bot = "100000000000000001";
@@ -108,7 +108,7 @@ test("gateway health uses an authenticated read outside any human session", asyn
   expect(seen).toEqual(["read", "read"]);
 });
 
-function fixture() {
+function fixture(text = "compare events") {
   const decision = spyOn(router, "route").mockResolvedValue({
     kind: "work",
     title: "Compare events",
@@ -158,7 +158,7 @@ function fixture() {
       id: source,
       guild_id: guildId,
       channel_id: thread.id,
-      content: `<@${bot}> compare events`,
+      content: `<@${bot}> ${text}`,
       mentions: [{ id: bot, username: "Wack", bot: true }],
       author: { id: "100000000000000005", username: "member", bot: false },
     },
@@ -168,6 +168,7 @@ function fixture() {
   return {
     client,
     decision,
+    member,
     ledger,
     message,
     paints,
@@ -182,6 +183,91 @@ function fixture() {
     },
   };
 }
+
+test.skipIf(!url)(
+  "an organizer's stop survives a lost receipt without generating a reply",
+  async () => {
+    const text = "stop doing whatever you're doing";
+    await using box = fixture(text);
+    box.member.roles.cache.add(organizerRole);
+    box.decision.mockResolvedValue({ kind: "stop" });
+    const thread = box.message.channelId;
+    const task = {
+      phase: "running",
+      parent,
+      channel: thread,
+      thread,
+      owner: "100000000000000006",
+      source: "100000000000000000",
+      session: "session",
+      turn: "turn",
+      at: Date.now(),
+      organizer: false,
+      objective: "Transcribe the recording",
+      notices: { at: Date.now(), sent: [] },
+    };
+    const stops: unknown[] = [];
+    using endpoint = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const input = await Result.tryPromise(() => request.json());
+        const body = operation.safeParse(Result.isOk(input) ? input.value : {});
+        if (!body.success) return new Response("Bad input", { status: 400 });
+        const op = body.data;
+        const pending = { kind: "pending", session: task.session, turn: task.turn };
+        if (op.action === "read") return Response.json(pending);
+        stops.push(op);
+        if (stops.length === 1) return new Response("Unavailable", { status: 503 });
+        return Response.json({
+          ...pending,
+          progress: {
+            phase: "cancellation-requested",
+            revision: 1,
+            changes: 0,
+            blocked: false,
+            updatedAt: Date.now(),
+            milestones: [],
+          },
+        });
+      },
+    });
+    const settings = {
+      DISCORD_BOT_TOKEN: "test",
+      DISCORD_BOT_CLIENT_ID: bot,
+      DISCORD_CHANNEL_IDS: [parent],
+      REDIS_URL: box.redisUrl,
+      EVE_SERVICE_URL: endpoint.url.href,
+      AGENT_INGRESS_SECRET: crypto.randomUUID(),
+    };
+    expect(await box.ledger.acquire()).toBe(true);
+    expect(await box.ledger.admit(task.source, JSON.stringify(task))).toBe(true);
+    const gateway = new Discord(box.client, settings, box.ledger);
+    await gateway.receive(box.message);
+    await gateway.drain();
+    expect(box.decision.mock.calls[0]?.[0]).toBe(text);
+    expect(stops).toEqual([
+      {
+        action: "stop",
+        actor: box.message.author.id,
+        owner: task.owner,
+        source: task.source,
+        parent,
+        thread,
+        session: task.session,
+        turn: task.turn,
+        organizer: false,
+      },
+    ]);
+    expect(box.paints).toHaveLength(0);
+    const successor = new Discord(box.client, settings, box.ledger);
+    await successor.sweep();
+    await successor.drain();
+    expect(stops[1]).toEqual(stops[0]);
+    expect(box.decision).toHaveBeenCalledTimes(1);
+    expect(box.paints.map((post) => post.content)).toEqual(["I requested a stop."]);
+  },
+);
 
 test.skipIf(!url)(
   "Devver denies direct requests once and ignores ordinary conversation",

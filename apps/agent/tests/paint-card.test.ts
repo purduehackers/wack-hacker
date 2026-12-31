@@ -25,6 +25,12 @@ const ticket: Approval = {
 const messageId = "123456789123456789";
 const original = pendingCard(ticket.id);
 
+test("the approval preview preserves joined emoji and tabs", () => {
+  const content = "Come build 🧑‍💻\tFriday";
+  const card = reviewCard({ ...ticket, text: "Announce\n" + content });
+  expect(JSON.stringify(card.components)).toContain(JSON.stringify("> " + content));
+});
+
 function move(card: PaintRecord, event: PaintEvent) {
   const next = repaint(card, event);
   expect(paintRecord.safeParse(next).success).toBe(true);
@@ -192,4 +198,20 @@ test("invalid persisted records cannot reopen a terminal review", () => {
   expect(paintRecord.safeParse({ ...original, phase: "applied" }).success).toBe(false);
   expect(paintRecord.safeParse({ ...original, messageId }).success).toBe(false);
   expect(paintRecord.safeParse({ ...original, targetId: "fake" }).success).toBe(false);
+});
+
+test("a long email keeps the envelope in the card and the entire draft in the review file", () => {
+  const email = {
+    to: ["contact@example.org"],
+    subject: "Workshop",
+    text: "Schedule. ".repeat(490),
+  };
+  const text = providerReview({ domain: "resend", name: "send-email" }, email, false);
+  const card = reviewCard({ ...ticket, text });
+  const preview = JSON.stringify(card.components);
+  expect(preview).toContain("contact@example.org");
+  expect(preview).toContain("Workshop");
+  expect(card.files).toEqual([
+    { name: "review.txt", attachment: Buffer.from(text.slice(text.indexOf("\n")).trim()) },
+  ]);
 });

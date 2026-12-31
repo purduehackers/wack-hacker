@@ -93,7 +93,7 @@ export async function memoryProposal(
     existing.value.destination === scope.thread &&
     existing.value.tool === "review_memory"
   )
-    return { declined: existing.value };
+    return { record: existing.value, check: memoryCheck(scope) };
   let deferred = false;
   const check = restSourceCheck(scope, (path) =>
     discordRead(path, () => {

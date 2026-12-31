@@ -14,6 +14,7 @@ import {
   operationRequest,
   requester,
   approved,
+  editRequest,
   rejected,
 } from "../lib/providers/authorization.ts";
 import { operations, configured, permission, type Operation } from "../lib/providers/catalog.ts";
@@ -49,14 +50,18 @@ async function execute(op: Operation, input: unknown, ctx: ToolContext) {
   const store = actionStore();
   if (!store) return failure;
   const ids = { sessionId: ctx.session.id, turnId: ctx.session.turn.id, callId: ctx.callId };
-  const bound = await store.read(ids);
-  if (Result.isError(bound)) return failure;
-  const { interactionId, expiresAt } = bound.value;
+
   const json = jsonType().safeParse(input);
   if (!json.success) return failure;
-  const proposal = operationRequest(op, scope, json.data, { ...ids, interactionId, expiresAt });
+  const proposal =
+    operationFacts(op, input).effect === "edit"
+      ? await editRequest(store, op, scope, json.data, { call: ids, check })
+      : (await store.read(ids)).map(({ interactionId, expiresAt }) =>
+          operationRequest(op, scope, json.data, { ...ids, interactionId, expiresAt }),
+        );
+  if (proposal.isErr()) return failure;
   let response: Awaited<ReturnType<typeof invoke>> | undefined;
-  const outcome = await store.dispatch(proposal, check, async () => {
+  const outcome = await store.dispatch(proposal.value, check, async () => {
     if (ctx.abortSignal.aborted) return { status: "failed" };
     response = await invoke(op, input, ctx);
     return Result.isOk(response) ? receipt(op, response.value, input) : { status: "unknown" };

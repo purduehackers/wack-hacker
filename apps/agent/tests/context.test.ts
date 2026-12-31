@@ -213,7 +213,10 @@ test("use individual fresh reads for references outside the page and omit delete
 
 test("a fresh conversation gets the same recent speakers for every paraphrase", async () => {
   await using box = fixture();
-  box.add(entry(20, alex), "We chose BIDC for the next workshop.");
+  box.add(
+    { ...entry(20, alex), at: Date.now() - 31 * 60_000 },
+    "We chose BIDC for the next workshop.",
+  );
   box.add(entry(21, sam), "Agreed. I booked room 114.");
   for (const text of [
     "What did we agree on?",
@@ -326,7 +329,8 @@ test("a promoted follow-up gets the same attributed exchanges as inline routing 
   expect(handoff).toMatch(/Draw a butterfly.*Use blue wings/u);
   expect(handoff).toContain(job.owner);
   expect(handoff).toContain("Side chat");
-  expect(handoff).not.toMatch(/airplane|Another branch|Expired|Research materials/u);
+  expect(handoff).toContain("Expired peer remark");
+  expect(handoff).not.toMatch(/airplane|Another branch|Research materials/u);
   expect(box.pages).toEqual([job.source, job.source]);
   box.messages.delete(art.source);
   const remaining = await conversation(box.client, promoted, [], { text });
@@ -363,7 +367,7 @@ test("a retry can reach past a clarification loop after the relationship expires
     );
   }
   const group = await conversation(box.client, job, history, { text: "What did everyone say?" });
-  expect(group).not.toContain("unrelated comment");
+  expect(group).toContain("unrelated comment");
   box.messages.delete(question.source);
   expect(
     await conversation(box.client, { ...job, branch: retry.source }, history, {

@@ -9,11 +9,18 @@ import { createClient, type Client } from "@libsql/client";
 import { panic, Result } from "better-result";
 import { emptySessionView, foldEvents, type Fact } from "eve/events";
 
-import { operationRequest } from "../agent/lib/providers/authorization.ts";
+import {
+  editRequest,
+  operationFacts,
+  operationRequest,
+} from "../agent/lib/providers/authorization.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
 import { reconcileTurn } from "../agent/lib/providers/reconcile.ts";
+import { providerReview, reviewPayload } from "../agent/lib/providers/review.ts";
+import { validScope } from "../agent/lib/providers/scope.ts";
 import { actionId, ActionStore, type ActionRequest, type ActionRule } from "../lib/actions.ts";
 import { approvalLifetimeMs } from "../lib/approvals.ts";
+import { decide } from "../lib/policy.ts";
 import { wireNull } from "../lib/wire.ts";
 
 const principalId = "100000000000000001";
@@ -405,9 +412,9 @@ test("recovery can settle only the approved CMS send, with no second dispatch", 
     interactionId,
     expiresAt,
   });
-  expect(value(await store.propose(request, allow)).risk).toBe("high-impact");
-  expect(Result.isError(await store.decide(request, principalId, true, allow))).toBe(true);
-  expect(value(await store.decide(request, other, true, allow)).status).toBe("authorized");
+  expect(value(await store.propose(request, allow)).risk).toBe("communication");
+  expect(Result.isError(await store.decide(request, other, true, allow))).toBe(true);
+  expect(value(await store.decide(request, principalId, true, allow)).status).toBe("authorized");
   const run = mock(async () => ({ status: "unknown" as const }));
   expect(value(await store.dispatch(request, allow, run)).status).toBe("unknown");
   async function replay(target: string) {
@@ -444,4 +451,126 @@ test("recovery can settle only the approved CMS send, with no second dispatch", 
   expect((await replay("123")).providerReceipt).toStartWith("cms:accepted:");
   expect(value(await store.dispatch(request, allow, run)).status).toBe("confirmed");
   expect(run).toHaveBeenCalledTimes(1);
+});
+
+const team = {
+  owner: principalId,
+  organizer: true,
+  parent: input.destination,
+  thread: input.destination,
+  source: other,
+};
+test("a reversible edit has one policy claim and cannot authorize a send", async () => {
+  const { store, clock } = await fixture();
+  clock.now = Date.now() + 1000;
+  const op = remote.get("linear__UpdateIssue");
+  const mail = remote.get("resend__send-email");
+  if (!op || !mail) return panic("Missing provider");
+  const call = { sessionId: input.sessionId, turnId: input.turnId, callId: input.callId };
+  const opts = { call, check: allow };
+  const args = { id: "item", title: "New title" };
+  const facts = operationFacts(op, args);
+  expect(decide("organizer", facts.resource, facts.effect)).toBe("allow");
+  expect(decide("member", facts.resource, facts.effect)).toBe("deny");
+  expect((await editRequest(store, mail, team, args, opts)).isErr()).toBe(true);
+  const edit = value(await editRequest(store, op, team, args, opts));
+  expect(edit.interactionId).toStartWith("policy:");
+  const run = mock(async () => receipt);
+  expect(value(await store.dispatch(edit, allow, run)).status).toBe("confirmed");
+  const replay = value(await editRequest(store, op, team, args, opts));
+  expect(value(await store.dispatch(replay, allow, run)).status).toBe("confirmed");
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+test("a single email and a bulk email show the whole draft before dispatch", async () => {
+  const op = remote.get("resend__send-email");
+  if (!op) return panic("Missing email tool");
+  for (const many of [false, true]) {
+    const { store } = await fixture();
+    const body = {
+      from: "team@example.com",
+      to: ["one@example.org"],
+      subject: "Workshop",
+      text: "Join us on Friday.",
+      bcc: many ? ["two@example.org"] : [],
+    };
+    const request = operationRequest(op, team, body, input);
+    const preview = providerReview(op, body, many);
+    for (const part of [body.from, ...body.to, ...body.bcc, body.text, body.subject])
+      expect(preview).toContain(part);
+    expect(request.risk).toBe("communication");
+    expect(value(await store.propose(request, allow)).status).toBe("pending");
+    const send = mock(async () => receipt);
+    await store.dispatch(request, allow, send);
+    expect(send).not.toHaveBeenCalled();
+    expect((await store.decide(request, other, true, allow)).isErr()).toBe(true);
+    expect(value(await store.decide(request, principalId, true, allow)).status).toBe("authorized");
+    expect(value(await store.dispatch(request, allow, send)).status).toBe("confirmed");
+    expect(send).toHaveBeenCalledTimes(1);
+  }
+});
+
+test("a changed saved broadcast cannot inherit a draft approval", async () => {
+  const { store } = await fixture();
+  const op = remote.get("resend__send-broadcast");
+  if (!op) return panic("Missing broadcast tool");
+  using cleanup = new DisposableStack();
+  const key = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = "fixture";
+  cleanup.defer(() => {
+    if (key === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = key;
+  });
+  const id = crypto.randomUUID();
+  const draft = {
+    id,
+    from: "team@example.com",
+    subject: "Workshop",
+    text: "Doors open at 8.",
+    segment_id: "Members",
+    status: "draft",
+  };
+  const read = async () => Response.json(draft);
+  const load = async () => value(await reviewPayload(op, { broadcastId: id }, { read }));
+  const snapshot = await load();
+  const preview = providerReview(op, snapshot, true);
+  for (const part of [draft.segment_id, draft.from, draft.subject, draft.text])
+    expect(preview).toContain(part);
+  const first = operationRequest(op, team, snapshot, input);
+  expect(value(await store.propose(first, allow)).status).toBe("pending");
+  expect(value(await store.decide(first, principalId, true, allow)).status).toBe("authorized");
+  draft.status = "sent";
+  expect((await reviewPayload(op, { broadcastId: id }, { read })).isErr()).toBe(true);
+  expect(value(await reviewPayload(op, { broadcastId: id }, { read, recovery: true }))).toEqual(
+    snapshot,
+  );
+  draft.status = "draft";
+  draft.text = "Doors open at 10.";
+  const changed = operationRequest(op, team, await load(), input);
+  expect("reserved" in (await store.claim(changed, allow))).toBe(false);
+  expect(value(await store.read(first)).status).toBe("invalidated");
+});
+
+test("CMS and Resend distinguish drafting from sending a complete message", async () => {
+  const cms = remote.get("cms__updateEmails");
+  const resend = remote.get("resend__create-broadcast");
+  const send = remote.get("resend__send-email");
+  if (!cms || !resend || !send) return panic("Missing mail tool");
+  const signal = AbortSignal.timeout(1000);
+  const args = { id: 1, event: 2, subject: "Workshop", body: "Friday", send: true };
+  expect(operationFacts(cms, { ...args, send: false }).effect).toBe("edit");
+  expect(operationFacts(cms, args).effect).toBe("communication");
+  expect(await validScope(cms, args, team, signal)).toBe(true);
+  expect(await validScope(cms, { id: 1, send: true }, team, signal)).toBe(false);
+  const preview = providerReview(cms, args, true);
+  for (const part of ["event subscribers", "Event · 2", args.subject, args.body])
+    expect(preview).toContain(part);
+  const draft = { segmentId: "members", subject: "Doors", html: "<p>Friday</p>" };
+  expect(operationFacts(resend, draft).effect).toBe("edit");
+  expect(operationFacts(resend, { ...draft, scheduledAt: "tomorrow" }).effect).toBe(
+    "communication",
+  );
+  expect(
+    await validScope(send, { to: ["one@example.org"], template: { id: "unseen" } }, team, signal),
+  ).toBe(false);
 });

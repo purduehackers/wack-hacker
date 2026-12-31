@@ -45,14 +45,10 @@ test("the remaining bot commands preserve their options and the agent owns workf
     if (/^\/(ping|commit-overflow)(?:\/|$)/u.test(key))
       expect(choices.get(key), key).toEqual(signature);
   expect(definitions().map((d) => d.name)).toEqual(["ping", "commit-overflow"]);
-  for (const key of [
-    "events_hack_night",
-    "events_image_drop",
-    "badges_submit",
-    "commit-overflow_set_notifications",
-    "create_phack_link",
-  ])
+  for (const key of ["events_hack_night", "events_image_drop", "badges_submit"])
     expect(operations.get(key)?.spec.access.risk, key).toBe("write");
+  for (const key of ["commit-overflow_set_notifications", "create_phack_link"])
+    expect(operations.get(key)?.spec.access.risk, key).toBe("edit");
   expect(choices.has("/commit-overflow/rehearse")).toBe(false);
 });
 

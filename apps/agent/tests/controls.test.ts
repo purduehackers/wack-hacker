@@ -121,7 +121,7 @@ test("a memory proposal never implies a verified fact or a specific external eff
   const organizer = status(report, "organizer", "status");
   expect(organizer).toContain("checked the channel history");
   expect(organizer).toContain("proposed a memory");
-  expect(organizer).toContain("workspace");
+  expect(organizer).not.toContain("workspace");
   expect(organizer).not.toMatch(/approved|receipt|verified/iu);
   details.milestones.push({ activity: "action", state: "confirmed", at });
   expect(status(report, "organizer", "status")).toContain("receipt for an approved action");
@@ -150,12 +150,11 @@ test("queue inspection cannot be mistaken for a proposal or approval", () => {
   expect(status(report, "public", "status")).not.toContain("memory");
 });
 
-test("confirmed reads stay visible alongside failure and uncertainty after a correction", () => {
+test("confirmed reads stay visible without announcing ambiguous internal results", () => {
   const text = status(active, "requester", "What did you find?");
   expect(text).toContain("checked the website");
   expect(text).not.toContain("Discord events");
-  expect(text).toContain("failed");
-  expect(text).toContain("can't verify");
+  expect(text).not.toMatch(/step|failed|can't verify/iu);
   expect(text).toContain("received your change");
   expect(text).toContain("<t:1800000008:R>");
 });
@@ -165,7 +164,7 @@ test("only the requester gets a receipt for the latest change, separate from any
     const snapshot = { ...active, progress: { ...progress, changeState } };
     const text = status(snapshot, "requester", "status");
     if (changeState === "recorded") expect(text).toContain("received your change");
-    if (changeState === "applied") expect(text).toContain("step included your latest change");
+    if (changeState === "applied") expect(text).toContain("used your latest change");
     if (changeState === "no-remaining-step") expect(text).toContain("ended before");
     expect(status(snapshot, "public", "status")).not.toContain("change");
     expect(status(snapshot, "requester", "Did the email go out?")).toBe(
@@ -177,7 +176,7 @@ test("only the requester gets a receipt for the latest change, separate from any
 test("a newly accepted revision overrides a previous step's receipt until the next poll", () => {
   const snapshot = { ...active, progress: { ...progress, changeState: "applied" as const } };
   const question = "Did you apply my correction?";
-  expect(status(snapshot, "requester", question)).toContain("step included");
+  expect(status(snapshot, "requester", question)).toContain("used your latest change");
   expect(status({ ...snapshot, accepted: 2 }, "requester", question)).toBe(
     "I received your change.",
   );
@@ -193,6 +192,7 @@ test("no unconfirmed call implies a successful lookup", () => {
     const snapshot = { ...active, progress: { ...progress, milestones } };
     const answer = status(snapshot, "requester", "status");
     expect(answer).not.toContain("checked");
+    if (state === "failed") expect(answer).toContain("couldn't check the website");
     if (state === "planned") expect(answer).toContain("plan to check the website");
     if (state === "started") expect(answer).toContain("started checking the website");
     if (state === "attempted") expect(answer).toContain("don't have a result yet");
@@ -214,6 +214,6 @@ test("shared replies cannot expose sensitive text or amplify private diagnostics
     expect(text).not.toMatch(/secret|@everyone|workspace|revision/iu);
   }
   expect(status(active, "public", "status")).not.toMatch(/workspace|revision|change/iu);
-  expect(status(active, "organizer", "status")).toContain("workspace");
+  expect(status(active, "organizer", "status")).not.toContain("workspace");
   expect(status(active, "internal", "status")).toContain("Revision 42");
 });

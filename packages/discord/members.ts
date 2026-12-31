@@ -19,7 +19,7 @@ export async function discordRead(path: string, unavailable?: () => void): Promi
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
   if (
     !token ||
-    !/^\/(?:users\/@me|guilds\/\d+\/(?:roles|members\/\d+)|channels\/\d+(?:\/messages\/\d+)?)$/u.test(
+    !/^\/(?:users\/@me|guilds\/\d+\/(?:roles|members\/\d+)|channels\/\d+(?:\/messages(?:\/\d+|\?before=\d{17,20}&limit=100))?)$/u.test(
       path,
     )
   )

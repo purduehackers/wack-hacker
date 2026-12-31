@@ -49,7 +49,8 @@ export default defineDynamic((ctx) => {
     return connection(ctx, "cms", {
       url,
       token,
-      description: "Purdue Hackers CMS. Use the document ID to change one record.",
+      description:
+        "Purdue Hackers CMS. Use the document ID to change one record. For email sends include the event, subject and body. Set send to false for draft edits.",
     });
   return defineMcpClientConnection({
     url,

@@ -27,15 +27,11 @@ test("commands keep files while discarding shell state and per-call variables", 
   expect(await new WorkspaceFs().exists("/workspace/sub/note")).toBe(false);
 });
 
-test("virtual shell has no host files, network clients or native processes", async () => {
+test("the virtual shell has curl without host files or native processes", async () => {
   const fs = new WorkspaceFs();
-  for (const command of [
-    "cat /etc/passwd",
-    "command -v curl",
-    "command -v wget",
-    "command -v bun",
-    "node --version",
-  ]) {
+  const curl = await runShell(fs, { command: "command -v curl", workingDirectory });
+  expect(curl).toMatchObject({ value: { exitCode: 0, stdout: "/usr/bin/curl\n" } });
+  for (const command of ["cat /etc/passwd", "command -v bun", "node --version"]) {
     const result = await runShell(fs, { command, workingDirectory });
     expect(result).toMatchObject({ value: { stdout: "" } });
     if (Result.isOk(result)) expect(result.value.exitCode).not.toBe(0);

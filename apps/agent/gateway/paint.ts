@@ -37,7 +37,9 @@ export function paint(answer: string, source: string, replyHere: boolean): Messa
   if (replyHere) options.reply = { messageReference: source, failIfNotExists: true };
   if (text.length <= 2000) options.content = text;
   else {
-    options.content = "I put the full answer in the attached file.";
+    const [opening] = text.split("\n\n", 1);
+    options.content =
+      opening && opening.length <= 2000 ? opening : "I put the full answer in the attached file.";
     options.files = [{ name: "wack.md", attachment: Buffer.from(text) }];
   }
   return options;
@@ -142,7 +144,7 @@ export function repaint(row: PaintRecord, event: PaintEvent): PaintRecord {
 /** Show control characters literally so pasted text cannot reverse or hide a change. */
 function visible(text: string) {
   return text.replaceAll(/[\p{Cc}\p{Cf}]/gu, (value) =>
-    value === "\n"
+    value === "\n" || value === "\t" || value === "\u200d"
       ? value
       : value
           .split("")
@@ -193,9 +195,13 @@ export function reviewCard(approval: Approval, name = "Wack Hacker"): MessageCre
   if (details) {
     const text = visible(details);
     const content = "> " + escapeMarkdown(text).replaceAll("[", "\\[").replaceAll("\n", "\n> ");
-    if (content.length + question.length + (reviewer?.length ?? 0) <= 3900)
+    const available = 3900 - question.length - (reviewer?.length ?? 0);
+    if (content.length <= available)
       card.components.push({ type: ComponentType.TextDisplay, content });
     else {
+      const lead = content.split("\n> \n", 1)[0];
+      if (lead && lead.length <= available)
+        card.components.push({ type: ComponentType.TextDisplay, content: lead });
       const file = "review.txt";
       options.files = [{ name: file, attachment: Buffer.from(text) }];
       card.components.push({ type: ComponentType.File, file: { url: "attachment://" + file } });

@@ -16,9 +16,9 @@ verify(import.meta.dir, {
   Trigger: trigger,
   Control: {
     paths: controlPaths,
-    coverage: ["delivered", "uncertain", "retired", "retired", "delivered", "delivered"],
+    coverage: ["delivered", "uncertain", "retired", "retired", "retired", "delivered", "delivered"],
     requiredSteps: [
-      "Pin Stop Advance",
+      "Pin Stop Cancelled Advance",
       "Report Restart Advance Advance",
       "LoseDestination",
       "Pin Record Apply Project Advance Advance",
@@ -38,6 +38,8 @@ verify(import.meta.dir, {
       revision: "Pin CompetingAmendment Record",
       turn: "Pin Record ReplaceTask Apply",
       "stop-actor": "Pin Stop",
+      "stop-branch": "Pin Stop",
+      "stop-receipt": "Pin Stop",
       "stop-turn": "Pin ReplaceTask Stop",
     },
   },
@@ -68,8 +70,11 @@ verify(import.meta.dir, {
       "executing",
       "executing",
       "executing",
+      "executing",
+      "denied",
     ],
     requiredSteps: [
+      "Evaluate Decline Crash Resume",
       "Approve Revoke Invalidate",
       "Approve Cancel",
       "Evaluate Cancel",

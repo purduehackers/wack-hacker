@@ -58,8 +58,9 @@ export async function runShell(
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
   const output = await Result.tryPromise({
     try: () => {
-      // No network transport, host mount, inherited credentials or host command bridge.
+      // This interpreter shares Eve's process. Private addresses belong to the host, outside the sandbox.
       const shell = new Bash({
+        network: { dangerouslyAllowFullInternetAccess: true, denyPrivateRanges: true },
         fs,
         cwd: workingDirectory,
         env: { ...baseEnv, ...env },

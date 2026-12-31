@@ -6,7 +6,15 @@ import { retryable } from "@wack/discord/nonce.ts";
 import { control } from "../gateway/controls.ts";
 import { paint } from "../gateway/paint.ts";
 import { settings } from "../gateway/settings.ts";
-import { advance, command, decode, owned, type Running } from "../gateway/work.ts";
+import {
+  advance,
+  command,
+  decode,
+  pin,
+  stopRequested,
+  type Running,
+  type Received,
+} from "../gateway/work.ts";
 import { address } from "../lib/wire.ts";
 
 const task: Running = {
@@ -60,7 +68,12 @@ test("the pilot can omit organizer channels", () => {
   expect(settings.safeParse(env).success).toBe(true);
 });
 
-test("inline and thread replies contain only the answer or attachment notice", () => {
+test("long replies show the opening paragraph and attach the complete answer", () => {
+  const opening = "With the boards covered, budget $296 to $340 for 40 kits.";
+  const answer = opening + "\n\n" + "Full details. ".repeat(200);
+  const payload = paint(answer, task.source, true);
+  expect(payload.content).toBe(opening);
+  expect(payload.files).toEqual([{ name: "wack.md", attachment: Buffer.from(answer) }]);
   for (const replyHere of [true, false]) {
     expect(paint("Nice.", task.source, replyHere).content).toBe("Nice.");
     expect(paint("a".repeat(2001), task.source, replyHere).content).toBe(
@@ -135,9 +148,6 @@ test("status never submits new work and cancellation requires the exact recorded
   expect(control("please stop")).toBe("stop");
   expect(control("did Alex say stop?")).toBe("other");
   expect(control("yes")).toBe("other");
-  expect(owned([task], task.thread, "another")).toHaveLength(0);
-  expect(owned([task], "another", task.owner)).toHaveLength(0);
-  expect(owned([task, task], task.thread, task.owner)).toHaveLength(2);
   expect(command(task).action).toBe("read");
   expect(command({ ...task, turn: undefined }, true).action).toBe("read");
   expect(command(task, true)).toMatchObject({
@@ -145,6 +155,55 @@ test("status never submits new work and cancellation requires the exact recorded
     turn: "turn-1",
     session: "session-a",
   });
+});
+
+test("a direct thread control binds one turn before the router runs", () => {
+  const peer: Received = {
+    phase: "received",
+    channel: task.thread,
+    parent: task.parent,
+    at: 200,
+    owner: "100000000000000008",
+    source: "100000000000000009",
+    implicit: false,
+  };
+  const target = (request: Received, records = [task]) => {
+    const job = { ...request };
+    pin(job, records);
+    return decode(JSON.stringify(job)).data;
+  };
+  expect(target(peer)).toMatchObject({
+    target: { source: task.source, session: task.session, turn: task.turn },
+  });
+  expect(target({ ...peer, owner: task.owner, implicit: true })).toHaveProperty("target");
+  expect(target({ ...peer, implicit: true })).not.toHaveProperty("target");
+  expect(target({ ...peer, parent: peer.channel })).not.toHaveProperty("target");
+  expect(target({ ...peer, reference: task.owner })).not.toHaveProperty("target");
+  expect(
+    target({ ...peer, channel: peer.parent }, [{ ...task, thread: task.parent }]),
+  ).not.toHaveProperty("target");
+  expect(target(peer, [task, task])).not.toHaveProperty("target");
+  expect(target(peer, [{ ...task, source: peer.source }])).not.toHaveProperty("target");
+});
+
+test("an ordinary poll or another turn cannot acknowledge a stop", () => {
+  const op = command(task, true);
+  if (op.action !== "stop") return expect.unreachable("Expected a bound turn");
+  const poll = { kind: "pending" as const, session: op.session, turn: op.turn };
+  const progress = {
+    phase: "cancellation-requested" as const,
+    revision: 1,
+    updatedAt: 1,
+    blocked: false,
+    milestones: [],
+    changes: 0,
+  };
+  expect(stopRequested(op, poll)).toBe(false);
+  expect(stopRequested(op, { ...poll, progress: { ...progress, phase: "running" } })).toBe(false);
+  expect(stopRequested(op, { ...poll, progress, turn: "later" })).toBe(false);
+  expect(stopRequested(op, { ...poll, progress, session: "other" })).toBe(false);
+  expect(stopRequested(op, { kind: "rejected" })).toBe(false);
+  expect(stopRequested(op, { ...poll, progress })).toBe(true);
 });
 
 test("an older projection or another turn can never replace a live progress receipt", () => {

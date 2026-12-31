@@ -23,6 +23,34 @@ Default to using Bun instead of Node.js.
 Validate changes with `bun run lint`, `bunx oxfmt --check .`, `bun test`, and focused
 manual checks appropriate to the change. Use Bun for any additional tests.
 
+## Conversation routing
+
+The model decides what a message means and whether it needs tools. The gateway binds explicit replies, active threads and expected speakers.
+Return evidence and gaps without instructions about which source to try next. Keep access, approval and receipt checks at the tool and delivery boundaries.
+Only the requester can amend a task. An organizer can directly request a stop in the same thread.
+Keep the original source, session and turn through retries. Acknowledge work after admission and a stop request after Eve accepts it.
+
+## Provider actions
+
+Lookups and reversible edits need no approval card. Communications, destructive changes and broad changes require review.
+The requester reviews the recipients and draft before sending single or bulk email. Recheck a saved broadcast before dispatch.
+Bind a broadcast approval to its audience ID. A requester can cancel the original card without reloading the draft.
+Use the action store for every edit and reviewed change. A policy authorization records the acting principal without a Discord click.
+
+## Discord thread recaps
+
+The router selects a recap for a quick summary of the current thread. A recap can include a short public comparison.
+Eve gets five model steps for lookups before it must answer with the available evidence.
+The gateway sends at most one progress update after the acknowledgement, including after a restart.
+
+Only a fetch in the current thread gets the larger quote budget. Keep a digest for each quoted message.
+Check current access and message digests again before reuse and delivery.
+
+## Sandbox networking
+
+Give disposable and shared Linux VMs unrestricted outbound internet access. Apply the same policy when resuming older projects.
+The in-process virtual shell can reach public sites. Keep the host's private network and credentials outside the workspace.
+
 ## Frontend
 
 Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.

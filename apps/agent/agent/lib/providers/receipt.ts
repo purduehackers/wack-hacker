@@ -123,10 +123,6 @@ function otherReceipt({ domain, key }: Provider, body: Body) {
         identified(body) ||
         (key.startsWith("sentry_remove_") && yes.safeParse(body.removed).success)
       );
-    case "hunter":
-      return (
-        identified(body) || id.safeParse(body.email).success || id.safeParse(body.result).success
-      );
     case "phack":
       return (
         (body.status === "created" || body.status === "same") &&
@@ -220,7 +216,8 @@ function effect(op: Provider, body: Body, input: unknown) {
     (op.domain === "sentry" && body.pending)
   )
     return "accepted";
-  if (op.domain === "resend" && op.key.startsWith("resend__send-")) return mail(op, body, input);
+  if (op.domain === "resend" && (op.key.startsWith("resend__send-") || blast(op, input)))
+    return mail(op, body, input);
   if (
     op.domain === "cloudflare" &&
     (input === undefined ||

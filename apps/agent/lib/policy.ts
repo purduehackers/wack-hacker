@@ -43,6 +43,7 @@ const role = z.enum(["member", "organizer", "admin", "routine"]);
 const resource = z.enum(["public", "personal", "team", "admin"]);
 const effect = z.enum([
   "read",
+  "edit",
   "write",
   "communication",
   "destructive",
@@ -100,6 +101,7 @@ const access = new Engine()
         if (!op.target || !grants[op.role].some((value) => value === needed)) return "deny";
         if (op.effect === "read") return "allow";
         if (op.role === "routine") return "deny";
+        if (op.effect === "edit") return "allow";
         return reviewDecision(op.resource, op.effect);
       }),
   )

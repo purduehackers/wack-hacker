@@ -96,7 +96,6 @@ async function historyPage(
 /** A mention can refer to a prior exchange without selecting that exchange's task. */
 function recentChat(page: Page, job: Request, bot: string) {
   const result = Result.try(() => {
-    const cutoff = Date.now() - 30 * 60_000;
     const recent = [...page.values()].filter(
       (post) =>
         !post.webhookId &&
@@ -109,14 +108,13 @@ function recentChat(page: Page, job: Request, bot: string) {
         .filter(
           (post) =>
             !post.author.bot &&
-            (addressed(
+            (!addressed(
               post.content,
               bot,
               post.mentions.users.has(bot),
               post.mentions.repliedUser?.id,
-            )
-              ? post.author.id === job.owner
-              : post.createdTimestamp >= cutoff),
+            ) ||
+              post.author.id === job.owner),
         )
         .map((post) => post.id),
     );

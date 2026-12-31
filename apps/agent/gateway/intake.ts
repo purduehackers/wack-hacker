@@ -104,7 +104,6 @@ export class Intake {
     const direct = request.direct || !!reply;
     const action = control(text);
     const decision = attention({
-      text,
       direct,
       reason: match?.reason,
       promoted: branch?.thread === channel,
@@ -134,8 +133,7 @@ export class Intake {
       fragments: ids.slice(1),
       implicit: !request.direct,
     };
-    if (resolved?.kind === "ambiguous") job.ambiguous = true;
-    else job.branch = branch?.id ?? source;
+    job.branch = branch?.id ?? source;
     return job;
   }
 }

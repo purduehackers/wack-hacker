@@ -46,9 +46,9 @@ flowchart TD
 ```
 
 1. [CMS scope](../../apps/agent/agent/lib/providers/scope.ts) rejects sensitive credential and file-control fields recursively. Updates and deletes require a document ID and no `where` clause. [Member event discovery](../bot/events.md#event-discovery) has its own fixed query. An organizer can use a broader set of [document methods](catalog.md#payload-cms).
-2. [Blast detection](../../apps/agent/agent/lib/providers/policy.ts) inspects `send` at the top level and under `data` for email and event creates or updates. An email update that omits both flags can reuse a saved send setting and therefore requires blast review. Turning sending off explicitly makes the intent clear. A returned document must match the requested ID when one was supplied.
+2. [Blast detection](../../apps/agent/agent/lib/providers/policy.ts) inspects `send` at the top level and under `data` for email and event creates or updates. An email update can reuse a saved send setting. Set `send` to false for draft edits. For a send, include the event, subject and body for requester review. The CMS generates its own event reminder. The card identifies the event and its subscribers. A returned document must match the requested ID when one was supplied.
 3. [CMS media upload](../../apps/agent/agent/lib/providers/cms/upload_media.ts) uses a separate API key. The input includes an HTTPS image URL and alt text, with optional filename, source, batch and Discord identifiers. The fetch refuses redirects. A created media record can subsequently be referenced in a document. Adding a photo to an event gallery is a separate change.
-4. [Buffer](../../apps/agent/agent/connections/buffer.ts) checks the account against [configured organizations](../../packages/buffer/client.ts) and checks any supplied organization ID. Idea creation, template updates and asset uploads have ordinary write review. Creating or editing a post uses destructive review. Deleting a post or template additionally requires admin scope. An acknowledged post can be scheduled for later.
+4. [Buffer](../../apps/agent/agent/connections/buffer.ts) checks the account against [configured organizations](../../packages/buffer/client.ts) and checks any supplied organization ID. Idea creation, template updates and asset uploads need no card. Creating or editing a post uses destructive review. Deleting a post or template additionally requires admin scope. An acknowledged post can be scheduled for later.
 5. [Metrics collection](../bot/socials.md#buffer-collection-and-analysis) pages through sent posts under its own clock. A saved post and a measured post are different milestones. Use snapshot time, post ID and completeness when reporting changes.
 
 ## Email and broadcast receipts
@@ -69,9 +69,13 @@ flowchart TD
     O -->|Explicit Resend rejection or cancellation| X[Failed]
 ```
 
-[Hunter](../../apps/agent/agent/connections/hunter.ts) sends its API key as a header. Email count is a read. Domain search, email finder and email verifier have write review. The acknowledgement parser recognizes an identified result, email or result field. A found address is only evidence for the lookup. Verify the intended person and recipient set before requesting a send.
+[Hunter](../../apps/agent/agent/connections/hunter.ts) sends its API key as a header. Email count, domain search, email finder and email verifier use organization read access. Saving leads requires separate review. A found address is only evidence for the lookup. Verify the intended person and recipient set before requesting a send.
 
-[Resend](../../apps/agent/agent/connections/resend.ts) separates listing and retrieving from creating or changing contacts, creating broadcasts and sending. The latter group uses destructive review. Review the target broadcast or recipient details on the [proposal](../agent/actions.md) before the write. A successful broadcast create establishes creation. Sending is another operation.
+[Resend](../../apps/agent/agent/connections/resend.ts) can look up contacts or prepare a broadcast draft without a review. Single and bulk sends require the requester to approve a [draft preview](../../apps/agent/agent/lib/providers/review.ts) with recipients, subject and message. The [Cloudflare email endpoint](https://developers.cloudflare.com/api/email-sending/methods/send/) also uses requester review.
+
+Wack loads a [saved broadcast](https://resend.com/docs/api-reference/broadcasts/get-broadcast) by ID or dashboard link. The card shows the audience ID and the [segment name](https://resend.com/docs/api-reference/segments/get-segment) when available. The approval fingerprint covers the audience ID, sender, subject and body. Wack checks the draft again at approval and before dispatch. A changed draft invalidates the approval.
+
+Cancel uses the original card even when Resend is unavailable. A replacement worker can replay that decision without sending the broadcast. Provider acceptance does not establish delivery.
 
 [Receipt classification](../../apps/agent/agent/lib/providers/receipt.ts) inspects nested errors, bounces, rejected recipients and delivery details.
 
