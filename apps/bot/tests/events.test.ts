@@ -124,6 +124,26 @@ function fixture() {
   };
 }
 
+test("unlisted members cannot trigger Devver's community handlers", async () => {
+  await using box = fixture();
+  box.config.VERCEL_TARGET_ENV = "staging";
+  box.config.STAGING_WHITELIST = [other];
+  const handle = async () => Result.ok();
+  box.start([
+    defineEvent({ name: "test-message", kind: "message", handle }),
+    defineEvent({ name: "test-reaction", kind: "reactionAdd", handle }),
+    defineEvent({ name: "test-edit", kind: "messageUpdate", handle }),
+    defineEvent({ name: "test-thread", kind: "threadCreate", handle }),
+  ]);
+  await box.emit(Events.MessageCreate, roomPost);
+  await box.emit(Events.MessageReactionAdd, { message: roomPost }, member);
+  await box.emit(Events.MessageUpdate, roomPost, roomPost);
+  await box.emit(Events.ThreadCreate, { ...thread, ownerId: member.id }, true);
+  expect(box.captured).toEqual([]);
+  await box.emit(Events.MessageCreate, { ...post, author: { ...member, id: other } });
+  expect(box.captured).toEqual(["ok"]);
+});
+
 test("a public thread inherits only its approved live parent and mentions of this bot stay marked", async () => {
   await using box = fixture();
   const addressedEvents: boolean[] = [];

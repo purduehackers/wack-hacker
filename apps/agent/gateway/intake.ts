@@ -3,6 +3,7 @@
 import { addressed, refreshAccess } from "@wack/discord/access.ts";
 import { includesChannel } from "@wack/discord/ids.ts";
 import { guildId } from "@wack/discord/members.ts";
+import { canUseBot } from "@wack/discord/staging.ts";
 import { Result, type InferOk } from "better-result";
 import { ChannelType, type Client, type Message, MessageReferenceType } from "discord.js";
 
@@ -57,7 +58,7 @@ export class Intake {
   async receive(
     message: Message,
     observe?: (message: Message) => Promise<void>,
-  ): Promise<Received | "ignore"> {
+  ): Promise<Received | "ignore" | "denied"> {
     if (!message.inGuild() || !ordinary(message)) return "ignore" as const;
     const room = message.channel;
     if (room.type !== ChannelType.GuildText && room.type !== ChannelType.PublicThread)
@@ -93,7 +94,7 @@ export class Intake {
   async #select(
     request: Input,
     observe: () => Promise<void> | undefined,
-  ): Promise<Received | "ignore"> {
+  ): Promise<Received | "ignore" | "denied"> {
     const { parent } = request;
     const resolved = await this.#paths.resolve(request);
     const match = resolved?.kind === "match" ? resolved : undefined;
@@ -102,8 +103,6 @@ export class Intake {
     const reply = branch?.refs.some((ref) => ref.bot && ref.source === reference);
     const direct = request.direct || !!reply;
     const action = control(text);
-    const fragment = { ...request, direct, branch: branch?.id };
-    if (await this.#merge(fragment, action)) return "ignore";
     const decision = attention({
       text,
       direct,
@@ -112,6 +111,9 @@ export class Intake {
       owner: branch?.leader === owner,
       control: action !== "other",
     });
+    if (!canUseBot(this.#config, owner)) return decision === "answer" ? "denied" : "ignore";
+    const fragment = { ...request, direct, branch: branch?.id };
+    if (await this.#merge(fragment, action)) return "ignore";
     if (decision === "observe" && branch)
       await this.#paths.record(request, branch.id, { suggestion: !reference });
     if (decision === "ignore" && !branch && action === "other") await observe();

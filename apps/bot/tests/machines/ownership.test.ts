@@ -95,7 +95,11 @@ function replay(box: Session, event: Kind, calls: string[]) {
     if (item instanceof Message) {
       const intake = new Intake(gatewayConfig, new Relationships(gateway));
       const job = await intake.receive(item);
-      if (job !== "ignore" && (await gateway.admit(job.source, JSON.stringify(job))))
+      if (
+        job !== "ignore" &&
+        job !== "denied" &&
+        (await gateway.admit(job.source, JSON.stringify(job)))
+      )
         calls.push("agent");
       const rooms = {
         ship: DISCORD_IDS.channels.SHIP,

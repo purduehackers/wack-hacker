@@ -1,11 +1,12 @@
+import { botAccess } from "@wack/discord/staging.ts";
 import { z } from "zod";
 
-import { discordId, policySettings } from "../lib/policy.ts";
+import { policySettings } from "../lib/policy.ts";
 
 /** An optional channel scope limits a deployment within the guild. */
 export const settings = policySettings.safeExtend({
   DISCORD_BOT_TOKEN: z.string().min(1),
-  DISCORD_BOT_CLIENT_ID: discordId,
+  ...botAccess.shape,
   EVE_SERVICE_URL: z.url().refine((value) => {
     const url = URL.parse(value);
     return (
