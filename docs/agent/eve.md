@@ -53,9 +53,10 @@ sequenceDiagram
 flowchart TD
     M[New Discord message] --> P[Pin sole eligible running task at admission]
     P --> C{Explicit stop?}
-    C -->|Yes| S[Check owner, session and turn]
+    C -->|Yes| S[Check speaker, thread, session and turn]
     S --> X[Cancel matching turn and open reviews]
     C -->|No| R[Route with scoped work context]
+    R -->|Stop| S
     R -->|Amend| A[Compare revision and correction ID]
     A --> E[Append discord.amendment]
     E --> H[Next model request includes accepted revisions]
@@ -65,7 +66,11 @@ flowchart TD
     V -->|Eligible receipt question| U[Audit one effect]
 ```
 
-[Pinning](../../apps/agent/gateway/work.ts) requires one running task for this owner in the destination, an older source, and a compatible reference when supplied. A retry keeps that target. [Stop](../../apps/agent/gateway/controls.ts) recognizes direct cancellation phrases before model routing. An amendment also needs the original actor, a current running turn with no open interaction and the next revision. Up to 12 corrections are accepted. Eve rereads the event tail to determine which competing append won. Replaying the same correction can recover the accepted revision.
+[Pinning](../../apps/agent/gateway/work.ts) requires one eligible running task, an older source and a compatible reference when supplied. A retry keeps that target. In a parent channel each speaker can target only their own task.
+
+The [router](../../apps/agent/gateway/route.ts) can request a stop in context. Short cancellation commands can also interrupt an unsent burst. An organizer who addresses Wack directly in the same thread can stop another requester's task. Eve checks that speaker's membership again and keeps the original session and turn. The gateway acknowledges the request only after Eve accepts it. It reports a completed stop only after the turn ends as cancelled.
+
+An amendment needs the original requester, a current running turn with no open interaction and the next revision. Up to 12 corrections are accepted. Eve rereads the event tail to determine which competing append won. Replaying the same correction can recover the accepted revision.
 
 A recorded correction can arrive while a model call is in flight. The harness associates the revision with a particular attempt. Only a completed run that included it can prove application. Progress distinguishes `recorded`, `applied` and `no-remaining-step`. A correction cannot undo a side effect that has already happened.
 

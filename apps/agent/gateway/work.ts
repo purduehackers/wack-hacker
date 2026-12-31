@@ -7,7 +7,7 @@ import { artifacts } from "../lib/artifacts.ts";
 import { historySource } from "../lib/history.ts";
 import { memoryRef } from "../lib/memory.ts";
 import { progress } from "../lib/progress.ts";
-import { corrections, operation, question, response, subject } from "../lib/wire.ts";
+import { corrections, operation, question, response, subject, type Stop } from "../lib/wire.ts";
 import type { Ledger } from "./ledger.ts";
 import type { Settings } from "./settings.ts";
 
@@ -99,11 +99,15 @@ export function before(a: string, b: string) {
   return a.padStart(20, "0") < b.padStart(20, "0");
 }
 
-/** Controls can target one request by its owner. Never select the last speaker in a channel. */
-export function owned(records: Work[], thread: string, owner: string) {
+/** Only a direct request in a thread can refer to a different speaker's live task. */
+function activeTasks(records: Work[], job: Received) {
+  const shared = job.channel !== job.parent && !job.implicit;
   return records.filter(
     (item): item is Running =>
-      item.phase === "running" && item.thread === thread && item.owner === owner,
+      item.phase === "running" &&
+      item.thread === job.channel &&
+      item.parent === job.parent &&
+      (shared || item.owner === job.owner),
   );
 }
 
@@ -131,9 +135,9 @@ export function withCorrection(
   };
 }
 
-/** A correction must keep its original target even when a daemon restarts. */
+/** Pin the turn before routing. A pin identifies a target without granting control. */
 export function pin(job: Received, records: Work[], replySource?: string) {
-  const matches = owned(records, job.channel, job.owner);
+  const matches = activeTasks(records, job);
   const current = matches[0];
   if (
     matches.length === 1 &&
@@ -148,6 +152,16 @@ export function pin(job: Received, records: Work[], replySource?: string) {
       revision: Math.max(current.accepted ?? 0, current.progress?.changes ?? 0),
     };
   }
+}
+
+/** A pending read alone does not confirm that Eve accepted the stop. */
+export function stopRequested(op: Stop, receipt: z.output<typeof response>) {
+  return (
+    receipt.kind === "pending" &&
+    receipt.session === op.session &&
+    receipt.turn === op.turn &&
+    receipt.progress?.phase === "cancellation-requested"
+  );
 }
 
 /** Read the admitted session after a restart. A stale stop cannot reach the next turn. */
@@ -242,6 +256,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
   )
     return job;
   const prior = job.phase === "running" ? job.progress : undefined;
+  if (prior?.phase === "cancellation-requested" && result.kind === "pending") return job;
   const state =
     result.kind === "lost"
       ? prior && { ...prior, blocked: false, phase: "lost" as const }

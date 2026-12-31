@@ -7,7 +7,7 @@ import { audit, type Audited, type Subject } from "../lib/wire.ts";
 const stop =
   /^(?:wait[,!]? |actually,? )?(?:(?:can|could|would) you )?(?:please )?(?:(?:stop|cancel|abort|pause)(?: (?:this|that|it|working|(?:this|that|the|my) (?:task|request)))?|(?:do not|don['’]t|stop|hold off on) (?:send|post|publish|email|submit|deploy|ship|run|continue|writing|working|sending|publishing|posting)(?: (?:it|this|that|anything|the (?:email|post|draft|message)))?)(?: (?:yet|now|please))?$/iu;
 
-/** Only cancellation needs to bypass the conversational router. */
+/** Stop an unsent burst immediately. The router can also request cancellation in context. */
 export function control(input: string) {
   return stop.test(input.trim().replace(/[.!? ]+$/u, "")) ? "stop" : "other";
 }

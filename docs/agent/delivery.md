@@ -62,7 +62,8 @@ The job age limit is 30 minutes for received and ready, 150 minutes for running 
 
 ```mermaid
 flowchart TD
-    R[Ready objective] --> A[Initial acknowledgement]
+    R[Ready objective] --> T[Eve admits the job]
+    T --> A[Initial acknowledgement]
     E[Eve calls and completed runs] --> P[Project bounded milestones]
     P --> G{Running, unblocked and interval elapsed?}
     G -->|Yes| N[Select one new verified or qualified update]
@@ -73,7 +74,7 @@ flowchart TD
     P --> S[Viewer-specific status on request]
 ```
 
-- Typing is a transient signal, throttled to eight seconds per source and destination. The ready acknowledgement describes intent before the first tool result.
+- Typing is a transient signal, throttled to eight seconds per source and destination. The gateway waits for Eve to admit the job before it announces the objective. Queued follow-ups stay quiet.
 - [Eve progress](../../apps/agent/agent/lib/progress.ts) classifies calls by adapter and validates their outputs. A successful HTTP exchange alone is insufficient. For example, a web call without usable evidence can be `attempted`. An interrupted write can be `unknown`. The [wire projection](../../apps/agent/lib/progress.ts) holds up to 12 milestones and nine file summaries.
 - [Notice selection](../../apps/agent/gateway/progress.ts) waits at least 12 seconds between updates and skips blocked work. It prefers staged files and confirmed lookups. Ordinary work can name a lookup in progress. Internal commands and unsuccessful attempts stay out of the chat. After 30 quiet seconds a generic check-in can fill that slot. Thread recaps get at most one update after the acknowledgement. The gateway records sent categories before the optional post. Losing an update is possible. Repeated polls do not replay it.
 

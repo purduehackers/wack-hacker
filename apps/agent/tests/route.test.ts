@@ -235,6 +235,16 @@ test("a peer can ask about a running thread task without seeing its details", as
   }
 });
 
+test("a peer's natural language stop discards the router's unverified acknowledgement", async () => {
+  const model = fixture(
+    '{"intent":"operational","observation":"none","tone":"serious","response":"stop","text":"Got it, stopping."}',
+  );
+  const text = "stop doing whatever you're doing";
+  expect(await route(text, model, { activeThreadTask: true })).toEqual({ kind: "stop" });
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt.at(-1))).toContain(text);
+  expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("Use stop");
+});
+
 test("the model can acknowledge, clarify or route a live task control", async () => {
   const reply = (response: string, text: string) =>
     fixture(
@@ -255,7 +265,7 @@ test("the model can acknowledge, clarify or route a live task control", async ()
 
 for (const invalid of [
   "{}",
-  '{"intent":"question","observation":"none","tone":"serious","response":"stop","text":"cancelled"}',
+  '{"intent":"question","observation":"none","tone":"serious","response":"stop","text":"cancelled","turn":"another"}',
   '{"intent":"question","observation":"none","tone":"serious","response":"work","text":"Next steps","actor":"Ray"}',
 ])
   test("recovery / " + invalid, async () => {

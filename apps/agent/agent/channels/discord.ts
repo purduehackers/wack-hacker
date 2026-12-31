@@ -24,7 +24,7 @@ import type { Progress } from "../../lib/progress.ts";
 import { address, type Amendment, operation, type Subject } from "../../lib/wire.ts";
 import { historySources } from "../lib/alexandria.ts";
 import { artifactReceipts } from "../lib/artifacts.ts";
-import { cancelApprovals, expireReview, pendingApproval, respond } from "../lib/interactions.ts";
+import { requestStop, expireReview, pendingApproval, respond } from "../lib/interactions.ts";
 import { captureTurn } from "../lib/memory/receipts.ts";
 import { project } from "../lib/progress.ts";
 import { reconcileTurn } from "../lib/providers/reconcile.ts";
@@ -150,18 +150,14 @@ async function inspect(
   events: readonly ReceivedEvent[],
 ) {
   const task = turns(view).find((item) => item.metadata?.source === op.source);
-  if (op.action === "stop" && (task?.turnId !== op.turn || task.status !== "running"))
+  if (op.action === "stop" && (await requestStop(session, task, op)) === "rejected")
     return Response.json({ kind: "rejected" });
   if (!task) return Response.json({ kind: "pending", session: session.id });
   const updates = changes(view, session.id, task.turnId);
   const progress = project(view, task, updates);
   if (task.status === "running") {
     const turn = task.turnId;
-    if (op.action === "stop") {
-      await session.cancel({ turnId: turn });
-      progress.phase = "cancellation-requested";
-      await cancelApprovals(session.id, turn);
-    }
+    if (op.action === "stop") progress.phase = "cancellation-requested";
     const approval =
       progress.phase === "waiting-for-approval" && op.action === "read"
         ? await pendingApproval(session, view, op, events)

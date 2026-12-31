@@ -232,10 +232,13 @@ test("one thread update survives a restart, empty searches and slow comparisons"
     blocked: false,
     milestones: [{ activity: "history" as const, state: "confirmed" as const, at: 12_000 }],
   };
-  const initial = notice(ready, 0);
+  expect(notice(ready, 0).kind).toBe("quiet");
+  const accepted = advance(ready, { kind: "pending", session: "session" });
+  if (accepted.phase !== "running") return expect.unreachable("Missing admission");
+  const initial = notice(accepted, 0);
   if (initial.kind !== "announce") return expect.unreachable("Missing acknowledgement");
   const job = advance(
-    { ...ready, notices: initial.state },
+    { ...accepted, notices: initial.state },
     { kind: "pending", session: "session", turn: "turn", progress },
   );
   if (job.phase !== "running") return expect.unreachable("Missing turn");
@@ -263,6 +266,7 @@ test("ordinary tasks report one interim state and never regress from a confirmed
     source: "100000000000000007",
     at: 0,
     objective: "Check listings",
+    notices: { at: 0, sent: [] },
     turn: "t",
     session: "s",
   };

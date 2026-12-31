@@ -47,10 +47,16 @@ function milestone(progress: Progress, since: number, sent: string[], now: numbe
   return quiet;
 }
 
-/** A short thread recap needs at most one check-in after the acknowledgement. */
+/** Wait for Eve to admit the job. A queued follow-up may never run. */
 export function notice(job: Ready | Running, now: number) {
   const quiet = { kind: "quiet" } as const;
-  if (job.phase === "ready" && !job.notices) {
+  if (
+    job.phase === "ready" ||
+    job.progress?.blocked ||
+    (job.progress && job.progress.phase !== "running")
+  )
+    return quiet;
+  if (!job.notices) {
     const title = job.objective;
     const text =
       title && title !== "Project discussion"
@@ -58,14 +64,8 @@ export function notice(job: Ready | Running, now: number) {
         : "I'm on it.";
     return { kind: "announce" as const, text, state: { at: now, sent: [] } };
   }
-  if (
-    job.phase !== "running" ||
-    !job.turn ||
-    job.progress?.phase !== "running" ||
-    job.progress.blocked
-  )
-    return quiet;
-  const { at, sent } = job.notices ?? { at: job.at, sent: [] };
+  if (!job.turn || !job.progress) return quiet;
+  const { at, sent } = job.notices;
   if (now - at < 12_000 || (job.recap && sent.length)) return quiet;
   const update = milestone(job.progress, at, sent, now, !!job.recap);
   if (!update.keys.length) return quiet;

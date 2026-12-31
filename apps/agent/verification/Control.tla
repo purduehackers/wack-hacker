@@ -49,15 +49,15 @@ Advance ==
         /\ phase' = "paint"
      \/ /\ phase = "paint"
         /\ phase' \in Terminal
-  /\ reports' = IF phase' = "ready" THEN 1 ELSE reports
+  /\ reports' = IF phase' = "running" THEN 1 ELSE reports
   /\ UNCHANGED <<lease, admissions, task, revision, correction, actor, branch, bad>>
 
-\* This single control pins task 1 at revision 0. A contribution from
-\* another speaker or branch must never become a command for this task.
+\* Actor 1 owns the task. Actor 2 is a peer. Actor 3 is an organizer.
+\* Only the requester can change the objective.
 Pin ==
   /\ phase = "running" /\ task = 1 /\ revision = 0
   /\ correction = "none"
-  /\ actor' \in {1, 2} /\ branch' \in {1, 2}
+  /\ actor' \in {1, 2, 3} /\ branch' \in {1, 2}
   /\ correction' \in {"pinned", "stop"}
   /\ UNCHANGED <<reports, lease, admissions, phase, task, revision, bad>>
 
@@ -71,16 +71,21 @@ CompetingAmendment ==
   /\ revision' = 1
   /\ UNCHANGED <<reports, lease, admissions, phase, task, correction, actor, branch, bad>>
 
-\* Stop is also pinned. A revision change within this same turn does
-\* not prevent the requester from cancelling it. Effect checks the race
-\* between the cancellation and dispatch of an authorized operation.
-Stop ==
+\* An accepted stop is a request. Only the terminal outcome confirms it.
+Stop(receipt) ==
   /\ phase = "running" /\ correction = "stop"
-  /\ (actor = 1 \/ Fault = "stop-actor")
-  /\ branch = 1
+  /\ (actor \in {1, 3} \/ Fault = "stop-actor")
+  /\ (branch = 1 \/ Fault = "stop-branch")
   /\ (task = 1 \/ Fault = "stop-turn")
+  /\ (receipt \/ Fault = "stop-receipt")
+  /\ correction' = "requested"
+  /\ bad' = (bad \/ actor = 2 \/ branch # 1 \/ task # 1 \/ ~receipt)
+  /\ UNCHANGED <<reports, lease, admissions, phase, task, revision, actor, branch>>
+
+Cancelled ==
+  /\ phase = "running" /\ correction = "requested" /\ task = 1
   /\ phase' = "paint" /\ correction' = "cancelled"
-  /\ bad' = (bad \/ actor # 1 \/ branch # 1 \/ task # 1)
+  /\ UNCHANGED bad
   /\ UNCHANGED <<reports, lease, admissions, task, revision, actor, branch>>
 
 Record ==
@@ -112,6 +117,7 @@ Project(reader) ==
 \* and one distinct lookup result. Another poll cannot repeat that result.
 Report(confirmed, waiting) ==
   /\ (phase = "running" \/ (phase = "paint" /\ Fault = "late-report"))
+  /\ correction # "requested"
   /\ (reports = 1 \/ (reports = 2 /\ Fault = "duplicate-report"))
   /\ (confirmed \/ Fault = "unconfirmed-report")
   /\ (~waiting \/ Fault = "blocked-report")
@@ -121,7 +127,8 @@ Report(confirmed, waiting) ==
 
 Next ==
   \/ Restart \/ Admit(1) \/ Admit(2) \/ Advance \/ LoseDestination
-  \/ Pin \/ ReplaceTask \/ CompetingAmendment \/ Record \/ Apply \/ Stop
+  \/ Pin \/ ReplaceTask \/ CompetingAmendment \/ Record \/ Apply
+  \/ Stop(TRUE) \/ Stop(FALSE) \/ Cancelled
   \/ Report(TRUE, FALSE) \/ Report(FALSE, FALSE) \/ Report(TRUE, TRUE)
   \/ Project(1) \/ Project(2) \/ UNCHANGED vars
 

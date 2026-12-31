@@ -27,6 +27,8 @@ manual checks appropriate to the change. Use Bun for any additional tests.
 
 The model decides what a message means and whether it needs tools. The gateway binds explicit replies, active threads and expected speakers.
 Return evidence and gaps without instructions about which source to try next. Keep access, approval and receipt checks at the tool and delivery boundaries.
+Only the requester can amend a task. An organizer can directly request a stop in the same thread.
+Keep the original source, session and turn through retries. Acknowledge work after admission and a stop request after Eve accepts it.
 
 ## Provider actions
 

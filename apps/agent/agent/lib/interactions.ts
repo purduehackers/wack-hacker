@@ -1,5 +1,6 @@
 /** @fileoverview Bridge one bound Eve approval at a time to the authenticated gateway. */
 
+import { recheckMember, type DiscordReader } from "@wack/discord/members.ts";
 import { Result } from "better-result";
 import {
   activeTurn,
@@ -9,6 +10,7 @@ import {
   type Interaction,
   type ReceivedEvent,
   type SessionView,
+  type TurnObservation,
 } from "eve/events";
 import type { Session } from "eve/sessions";
 import { z } from "zod";
@@ -23,7 +25,7 @@ import {
 import { mayDecide, type Recheck } from "../../lib/approvals.ts";
 import type { Effect } from "../../lib/effects.ts";
 import { reviewer } from "../../lib/policy.ts";
-import type { Approval, Decision, Subject } from "../../lib/wire.ts";
+import type { Approval, Decision, Stop, Subject } from "../../lib/wire.ts";
 import { effectProposal } from "./effect-interaction.ts";
 import {
   canResumeWithAccess,
@@ -246,4 +248,35 @@ export async function respond(session: ReviewSession, view: SessionView, op: Dec
 /** Cancellation invalidates unfinished decisions. In-flight writes retain their receipts. */
 export async function cancelApprovals(sessionId: string, turnId: string) {
   await actionStore()?.invalidateTurn(sessionId, turnId);
+}
+
+/** A stop keeps the requester's session. Only a current organizer can intervene in another person's thread task. */
+export async function requestStop(
+  session: Pick<Session, "id" | "cancel">,
+  task: Pick<TurnObservation, "turnId" | "status" | "metadata"> | undefined,
+  op: Stop,
+  read?: DiscordReader,
+) {
+  if (
+    session.id !== op.session ||
+    task?.turnId !== op.turn ||
+    task.status !== "running" ||
+    task.metadata?.source !== op.source
+  )
+    return "rejected";
+  const { actor, parent, thread } = op;
+  if (
+    actor &&
+    actor !== op.owner &&
+    (parent === thread ||
+      !(await recheckMember(
+        { owner: actor, parent, thread, organizer: false, review: true },
+        read,
+      )))
+  )
+    return "rejected";
+  const delivery = await session.cancel({ turnId: op.turn });
+  if (delivery.sessionId !== op.session) return "rejected";
+  await cancelApprovals(session.id, op.turn);
+  return "cancellation-requested";
 }

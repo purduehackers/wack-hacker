@@ -11,6 +11,7 @@ import { emptySessionView } from "eve/events";
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import cms, { publicEvent } from "../agent/connections/cms.ts";
 import hunter from "../agent/connections/hunter.ts";
+import { requestStop } from "../agent/lib/interactions.ts";
 import { operationFacts } from "../agent/lib/providers/authorization.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
 import { providerOutput } from "../agent/lib/providers/scope.ts";
@@ -164,6 +165,50 @@ function discordFixture() {
   ]);
   return { records, read: async (path: string) => records.get(path) };
 }
+
+test("an organizer can stop another requester's exact live turn without taking ownership", async () => {
+  const { records, read } = discordFixture();
+  const op = {
+    ...pilot,
+    action: "stop" as const,
+    source: "100000000000000007",
+    owner: other,
+    actor: owner,
+    session: "session",
+    turn: "transcription",
+    organizer: false,
+  };
+  const live = { status: "running" as const, turnId: op.turn, metadata: { source: op.source } };
+  const cancelled: unknown[] = [];
+  const session = {
+    id: op.session,
+    cancel: async (input: unknown) => {
+      cancelled.push(input);
+      return {
+        deliveryId: "stop",
+        sessionId: op.session,
+        stream: () => panic("Unexpected stream"),
+        result: () => panic("Unexpected result"),
+      };
+    },
+  };
+  expect(await requestStop(session, { ...live, turnId: "next" }, op, read)).toBe("rejected");
+  expect(await requestStop(session, { ...live, metadata: { source: "earlier" } }, op, read)).toBe(
+    "rejected",
+  );
+  expect(await requestStop(session, live, { ...op, session: "elsewhere" }, read)).toBe("rejected");
+  expect(await requestStop(session, live, { ...op, thread: parent }, read)).toBe("rejected");
+  expect(cancelled).toEqual([]);
+  expect(await requestStop(session, live, op, read)).toBe("cancellation-requested");
+  expect(cancelled).toEqual([{ turnId: op.turn }]);
+  records.set(userPath, { user: { id: owner }, roles: [] });
+  records.set(parentPath, { ...parentRoom, permission_overwrites: [] });
+  expect(await requestStop(session, live, op, read)).toBe("rejected");
+  expect(await requestStop(session, live, { ...op, actor: other }, read)).toBe(
+    "cancellation-requested",
+  );
+  expect(cancelled).toHaveLength(2);
+});
 
 test("review requires a current team principal", async () => {
   const { read } = discordFixture();

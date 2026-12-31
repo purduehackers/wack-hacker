@@ -83,5 +83,6 @@ Promotion reserves the branch with a compare-and-set. A competing message waits.
 | Maya replies to Wack Hacker and asks for a file.                | The explicit edge selects the discussion. Work may open a thread on Maya's message.                                 |
 | Jules mentions Wack Hacker in that thread for a different file. | Jules gets a separate session. The thread orders work so two active turns do not compete for the same conversation. |
 | Maya replies “stop” to her own running task.                    | Cancellation checks the pinned source and turn. It cannot be redirected to Jules's task.                            |
+| An organizer asks Wack to stop Maya's task in the same thread.  | Eve checks the organizer's current role and the pinned turn. Maya keeps control of corrections and draft review.    |
 
 Tests cover [attention cases](../../apps/agent/tests/attention.test.ts), [branch selection](../../apps/agent/tests/relationships.test.ts), [context assembly](../../apps/agent/tests/context.test.ts) and [gateway scenarios](../../apps/agent/tests/gateway.test.ts).

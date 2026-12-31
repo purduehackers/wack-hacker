@@ -42,6 +42,8 @@ const active = subject.extend({
   session: z.string().min(1).max(256),
   turn: z.string().min(1).max(256),
 });
+const stop = active.extend({ action: z.literal("stop"), actor: snowflake.optional() });
+export type Stop = z.output<typeof stop>;
 export const amendment = active.extend({
   action: z.literal("amend"),
   actor: snowflake,
@@ -114,7 +116,7 @@ export const operation = z.discriminatedUnion("action", [
     files: z.array(file).max(120).optional(),
   }),
   subject.extend({ action: z.literal("read"), session: z.string().min(1).max(256) }),
-  active.extend({ action: z.literal("stop") }),
+  stop,
   active.extend({ action: z.literal("finish") }),
   amendment,
   decision,

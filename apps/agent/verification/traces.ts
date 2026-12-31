@@ -231,10 +231,13 @@ function progressPath() {
     at: 0,
     objective: "Check event times",
   };
-  const start = notice(job, 0);
+  assert.equal(notice(job, 0).kind, "quiet");
+  const admitted = advance(job, { kind: "pending", session: "session" });
+  assert.ok(admitted.phase === "running");
+  const start = notice(admitted, 0);
   assert.ok(start.kind === "announce");
   const running = advance(
-    { ...job, notices: start.state },
+    { ...admitted, notices: start.state },
     {
       kind: "pending",
       session: "session",
@@ -281,7 +284,7 @@ function progressPath() {
     [
       { phase: "idle" },
       { phase: "received" },
-      { phase: job.phase, reports: 1 },
+      { phase: job.phase, reports: 0 },
       { phase: running.phase, reports: 1 },
       { phase: running.phase, reports: 1 + update.state.sent.length },
       { phase: resumed.phase, lease: 2, reports: 2 },
@@ -315,18 +318,22 @@ export function controlPaths() {
       "Advance",
       "Advance",
     ),
-    via(
-      [
-        idle,
-        ...phases(work, "prepare", "pending"),
-        { phase: "running", correction: "stop", actor: 1, branch: 1 },
-        { phase: "paint", correction: "cancelled" },
-        { phase: "retired" },
-      ],
-      ...start,
-      "Pin",
-      "Stop",
-      "Advance",
+    ...[1, 3].map((actor) =>
+      via(
+        [
+          idle,
+          ...phases(work, "prepare", "pending"),
+          { phase: "running", correction: "stop", actor, branch: 1 },
+          { phase: "running", correction: "requested" },
+          { phase: "paint", correction: "cancelled" },
+          { phase: "retired" },
+        ],
+        ...start,
+        "Pin",
+        "Stop",
+        "Cancelled",
+        "Advance",
+      ),
     ),
     via([idle, ...phases(work, "prepare", "pending", "retire")], ...start, "LoseDestination"),
     correctionPath(),
