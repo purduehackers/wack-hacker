@@ -31,6 +31,7 @@ import type { MemoryHit } from "../lib/memory.ts";
 import { captureReply } from "../lib/memory/capture.ts";
 import { sourceCheck } from "../lib/memory/discord.ts";
 import { recall, stillVisible } from "../lib/memory/recall.ts";
+import type { Progress } from "../lib/progress.ts";
 import type { Subject } from "../lib/wire.ts";
 import { conversation, originOf } from "./context.ts";
 import { auditCommand, control, status } from "./controls.ts";
@@ -42,7 +43,7 @@ import { paint } from "./paint.ts";
 import { notice } from "./progress.ts";
 import { deliverQuestion, questionReply, submitQuestion } from "./question.ts";
 import { Relationships, type Branch } from "./relationships.ts";
-import { route, workContext, type Decision } from "./route.ts";
+import { route, shouldReport, workContext, type Decision } from "./route.ts";
 import type { Settings } from "./settings.ts";
 import {
   advance,
@@ -701,18 +702,27 @@ export class Discord {
   }
 
   /** Reserve an optional update in the same fenced transition as its work. Only final replies retry. */
-  async #save(job: Work, raw: string) {
+  async #save(job: Work, raw: string, previous?: Progress) {
     const active = job.phase === "ready" || job.phase === "running" ? job : undefined;
-    const update = active && notice(active, Date.now());
-    if (active && update?.kind === "announce") active.notices = update.state;
+    const update = active && notice(active, previous);
+    if (active && update?.kind === "announce") active.notices = { at: Date.now() };
     const saved = JSON.stringify(job);
-    const current = saved === raw || (await this.#ledger.replace(job.source, raw, saved));
-    if (current && active && update?.kind === "announce")
-      await Result.tryPromise(() => this.#announce(active, saved, update.text));
+    if (saved === raw) return { saved, current: true };
+    const current = await this.#ledger.replace(job.source, raw, saved);
+    if (current && active && update && update.kind !== "quiet") {
+      const post = this.#announce(active, saved, update);
+      if (update.kind === "announce") await Result.tryPromise(() => post);
+      else void this.#track(post);
+    }
     return { saved, current };
   }
 
-  async #announce(job: Ready | Running, saved: string, text: string) {
+  async #announce(
+    job: Ready | Running,
+    saved: string,
+    update: Exclude<ReturnType<typeof notice>, { kind: "quiet" }>,
+  ) {
+    if (update.kind === "consider" && !(await shouldReport(update.context))) return;
     const target = await this.#destination(job);
     if (
       Result.isError(target) ||
@@ -721,8 +731,8 @@ export class Discord {
     )
       return;
     const post = await target.value.send({
-      ...paint(text, job.source, job.thread === job.channel),
-      nonce: "p" + job.source + "-" + (job.notices?.sent.length ?? 0),
+      ...paint(update.text, job.source, job.thread === job.channel),
+      nonce: "p" + Bun.CryptoHasher.hash("sha256", saved, "hex").slice(0, 24),
       flags: MessageFlags.SuppressNotifications,
     });
     await this.#recordReply(job, post.id);
@@ -882,7 +892,11 @@ export class Discord {
     )
       return;
     if (next === job) return;
-    const { current, saved } = await this.#save(next, raw);
+    const { current, saved } = await this.#save(
+      next,
+      raw,
+      job.phase === "running" ? job.progress : undefined,
+    );
     if (!current) return;
     if (next.phase === "paint") await this.#step(next, saved);
     if (next.phase === "running" && receipt.kind === "pending" && receipt.question)

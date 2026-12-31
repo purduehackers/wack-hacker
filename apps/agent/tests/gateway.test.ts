@@ -335,12 +335,7 @@ test.skipIf(!url)("a staging restart retires queued requests from removed users"
   expect(box.paints).toHaveLength(0);
 });
 
-test.skipIf(!url)("a restart stays quiet until a different source returns evidence", async () => {
-  await using box = fixture();
-  using cleanup = new DisposableStack();
-  const started = Date.now();
-  const clock = spyOn(Date, "now").mockReturnValue(started);
-  cleanup.defer(() => clock.mockRestore());
+function recapWorker(started: number, redisUrl: string) {
   const step = {
     revision: 4,
     updatedAt: started + 7000,
@@ -353,10 +348,10 @@ test.skipIf(!url)("a restart stays quiet until a different source returns eviden
       at: started + 7000,
     })),
   };
-  let done = false;
+  const task = { done: false };
   const calls: string[] = [];
   const secret = crypto.randomUUID();
-  using endpoint = Bun.serve({
+  const endpoint = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
@@ -367,7 +362,7 @@ test.skipIf(!url)("a restart stays quiet until a different source returns eviden
       if (!body.success) return new Response("Bad input", { status: 400 });
       calls.push(body.data.action + " " + URL.parse(request.url)?.pathname);
       return Response.json(
-        done
+        task.done
           ? { kind: "answer", text: "Friday at 8. @everyone" }
           : {
               kind: "pending",
@@ -382,10 +377,32 @@ test.skipIf(!url)("a restart stays quiet until a different source returns eviden
     DISCORD_BOT_TOKEN: "test",
     DISCORD_BOT_CLIENT_ID: bot,
     DISCORD_CHANNEL_IDS: [parent],
-    REDIS_URL: box.redisUrl,
+    REDIS_URL: redisUrl,
     EVE_SERVICE_URL: endpoint.url.href,
     AGENT_INGRESS_SECRET: secret,
   };
+  return {
+    calls,
+    settings,
+    task,
+    step,
+    [Symbol.asyncDispose]() {
+      return endpoint.stop(true);
+    },
+  };
+}
+
+test.skipIf(!url)("recap decisions survive restarts and expire at delivery", async () => {
+  await using box = fixture();
+  using cleanup = new DisposableStack();
+  box.decision.mockResolvedValue({ kind: "work", title: "Compare events", recap: true });
+  const review = spyOn(router, "shouldReport").mockResolvedValue(true);
+  cleanup.defer(() => review.mockRestore());
+  const started = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(started);
+  cleanup.defer(() => clock.mockRestore());
+  await using worker = recapWorker(started, box.redisUrl);
+  const { calls, settings, step, task } = worker;
   const gateway = new Discord(box.client, settings, box.ledger);
   const poll = async (worker: Discord, elapsed: number) => {
     clock.mockReturnValue(started + elapsed);
@@ -398,14 +415,18 @@ test.skipIf(!url)("a restart stays quiet until a different source returns eviden
   expect(calls).toEqual(["start /discord"]);
   expect(box.paints.map((post) => post.content)).toEqual(["I'll compare events."]);
   await poll(gateway, 8000);
-  expect(box.paints).toHaveLength(1);
-  await poll(gateway, 12_000);
   expect(box.paints[1]?.content).toBe("I checked the website and Discord events.");
+  review.mockResolvedValueOnce(false);
+  step.revision += 1;
+  step.updatedAt = started + 9000;
+  step.milestones.push({ activity: "web", state: "confirmed", at: step.updatedAt });
+  await poll(gateway, 9000);
   const successor = new Discord(box.client, settings, box.ledger);
   for (const elapsed of [26_000, 43_000, 80_000, 180_000]) {
     await poll(successor, elapsed);
     expect(box.paints).toHaveLength(2);
   }
+  expect(review).toHaveBeenCalledTimes(2);
   step.revision += 1;
   step.updatedAt = started + 181_000;
   step.milestones.push({ activity: "history", state: "confirmed", at: step.updatedAt });
@@ -419,9 +440,22 @@ test.skipIf(!url)("a restart stays quiet until a different source returns eviden
     expect(post.flags).toBe(MessageFlags.SuppressNotifications);
     expect(post.allowedMentions).toEqual({ parse: [], repliedUser: false });
   }
-  done = true;
-  await poll(successor, 182_000);
+  const pending = Promise.withResolvers<boolean>();
+  const reviewing = Promise.withResolvers<void>();
+  review.mockImplementationOnce(() => {
+    reviewing.resolve();
+    return pending.promise;
+  });
+  step.revision += 1;
+  step.updatedAt += 100;
+  step.milestones.push({ activity: "history", state: "confirmed", at: step.updatedAt });
+  await successor.sweep();
+  await reviewing.promise;
+  task.done = true;
+  await poll(gateway, 182_000);
   expect(await box.ledger.entries()).toEqual([]);
+  pending.resolve(true);
+  await successor.drain();
   await gateway.receive(box.message);
   expect(calls.filter((item) => item === "start /discord")).toHaveLength(1);
   expect(new Set(box.paints.map((post) => post.nonce)).size).toBe(4);

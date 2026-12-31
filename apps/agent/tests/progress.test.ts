@@ -214,7 +214,7 @@ test("an empty search and Exa's two text formats produce accurate progress", () 
   }
 });
 
-test("one thread update survives a restart, empty searches and slow comparisons", () => {
+test("a recap offers new evidence after a restart, even from the same source", () => {
   const ready = {
     ...pilot,
     phase: "ready" as const,
@@ -232,29 +232,44 @@ test("one thread update survives a restart, empty searches and slow comparisons"
     blocked: false,
     milestones: [{ activity: "history" as const, state: "confirmed" as const, at: 12_000 }],
   };
-  expect(notice(ready, 0).kind).toBe("quiet");
+  expect(notice(ready, undefined).kind).toBe("quiet");
   const accepted = advance(ready, { kind: "pending", session: "session" });
   if (accepted.phase !== "running") return expect.unreachable("Missing admission");
-  const initial = notice(accepted, 0);
+  const initial = notice(accepted, undefined);
   if (initial.kind !== "announce") return expect.unreachable("Missing acknowledgement");
   const job = advance(
-    { ...accepted, notices: initial.state },
+    { ...accepted, notices: { at: 0 } },
     { kind: "pending", session: "session", turn: "turn", progress },
   );
   if (job.phase !== "running") return expect.unreachable("Missing turn");
-  const first = notice(job, 12_000);
-  if (first.kind !== "announce") return expect.unreachable("Missing history update");
+  const first = notice(job, undefined);
+  if (first.kind !== "consider") return expect.unreachable("Missing history update");
   expect(first.text).toBe("I checked past Discord messages.");
-  const resumed = decode(JSON.stringify({ ...job, notices: first.state })).data;
+  const resumed = decode(JSON.stringify({ ...job, notices: { at: 0, sent: ["history"] } })).data;
   if (resumed?.phase !== "running") return expect.unreachable("Missing saved turn");
+  expect(notice(resumed, resumed.progress).kind).toBe("quiet");
+  const staged = { ...progress, artifacts: [{ name: "private.pdf", size: 100 }] };
+  const files = notice({ ...resumed, progress: staged }, resumed.progress);
+  expect(files).toMatchObject({ kind: "consider", text: "I've got the PDF ready to attach." });
+  expect(JSON.stringify(files)).not.toContain("private");
+  expect(notice({ ...resumed, progress: staged }, staged).kind).toBe("quiet");
+  for (const activity of ["web", "history"] as const) {
+    const snapshot = {
+      ...progress,
+      milestones: [{ activity, state: "confirmed" as const, at: 12_001 }],
+    };
+    expect(notice({ ...resumed, progress: snapshot }, resumed.progress)).toMatchObject({
+      kind: "consider",
+      context: { previous: first.text },
+    });
+  }
   for (const [activity, state] of [
     ["history", "started"],
     ["history", "failed"],
     ["web", "attempted"],
-    ["web", "confirmed"],
   ] as const) {
     const snapshot = { ...progress, milestones: [{ activity, state, at: 70_000 }] };
-    expect(notice({ ...resumed, progress: snapshot }, 75_000).kind).toBe("quiet");
+    expect(notice({ ...resumed, progress: snapshot }, resumed.progress).kind).toBe("quiet");
   }
 });
 
@@ -266,7 +281,7 @@ test("elapsed time, retries and internal work cannot trigger a progress reply", 
     source: "100000000000000007",
     at: 0,
     objective: "Check listings",
-    notices: { at: 0, sent: [] },
+    notices: { at: 0 },
     turn: "t",
     session: "s",
   };
@@ -285,14 +300,13 @@ test("elapsed time, retries and internal work cannot trigger a progress reply", 
     ["history", "started"],
   ] as const) {
     const progress = { ...snapshot, milestones: [{ activity, state, at: 12_000 }] };
-    expect(notice({ ...job, progress }, 12_000).kind).toBe("quiet");
-    expect(notice({ ...job, progress }, 60_000).kind).toBe("quiet");
+    expect(notice({ ...job, progress }, undefined).kind).toBe("quiet");
   }
   for (let poll = 1; poll <= 12; poll += 1) {
     const now = poll * 30_000;
     const progress = { ...snapshot, updatedAt: now, milestones: [] };
-    expect(notice({ ...job, progress }, now).kind).toBe("quiet");
-    expect(notice({ ...job, progress, recap: true }, now).kind).toBe("quiet");
+    expect(notice({ ...job, progress }, undefined).kind).toBe("quiet");
+    expect(notice({ ...job, progress, recap: true }, undefined).kind).toBe("quiet");
   }
 });
 

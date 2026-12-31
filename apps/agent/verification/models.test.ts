@@ -19,7 +19,7 @@ verify(import.meta.dir, {
     coverage: ["delivered", "uncertain", "retired", "retired", "retired", "delivered", "delivered"],
     requiredSteps: [
       "Pin Stop Cancelled Advance",
-      "Report Restart Advance Advance",
+      "Report Skip Restart Report Advance Advance",
       "LoseDestination",
       "Pin Record Apply Project Advance Advance",
     ],
@@ -28,6 +28,7 @@ verify(import.meta.dir, {
       "duplicate-report": "Report Report",
       "unconfirmed-report": "Advance Advance Report",
       "blocked-report": "Advance Advance Report",
+      "ignored-silence": "Advance Advance Report",
       lease: "Admit",
       duplicate: "Admit Admit",
       reader: "Pin Record Project",

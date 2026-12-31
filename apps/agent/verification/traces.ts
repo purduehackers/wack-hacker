@@ -231,13 +231,13 @@ function progressPath() {
     at: 0,
     objective: "Check event times",
   };
-  assert.equal(notice(job, 0).kind, "quiet");
+  assert.equal(notice(job, undefined).kind, "quiet");
   const admitted = advance(job, { kind: "pending", session: "session" });
   assert.ok(admitted.phase === "running");
-  const start = notice(admitted, 0);
+  const start = notice(admitted, undefined);
   assert.ok(start.kind === "announce");
   const running = advance(
-    { ...admitted, notices: start.state },
+    { ...admitted, notices: { at: 0 }, recap: true },
     {
       kind: "pending",
       session: "session",
@@ -254,38 +254,53 @@ function progressPath() {
   );
   assert.ok(running.phase === "running" && running.progress);
   const snapshot = running.progress;
-  const now = 12_000;
-  assert.equal(notice({ ...running, progress: { ...snapshot, blocked: true } }, now).kind, "quiet");
   assert.equal(
-    notice({ ...running, progress: { ...snapshot, milestones: [] } }, 4 * now).kind,
+    notice({ ...running, progress: { ...snapshot, blocked: true } }, undefined).kind,
+    "quiet",
+  );
+  assert.equal(
+    notice({ ...running, progress: { ...snapshot, milestones: [] } }, undefined).kind,
     "quiet",
   );
   for (const state of ["unknown", "started", "failed", "attempted"] as const) {
     const progress = { ...snapshot, milestones: [{ activity: "cms" as const, state, at: 1000 }] };
-    assert.equal(notice({ ...running, progress }, now).kind, "quiet");
+    assert.equal(notice({ ...running, progress }, undefined).kind, "quiet");
   }
-  const update = notice(running, now);
-  assert.ok(update.kind === "announce" && update.text.includes("website"));
-  const resumed = { ...running, notices: update.state };
-  assert.equal(notice(resumed, 2 * now).kind, "quiet");
-  for (const state of ["started", "failed", "attempted", "confirmed"] as const) {
-    const progress = {
-      ...snapshot,
-      milestones: [{ activity: "cms" as const, state, at: 2 * now }],
-    };
-    assert.equal(notice({ ...resumed, progress }, 4 * now).kind, "quiet");
-    assert.equal(notice({ ...resumed, progress, recap: true }, 4 * now).kind, "quiet");
-  }
-  const final = advance(resumed, { kind: "answer", text: "Friday" });
+  const update = notice(running, undefined);
+  assert.ok(update.kind === "consider" && update.text.includes("website"));
+  const skipped = {
+    ...snapshot,
+    revision: 2,
+    milestones: [
+      ...snapshot.milestones,
+      { activity: "cms", state: "confirmed", at: 2000 } as const,
+    ],
+  };
+  const resumed = { ...running, progress: skipped };
+  assert.equal(notice(resumed, snapshot).kind, "consider");
+  assert.equal(notice(resumed, skipped).kind, "quiet");
+  const progress = {
+    ...skipped,
+    revision: 3,
+    milestones: [
+      ...skipped.milestones,
+      { activity: "discord", state: "confirmed", at: 3000 } as const,
+    ],
+  };
+  const next = notice({ ...resumed, progress }, skipped);
+  assert.ok(next.kind === "consider" && next.text.includes("Discord events"));
+  const final = advance({ ...resumed, progress }, { kind: "answer", text: "Friday" });
   assert.equal(final.phase, "paint");
   return via(
     [
       { phase: "idle" },
       { phase: "received" },
-      { phase: job.phase, reports: 0 },
-      { phase: running.phase, reports: 1 },
-      { phase: running.phase, reports: 1 + update.state.sent.length },
-      { phase: resumed.phase, lease: 2, reports: 2 },
+      { phase: job.phase, reviewed: 0 },
+      { phase: running.phase, reviewed: 1 },
+      { phase: running.phase, reviewed: 1 + snapshot.revision },
+      { phase: resumed.phase, reviewed: 1 + skipped.revision },
+      { phase: resumed.phase, lease: 2, reviewed: 1 + skipped.revision },
+      { phase: resumed.phase, lease: 2, reviewed: 1 + progress.revision },
       { phase: final.phase },
       { phase: "delivered" },
     ],
@@ -293,7 +308,9 @@ function progressPath() {
     "Advance",
     "Advance",
     "Report",
+    "Skip",
     "Restart",
+    "Report",
     "Advance",
     "Advance",
   );

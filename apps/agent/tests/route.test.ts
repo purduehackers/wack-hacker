@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { MockLanguageModelV4 } from "ai/test";
 
 import { paint } from "../gateway/paint.ts";
-import { route, type Decision } from "../gateway/route.ts";
+import { route, shouldReport, type Decision } from "../gateway/route.ts";
 
 function fixture(text: string, finish: "stop" | "length" = "stop") {
   return new MockLanguageModelV4({
@@ -20,6 +20,22 @@ function fixture(text: string, finish: "stop" | "length" = "stop") {
     },
   });
 }
+
+test("the conversational model can share or skip the same verified update", async () => {
+  const context = {
+    objective: "Summarize this thread",
+    elapsedSeconds: 7,
+    previous: "I checked past Discord messages.",
+    update: "I checked public sources.",
+  };
+  const model = fixture('{"announce":true}');
+  expect(await shouldReport(context, model)).toBe(true);
+  expect(model.doGenerateCalls[0]?.prompt.at(-1)?.content).toEqual([
+    { type: "text", text: JSON.stringify(context) },
+  ]);
+  expect(await shouldReport(context, fixture('{"announce":false}'))).toBe(false);
+  expect(await shouldReport(context, fixture("unreadable"))).toBe(false);
+});
 
 test("a playful greeting leaves room for an answer in the shared reasoning budget", async () => {
   const model = fixture(
