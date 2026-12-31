@@ -30,7 +30,7 @@ import { project } from "../lib/progress.ts";
 import { reconcileTurn } from "../lib/providers/reconcile.ts";
 import { answerQuestion, pendingQuestion } from "../lib/question.ts";
 import { changes, answerMemory, updateKind } from "../lib/updates.ts";
-import { prepareUploads } from "../lib/uploads.ts";
+import { followup, prepareUploads } from "../lib/uploads.ts";
 import { auditTurn } from "../tools/list_audit_log.ts";
 
 function authorized(request: Request) {
@@ -97,7 +97,7 @@ async function completed(
   await Result.tryPromise(() => reconcileTurn(view, op, task.turnId));
   if (task.outcome === "cancelled")
     return Response.json({ kind: "answer", text: "Stopped.", progress });
-  if (task.outcome !== "completed") return Response.json({ kind: "lost" });
+  if (task.outcome !== "completed") return Response.json({ kind: "lost", reason: "worker" });
   const text = reply(view, task.turnId)
     .filter((p) => p.kind === "text" && p.phase === "reply" && !p.interrupted)
     .map((p) => z.string().safeParse(p.value).data ?? "")
@@ -105,18 +105,25 @@ async function completed(
   const history = historySources(view, task.turnId);
   const memory = answerMemory(view);
   const files = artifactReceipts(view, op.session, task.turnId);
-  if (Result.isError(files)) return Response.json({ kind: "lost" });
-  if (memory === "unverified" || !text.trim() || (history && !history.length))
-    return Response.json({ kind: "lost" });
+  if (Result.isError(files)) return Response.json({ kind: "lost", reason: "files" });
+  if (memory === "unverified") return Response.json({ kind: "lost", reason: "memory" });
+  if (history && !history.length) return Response.json({ kind: "lost", reason: "history" });
+  if (!text.trim()) return Response.json({ kind: "lost", reason: "reply" });
   await Result.tryPromise(() => captureTurn(op, task, text, view));
   return Response.json({ kind: "answer", text, progress, history, memory, artifacts: files.value });
 }
 
 /** A later writer sees the earlier proposal even when both read the same revision. */
-async function amend(session: Session, view: SessionView, op: Amendment) {
+async function amend(
+  session: Session,
+  view: SessionView,
+  input: Extract<z.output<typeof operation>, { action: "amend" }>,
+) {
+  const { files: _files, ...op } = input;
   const rejected = Response.json({ kind: "rejected" });
+  /** The correction ID survives changes to signed attachment URLs. */
   const receipt = (entry?: Amendment) =>
-    entry?.source === op.source && entry.correction === op.correction && entry.text === op.text
+    entry?.source === op.source && entry.correction === op.correction
       ? Response.json({ kind: "amended", revision: op.revision + 1 })
       : rejected;
   if (op.actor !== op.owner || op.source === op.correction) return rejected;
@@ -128,12 +135,13 @@ async function amend(session: Session, view: SessionView, op: Amendment) {
     task.metadata?.source !== op.source ||
     openInteractions(view).length ||
     op.revision !== entries.length ||
-    entries.length >= 12 ||
     entries.some((e) => e.correction === op.correction)
   )
     return rejected;
+  const staged = await followup(input);
+  if (staged.isErr()) return Response.json({ kind: "rejected", reason: "files" });
   const recorded = await Result.tryPromise(async () => {
-    await session.emitData(updateKind, { ...op });
+    await session.emitData(updateKind, { ...op, text: staged.value });
     const tail = await Array.fromAsync(
       session.stream({ follow: false, startIndex: position(view) }),
     );
@@ -189,6 +197,26 @@ async function inspect(
   return completed(view, task, op, progress);
 }
 
+/** An old feedback button cannot close a newer turn or a pending review. */
+async function finish(
+  session: Session,
+  view: SessionView,
+  op: Extract<z.output<typeof operation>, { action: "finish" }>,
+) {
+  const last = turns(view).at(-1);
+  if (
+    !last ||
+    last.turnId !== op.turn ||
+    last.metadata?.source !== op.source ||
+    activeTurn(view) ||
+    openInteractions(view).length ||
+    (await session.getTurnState()).status !== "idle"
+  )
+    return Response.json({ kind: "rejected" });
+  await session.end({ reason: "Marked complete in Discord" });
+  return Response.json({ kind: "answer", text: "Done." });
+}
+
 export default defineChannel({
   turnPolicy: "queue",
   routes: [
@@ -199,8 +227,8 @@ export default defineChannel({
       const input = operation.safeParse(raw.value);
       if (!input.success) return Response.json({}, { status: 400 });
       const op = input.data;
-      const key = address(op);
-      const session = await resolveSession(key);
+      const key = address(op, op.action === "start" && op.isolated);
+      let session = await resolveSession(key);
       if (op.action === "start") {
         const busy = session && (await held(session, op.source));
         if (busy && busy !== "admit") return busy;
@@ -213,6 +241,10 @@ export default defineChannel({
         });
         return Response.json({ kind: "pending", session: accepted.sessionId });
       }
+      if (op.action === "audit" || session?.id !== op.session) {
+        const fork = await resolveSession(address(op, true));
+        if (fork) session = fork;
+      }
       if (!session || (op.action !== "audit" && session.id !== op.session))
         return Response.json({ kind: "lost" });
       const events = await Array.fromAsync(
@@ -223,20 +255,7 @@ export default defineChannel({
         return Response.json(
           await auditTurn(op, { sessionId: session.id, tasks: turns(view) }, request.signal),
         );
-      if (op.action === "finish") {
-        const last = turns(view).at(-1);
-        if (
-          !last ||
-          last.turnId !== op.turn ||
-          last.metadata?.source !== op.source ||
-          activeTurn(view) ||
-          openInteractions(view).length ||
-          (await session.getTurnState()).status !== "idle"
-        )
-          return Response.json({ kind: "rejected" });
-        await session.end({ reason: "Marked complete in Discord" });
-        return Response.json({ kind: "answer", text: "Done." });
-      }
+      if (op.action === "finish") return finish(session, view, op);
       if (op.action === "amend") return amend(session, view, op);
       if (op.action === "respond") return respond(session, view, op);
       if (op.action === "answer-question") return answerQuestion(session, view, op, events);

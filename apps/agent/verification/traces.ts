@@ -20,11 +20,19 @@ import {
 } from "../gateway/paint.ts";
 import { notice } from "../gateway/progress.ts";
 import { workContext } from "../gateway/route.ts";
-import { advance, withCorrection, type Ready, type Running } from "../gateway/work.ts";
+import {
+  advance,
+  pin,
+  type Received,
+  withCorrection,
+  type Ready,
+  type Running,
+} from "../gateway/work.ts";
 import { mayDecide } from "../lib/approvals.ts";
 import { effectRequest } from "../lib/effects.ts";
 import { observation } from "../lib/memory/capture.ts";
 import { approvalNote, decide, reviewer } from "../lib/policy.ts";
+import { address } from "../lib/wire.ts";
 import { action, resume } from "../tests/machines/action.ts";
 import { memory } from "../tests/machines/memory.ts";
 import { routine } from "../tests/machines/routine.ts";
@@ -267,7 +275,7 @@ function progressPath() {
     assert.equal(notice({ ...running, progress }, undefined).kind, "quiet");
   }
   const update = notice(running, undefined);
-  assert.ok(update.kind === "consider" && update.text.includes("website"));
+  assert.ok(update.kind === "consider" && update.context.results[0]?.activity === "cms");
   const skipped = {
     ...snapshot,
     revision: 2,
@@ -288,7 +296,7 @@ function progressPath() {
     ],
   };
   const next = notice({ ...resumed, progress }, skipped);
-  assert.ok(next.kind === "consider" && next.text.includes("Discord events"));
+  assert.ok(next.kind === "consider" && next.context.results[0]?.activity === "discord");
   const final = advance({ ...resumed, progress }, { kind: "answer", text: "Friday" });
   assert.equal(final.phase, "paint");
   return via(
@@ -312,6 +320,60 @@ function progressPath() {
     "Restart",
     "Report",
     "Advance",
+    "Advance",
+  );
+}
+
+/** A direct reply still targets the waiting question after another task starts and the gateway restarts. */
+function parallelPath() {
+  const first: Running = {
+    phase: "running",
+    parent: "1",
+    thread: "2",
+    channel: "2",
+    owner: "1",
+    organizer: false,
+    session: "session",
+    source: "11",
+    turn: "original",
+    prompt: "question",
+    at: 0,
+    objective: "Chart totals",
+  };
+  const second = { ...first, source: "12", turn: "parallel", prompt: "another" };
+  const parallel = address(first) !== address(second, true);
+  const stop: Received = {
+    phase: "received",
+    channel: first.thread,
+    parent: first.parent,
+    owner: "3",
+    source: "14",
+    at: 1,
+    implicit: true,
+    answerTo: first.prompt,
+    reference: "13",
+  };
+  pin(stop, [second, first]);
+  assert.equal(stop.target?.turn, first.turn);
+  return via(
+    [
+      { phase: "idle" },
+      ...phases(work, "prepare", "pending"),
+      { phase: "running", parallel },
+      { phase: "running", parallel, lease: 2 },
+      { phase: "running", correction: "stop", actor: 3, branch: 1 },
+      { phase: "running", correction: "requested" },
+      { phase: "paint", correction: "cancelled" },
+      { phase: "delivered" },
+    ],
+    "Admit",
+    "Advance",
+    "Advance",
+    "Isolate",
+    "Restart",
+    "Pin",
+    "Stop",
+    "Cancelled",
     "Advance",
   );
 }
@@ -353,6 +415,7 @@ export function controlPaths() {
     via([idle, ...phases(work, "prepare", "pending", "retire")], ...start, "LoseDestination"),
     correctionPath(),
     progressPath(),
+    parallelPath(),
   ];
 }
 

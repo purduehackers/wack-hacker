@@ -78,8 +78,19 @@ export function operationFacts(op: OperationInfo, input: unknown) {
     access.resource ?? (permission(op).startsWith("organization.") ? "team" : "public");
   const call = op.key === "cloudflare__execute" ? cloudAction(input) : undefined;
   if (call?.method === "GET") return { resource, effect: "read" } as const;
-  if (op.domain === "hunter" && z.object({ save_leads: z.literal(true) }).safeParse(input).success)
-    return { resource, effect: "blast" } as const;
+  if (
+    op.domain === "hunter" &&
+    z.object({ save_leads: z.literal(true) }).safeParse(input).success
+  ) {
+    const single =
+      op.name === "Email-Finder" || z.object({ limit: z.literal(1) }).safeParse(input).success;
+    return { resource, effect: single ? "edit" : "blast" } as const;
+  }
+  if (op.key === "github__label_write") {
+    const method = z.object({ method: z.string() }).safeParse(input).data?.method;
+    if (method === "delete") return { resource, effect: "destructive" } as const;
+    if (method === "create" || method === "update") return { resource, effect: "edit" } as const;
+  }
   if (
     op.domain === "notion" &&
     z

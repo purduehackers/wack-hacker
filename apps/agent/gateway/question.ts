@@ -16,7 +16,6 @@ import { recheckHistory } from "../lib/history.ts";
 import { sourceCheck } from "../lib/memory/discord.ts";
 import { stillVisible } from "../lib/memory/recall.ts";
 import { type Question, question, type QuestionAnswer } from "../lib/wire.ts";
-import { control } from "./controls.ts";
 import type { RequestData } from "./intake.ts";
 import type { Ledger } from "./ledger.ts";
 import { paint, paintRecord, pendingCard, repaint } from "./paint.ts";
@@ -175,7 +174,6 @@ export async function reserveQuestion(
     actor: job.owner,
     id: job.answerTo,
     text,
-    ...(control(text) === "stop" && { cancel: true }),
   };
 }
 
@@ -184,17 +182,20 @@ export async function submitQuestion(
   ledger: Ledger,
   config: Settings,
   job: Received,
-  data: RequestData,
-): Promise<"retry" | "ignore"> {
-  if (
-    !includesChannel(config.DISCORD_CHANNEL_IDS, job.parent) ||
-    !data.text ||
-    data.text.length > 2000 ||
-    data.files.length
-  )
-    return "ignore";
-  const op = await reserveQuestion(ledger, job, data.text);
+  data: Pick<RequestData, "files" | "text">,
+): Promise<"retry" | "ignore" | "rejected" | "files"> {
+  if (!includesChannel(config.DISCORD_CHANNEL_IDS, job.parent)) return "ignore";
+  if (!data.text && !data.files.length) return "rejected";
+  const op = await reserveQuestion(ledger, job, data.text || "Use the attached files.");
   if (op === "ignore" || op === "retry") return op;
-  const result = await contact(config, op);
+  const result = await contact(config, { ...op, ...(data.files.length && { files: data.files }) });
+  if (result.isOk() && result.value.data?.kind === "rejected") {
+    if (
+      result.value.data.reason === "files" &&
+      !(await ledger.cas("question-answer:" + op.id, job.source, undefined, ttl))
+    )
+      return "retry";
+    return result.value.data.reason ?? "rejected";
+  }
   return Result.isError(result) || !result.value.success ? "retry" : "ignore";
 }

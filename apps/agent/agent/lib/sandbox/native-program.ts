@@ -15,7 +15,14 @@ const importPath = z
   .string()
   .max(1024)
   .regex(/^\/workspace\/(?:[\w][\w. -]*\/)*[\w][\w. -]*$/u);
-const scratch = z.strictObject({ kind: z.literal("run"), command: z.string().min(1).max(32_768) });
+const scratch = z.strictObject({
+  kind: z.literal("run"),
+  command: z.string().min(1).max(32_768),
+  attachment: z
+    .string()
+    .regex(/^\/workspace\/\.eve\/attachments\/[a-f0-9]{16}\/[\w.-]+$/u)
+    .optional(),
+});
 const reads = [
   scratch,
   z.strictObject({ kind: z.literal("list"), project }),
@@ -28,7 +35,7 @@ const transfer = z.strictObject({
   source: importPath,
   sha256: digest,
 });
-const work = scratch.extend({ kind: z.literal("work"), project });
+const work = scratch.omit({ attachment: true }).extend({ kind: z.literal("work"), project });
 export const scratchRequest = z.strictObject({ task: scratch });
 export const nativeRequest = z.strictObject({ task: z.union([...reads, work, transfer]) });
 
@@ -67,7 +74,7 @@ function rejected() {
 async function artifact(
   store: WorkspaceStore,
   session: string,
-  task: Extract<NativeTask, { kind: "import" }>,
+  task: { source: string; sha256?: string },
 ) {
   const scope = workspaceScope(session);
   const ref = await store.reference(scope);
@@ -77,19 +84,9 @@ async function artifact(
   const file = record.value.snapshot.entries.find((item) => item.path === task.source);
   if (file?.kind !== "file") return rejected();
   const bytes = Buffer.from(file.data, "base64");
-  if (hash(bytes) !== task.sha256) return rejected();
+  if (task.sha256 && hash(bytes) !== task.sha256) return rejected();
   return Result.ok(bytes);
 }
-
-// Keep noisy builds running. Limit only the text returned to Eve.
-const build = `set -eu
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
-rc=0
-/bin/bash --noprofile --norc -c "$1" > "$out/log" 2> "$out/errors" || rc=$?
-tail -c 15000 "$out/log"
-tail -c 15000 "$out/errors" >&2
-exit "$rc"`;
 
 const createFile = `set -eu
 trap 'rm -f -- "$2"' EXIT
@@ -110,7 +107,15 @@ export async function nativeProgram(task: NativeTask, session: string, store: Wo
     case "work":
       if (task.command.includes("\0") || Buffer.byteLength(task.command) > 32_768)
         return rejected();
-      return Result.ok(program(build, task.command));
+      if (task.kind === "run" && task.attachment) {
+        const file = await artifact(store, session, { source: task.attachment });
+        if (file.isErr()) return file;
+        return Result.ok({
+          ...program(task.command),
+          input: { path: "/tmp/attachment", content: file.value },
+        });
+      }
+      return Result.ok(program(task.command));
     case "list":
       return Result.ok(program("ls -A | head -n 100"));
     case "read":

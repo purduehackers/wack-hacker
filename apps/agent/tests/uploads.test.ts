@@ -73,7 +73,7 @@ test("reject wrong audience, unsigned URLs, expired URLs and lookalike hosts bef
 
 test("mixed uploads retain supported files and report unsupported types and sizes by ordinal", async () => {
   const request = mock(async () => plain("hello"));
-  const files = [{ ...note, size: 1024 * 1024 + 1 }, note, { ...note, mediaType: "text/html" }];
+  const files = [{ ...note, size: 3 * 1024 * 1024 + 1 }, note, { ...note, mediaType: "text/html" }];
   const staged = await prepareUploads({ ...scope, files }, request, true);
   expect(staged.text).toContain("File 1 outside");
   expect(staged.files[0]).toMatchObject({ filename: "upload-2.txt" });
@@ -81,20 +81,20 @@ test("mixed uploads retain supported files and report unsupported types and size
   expect(request).toHaveBeenCalledTimes(1);
 });
 
-test("limit attempts by total bytes and file count even when the payload fails validation", async () => {
+test("failed downloads do not consume storage and ten small uploads fit", async () => {
   const request = mock(async () => plain("short"));
   const large = { ...note, size: 1024 * 1024 };
   const staged = await prepareUploads({ ...scope, files: [large, large, note] }, request, true);
-  expect(staged.files).toBeEmpty();
-  expect(staged.text).toContain("File 3 outside");
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(staged.files).toHaveLength(1);
+  expect(staged.files[0]?.filename).toBe("upload-3.txt");
+  expect(request).toHaveBeenCalledTimes(3);
   const burst = await prepareUploads(
     { ...scope, files: Array.from({ length: 10 }, () => note) },
     request,
     true,
   );
-  expect(burst.files).toHaveLength(4);
-  expect(request).toHaveBeenCalledTimes(6);
+  expect(burst.files).toHaveLength(10);
+  expect(request).toHaveBeenCalledTimes(13);
 });
 
 test("redirects, short or excess bytes, binary text, and mismatched MIME fail closed", async () => {
@@ -118,5 +118,28 @@ test("the declared media type alone cannot turn text into an image or PDF", asyn
     const staged = await prepareUploads({ ...scope, files }, async () => response, true);
     expect(staged.files).toBeEmpty();
     expect(staged.text).toContain("verified");
+  }
+});
+
+test("Discord recordings reach the workspace as bytes without signed links", async () => {
+  for (const [mediaType, marker] of [
+    ["audio/mpeg", "ID3"],
+    ["audio/wav", "RIFF....WAVE"],
+    ["video/mp4", "....ftyp"],
+    ["audio/ogg", "OggS"],
+    ["audio/mp4", "....ftyp"],
+    ["video/webm", "\x1a\x45\xdf\xa3"],
+  ] as const) {
+    const bytes = Buffer.alloc(1_200_000);
+    bytes.write(marker, "latin1");
+    const files = [{ ...note, mediaType, size: bytes.length }];
+    const result = await prepareUploads(
+      { ...scope, files },
+      async () => new Response(bytes, { headers: { "content-type": mediaType } }),
+      true,
+    );
+    expect(result.text).toBe("");
+    expect(result.files[0]?.mediaType).toBe(mediaType);
+    expect(result.files[0]?.data === bytes.toString("base64")).toBe(true);
   }
 });

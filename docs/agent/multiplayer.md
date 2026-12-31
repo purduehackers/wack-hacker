@@ -25,8 +25,8 @@ flowchart TD
 2. [Intake](../../apps/agent/gateway/intake.ts) accepts human messages in the configured guild's text channels and public threads, including posts under a forum. Scope follows the parent. Bots, webhooks, system messages and forwards drop out. A leading bot mention or a reply addressed to the bot starts a request. A known bot reply edge can also invite an answer. Merely mentioning Wack Hacker mid-sentence is insufficient.
 3. [Relationships](../../apps/agent/gateway/relationships.ts) looks for the exact reply target in the same channel first. An unknown reference starts fresh only when addressed. An untagged answer can follow one open question for that speaker in that room. A promoted thread keeps its own branch. A new mention can use nearby conversation without taking over an earlier task.
 4. [Attention](../../apps/agent/gateway/attention.ts) separates answering, observing and ignoring. A reply to another human can add evidence. The leader can follow up unprompted in a promoted thread. An expected speaker can answer a recent conversational question. The router interprets the content of these messages, including code and quotes. Only eligible ignored traffic without a branch reaches [initiative](schedules.md).
-5. A direct question ending in `?` or `？` gets a 150 ms collection window. Other bursts wait 620 ms after a fragment, capped at two seconds or 12 messages. A fragment joins exactly one matching speaker, channel and compatible reply path. A new direct request stays separate. Stop can cancel an unsent burst. Collection is in process memory until admission.
-6. The gateway pins a possible control target, then atomically admits the first ID and marks the others consumed. `loadRequest` refreshes the parent, destination and member, fetches the original messages and checks identity, edits, reply reference and addressing. An edited fragment invalidates the request. The text is joined in order and capped at 6,000 characters. A transient lookup failure can wait for the next sweep.
+5. A direct question ending in `?` or `？` gets a 150 ms collection window. Other bursts wait 620 ms after a fragment, capped at two seconds or 12 messages. A fragment joins exactly one matching speaker, channel and compatible reply path. A new direct request stays separate. Collection is in process memory until admission.
+6. The gateway pins a possible control target, then atomically admits the first ID and marks the others consumed. `loadRequest` refreshes the parent, destination and member, fetches the original messages and checks identity, edits, reply reference and addressing. An edited fragment invalidates the request. The gateway joins the fragments in order. A transient lookup failure can wait for the next sweep.
 
 ## How context gets built
 
@@ -76,13 +76,13 @@ Promotion reserves the branch with a compare-and-set. A competing message waits.
 
 ## Two requesters in one thread
 
-| Discord exchange                                                | Expected behavior                                                                                                   |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Maya asks Wack Hacker for a plan. It asks how many people.      | The reply records Maya as the expected speaker.                                                                     |
-| Jules replies to Maya with a number.                            | The contribution can become a quote. Jules does not take control of Maya's task.                                    |
-| Maya replies to Wack Hacker and asks for a file.                | The explicit edge selects the discussion. Work may open a thread on Maya's message.                                 |
-| Jules mentions Wack Hacker in that thread for a different file. | Jules gets a separate session. The thread orders work so two active turns do not compete for the same conversation. |
-| Maya replies “stop” to her own running task.                    | Cancellation checks the pinned source and turn. It cannot be redirected to Jules's task.                            |
-| An organizer asks Wack to stop Maya's task in the same thread.  | Eve checks the organizer's current role and the pinned turn. Maya keeps control of corrections and draft review.    |
+| Discord exchange                                                | Expected behavior                                                                                                                             |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Maya asks Wack Hacker for a plan. It asks how many people.      | The reply records Maya as the expected speaker.                                                                                               |
+| Jules replies to Maya with a number.                            | The contribution can become a quote. Jules does not take control of Maya's task.                                                              |
+| Maya replies to Wack Hacker and asks for a file.                | The explicit edge selects the discussion. Work may open a thread on Maya's message.                                                           |
+| Jules mentions Wack Hacker in that thread for a different file. | Jules gets a separate session. Both tasks can run concurrently. A separate request from Maya can also proceed while a draft waits for review. |
+| Maya replies “stop” to her own running task.                    | Cancellation checks the pinned source and turn. It cannot be redirected to Jules's task.                                                      |
+| An organizer asks Wack to stop Maya's task in the same thread.  | Eve checks the organizer's current role and the pinned turn. Maya keeps control of corrections and draft review.                              |
 
 Tests cover [attention cases](../../apps/agent/tests/attention.test.ts), [branch selection](../../apps/agent/tests/relationships.test.ts), [context assembly](../../apps/agent/tests/context.test.ts) and [gateway scenarios](../../apps/agent/tests/gateway.test.ts).

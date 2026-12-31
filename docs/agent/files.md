@@ -7,11 +7,11 @@ A member upload becomes protected input. A generated attachment belongs to one D
 ```mermaid
 flowchart TD
     M[Original messages in fragment order] --> F[Attachment metadata]
-    F --> A[Authenticated start operation]
+    F --> A[Authenticated request, correction or answer]
     A --> W{Virtual workspace available?}
     W -->|No| N[Per-file explanation]
     W -->|Yes| C[Validate CDN URL, channel, ID and expiry]
-    C --> B[Reserve download budget]
+    C --> B[Check available workspace storage]
     B --> V[Check response type, exact bytes and format]
     V -->|Valid| E[Numbered Eve file part]
     V -->|Invalid| N
@@ -21,7 +21,11 @@ flowchart TD
 
 [Collection](../../apps/agent/lib/attachments.ts) preserves order and leaves user paths and proxy URLs behind. [Preparation](../../apps/agent/agent/lib/uploads.ts) requires a signed, unexpired Discord CDN URL with the correct channel and attachment ID. It refuses redirects, counts actual streamed bytes and verifies expected type and signature or UTF-8 content.
 
-The shared deadline is six seconds. At most four download attempts share 2 MiB, with 1 MiB per input. Attempts spend budget even when verification fails. Supported types are plain text, Markdown, CSV, JSON, PDF, JPEG and PNG. Successful parts receive names such as `upload-1.csv`. Unsupported files produce notes. The [badge SVG](../bot/badges.md) and [voice note](../bot/community.md) handlers read their own Discord inputs separately.
+Downloads use the workspace storage limits of 3 MiB per file and 4 MiB total. Only verified downloads spend that budget. Supported types include text, Markdown, CSV, JSON, PDF, JPEG, PNG, MP3, WAV, Ogg, WebM, MP4 and M4A. Successful parts receive names such as `upload-1.csv`. Unsupported files produce notes.
+
+Answers and amendments write verified files to protected workspace paths before the turn resumes. The native tool can copy a selected attachment to `/tmp/attachment` for processing. Native commands retain the last 16 KiB of each output stream and preserve the exit status.
+
+The [badge SVG](../bot/badges.md) and [voice note](../bot/community.md) handlers read their own Discord inputs separately.
 
 ## From tool result to Discord attachment
 

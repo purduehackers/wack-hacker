@@ -9,7 +9,6 @@ import { ChannelType, type Client, type Message, MessageReferenceType } from "di
 
 import { collectFiles } from "../lib/attachments.ts";
 import { attention, Bursts } from "./attention.ts";
-import { control } from "./controls.ts";
 import type { Input, Relationships } from "./relationships.ts";
 import type { Settings } from "./settings.ts";
 import type { Ready, Received } from "./work.ts";
@@ -76,16 +75,10 @@ export class Intake {
     return this.#select(request, () => observe?.(message));
   }
 
-  async #merge(
-    fragment: Input & { branch: string | undefined },
-    action: ReturnType<typeof control>,
-  ) {
-    const { channel, owner, reference, branch, direct, parent } = fragment;
+  async #merge(fragment: Input & { branch: string | undefined }) {
+    const { channel, owner, reference, branch, direct } = fragment;
     if (!this.#bursts.pending(channel, owner, reference, branch)) return false;
-    if (action === "stop") {
-      this.#bursts.cancel(channel, owner, reference, branch);
-      return channel === parent;
-    }
+
     if (direct) return false;
     await this.#bursts.collect(fragment);
     return true;
@@ -102,25 +95,23 @@ export class Intake {
     const branch = match?.branch;
     const reply = branch?.refs.some((ref) => ref.bot && ref.source === reference);
     const direct = request.direct || !!reply;
-    const action = control(text);
     const decision = attention({
       direct,
       reason: match?.reason,
       promoted: branch?.thread === channel,
       owner: branch?.leader === owner,
-      control: action !== "other",
     });
     if (!canUseBot(this.#config, owner)) return decision === "answer" ? "denied" : "ignore";
     const fragment = { ...request, direct, branch: branch?.id };
-    if (await this.#merge(fragment, action)) return "ignore";
+    if (await this.#merge(fragment)) return "ignore";
     if (decision === "observe" && branch)
       await this.#paths.record(request, branch.id, { suggestion: !reference });
-    if (decision === "ignore" && !branch && action === "other") await observe();
+    if (decision === "ignore" && !branch) await observe();
     if (decision !== "answer") return "ignore" as const;
     // A complete question rarely has fragments. Preserve
     // the full window for pings, unfinished requests and ongoing bursts.
     const complete = request.direct && !!text && /[?？]$/u.test(text);
-    const ids = action === "other" ? await this.#bursts.collect(fragment, complete) : [source];
+    const ids = await this.#bursts.collect(fragment, complete);
     if (!ids.length) return "ignore" as const;
     const job: Received = {
       source,
@@ -174,7 +165,6 @@ export async function loadRequest(client: Client<true>, job: Received | Ready) {
         active.room.messages.fetch({ message: job.source, force: true, cache: false }),
       ),
     current &&
-      control(current.text) === "other" &&
       active.kind === "active" &&
       Result.tryPromise(() =>
         active.room.guild.members.fetch({ user: client.user.id, force: true }),

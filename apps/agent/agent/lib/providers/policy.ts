@@ -65,11 +65,11 @@ get_message get_server_info get_vanity_url list_archived_threads list_auto_mod_r
 list_channels list_emojis list_events list_guild_webhooks list_members list_roles
 list_stickers list_threads list_webhooks search_members search_messages`,
   adminRead: `list_bans list_invites`,
-  edit: `add_reaction remove_reaction set_nickname edit_thread`,
+  edit: `add_reaction remove_reaction set_nickname edit_thread pin_message unpin_message`,
   communication: `crosspost_message edit_message create_thread create_thread_from_message`,
   write: `create_auto_mod_rule create_channel create_emoji create_event create_sticker
 create_webhook edit_channel edit_emoji edit_event edit_sticker edit_webhook
-follow_announcement_channel pin_message unpin_message update_auto_mod_rule`,
+follow_announcement_channel update_auto_mod_rule`,
   adminWrite: `clear_timeout create_invite timeout_member unban_member update_guild`,
   membership: `create_role delete_role edit_role ban_member kick_member`,
   destructive: `delete_auto_mod_rule delete_channel delete_emoji delete_event delete_message delete_sticker delete_thread delete_webhook remove_all_reactions`,
@@ -114,8 +114,8 @@ API-query-data-source API-retrieve-a-block API-retrieve-a-comment API-retrieve-a
 API-retrieve-a-page API-retrieve-a-page-property API-retrieve-page-markdown`,
   destructive: `API-delete-a-block`,
   communication: `API-create-a-comment`,
-  edit: `API-create-a-data-source API-patch-block-children API-patch-page API-post-page API-update-a-block`,
-  write: `API-update-a-data-source API-move-page API-update-page-markdown`,
+  edit: `API-create-a-data-source API-patch-block-children API-patch-page API-post-page API-update-a-block API-move-page`,
+  write: `API-update-a-data-source API-update-page-markdown`,
 });
 
 allow("resend", {

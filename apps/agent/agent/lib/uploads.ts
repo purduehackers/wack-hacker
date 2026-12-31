@@ -3,11 +3,16 @@
 import { isUtf8 } from "node:buffer";
 
 import { Result } from "better-result";
-import type { MessagePart } from "eve/channels";
 
+import { discordAuth, recheckCapability } from "../../lib/access.ts";
 import type { Upload } from "../../lib/attachments.ts";
 import { workspaceConfig } from "../../lib/database.ts";
+import type { Subject } from "../../lib/wire.ts";
+import { workspaceStore } from "./sandbox/environment.ts";
 import { InvalidInput } from "./sandbox/failure.ts";
+import { hash, personalWorkspace, workspaceScope } from "./sandbox/operation.ts";
+import { createConnection } from "./sandbox/session.ts";
+import { limits } from "./sandbox/snapshot.ts";
 
 interface RequestScope {
   workspace: boolean;
@@ -26,11 +31,32 @@ const formats = new Map([
   ["application/pdf", "pdf"],
   ["image/jpeg", "jpg"],
   ["image/png", "png"],
+  ["audio/mpeg", "mp3"],
+  ["audio/mp3", "mp3"],
+  ["audio/wav", "wav"],
+  ["audio/x-wav", "wav"],
+  ["audio/ogg", "ogg"],
+  ["audio/webm", "webm"],
+  ["audio/mp4", "m4a"],
+  ["video/webm", "webm"],
+  ["video/mp4", "mp4"],
 ]);
 
 function matches(bytes: Buffer, extension: string) {
   if (extension === "png") return bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a";
   if (extension === "jpg") return bytes.subarray(0, 3).toString("hex") === "ffd8ff";
+  if (extension === "mp3")
+    return (
+      bytes.subarray(0, 3).toString() === "ID3" ||
+      (bytes[0] === 255 && ((bytes[1] ?? 0) & 224) === 224)
+    );
+  if (extension === "wav")
+    return (
+      bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WAVE"
+    );
+  if (extension === "ogg") return bytes.subarray(0, 4).toString() === "OggS";
+  if (extension === "webm") return bytes.subarray(0, 4).toString("hex") === "1a45dfa3";
+  if (extension === "mp4" || extension === "m4a") return bytes.subarray(4, 8).toString() === "ftyp";
   if (extension === "pdf") return bytes.subarray(0, 5).toString() === "%PDF-";
   return !bytes.includes(0) && isUtf8(bytes);
 }
@@ -88,13 +114,11 @@ export async function prepareUploads(
   request: Download = fetch,
   configured?: boolean,
 ) {
-  const files: MessagePart<string>[] = [];
+  const files: { type: "file"; mediaType: string; filename: string; data: string }[] = [];
   if (!scope.files?.length) return { text: "", files };
   const notes: string[] = [];
   const allowed = scope.workspace && (configured ?? workspaceConfig().success);
-  const signal = AbortSignal.timeout(6000);
-  let budget = 2 * 1024 * 1024;
-  let attempts = 0;
+  let budget = limits.bytes;
   for (const [index, upload] of scope.files.entries()) {
     const number = index + 1;
     const url = URL.parse(upload.url);
@@ -103,17 +127,18 @@ export async function prepareUploads(
       notes.push(`File ${number} unavailable without a workspace.`);
     } else if (!extension || !url || !trusted(url, upload, scope)) {
       notes.push(`File ${number} has an unsupported type or origin.`);
-    } else if (!upload.size || upload.size > Math.min(budget, 1024 * 1024) || attempts >= 4) {
-      notes.push(`File ${number} outside upload limits (4 files, 1 MiB each, 2 MiB total).`);
+    } else if (!upload.size || upload.size > Math.min(budget, limits.fileBytes)) {
+      notes.push(`File ${number} outside the available workspace storage budget.`);
     } else {
-      attempts += 1;
-      budget -= upload.size;
       const result = Result.flatten(
-        await Result.tryPromise(() => download(request, url, upload, extension, signal)),
+        await Result.tryPromise(() =>
+          download(request, url, upload, extension, AbortSignal.timeout(12_000)),
+        ),
       );
       if (Result.isError(result)) {
         notes.push(`File ${number} could not be retrieved or verified.`);
       } else {
+        budget -= upload.size;
         files.push({
           type: "file",
           mediaType: upload.mediaType,
@@ -124,4 +149,36 @@ export async function prepareUploads(
     }
   }
   return { text: notes.join("\n"), files };
+}
+
+/** A reply to an open question or amendment resumes an existing turn. Only immutable paths enter the event log. */
+export async function followup(op: Subject & { text: string; files?: Upload[] | undefined }) {
+  if (!op.files?.length) return Result.ok(op.text);
+  const auth = discordAuth(op);
+  const workspace = await recheckCapability(auth, "workspace.virtual");
+  const prepared = await prepareUploads({ ...op, workspace });
+  if (prepared.text)
+    return Result.err(new InvalidInput({ subject: "attachment", issues: [prepared.text] }));
+  const files = prepared.files.map((part) => {
+    const content = Buffer.from(part.data, "base64");
+    return {
+      path: "/workspace/.eve/attachments/" + hash(content).slice(0, 16) + "/" + part.filename,
+      content,
+    };
+  });
+  const store = workspaceStore();
+  const opened = await store.open(workspaceScope(personalWorkspace(auth)), {
+    version: 1,
+    entries: [],
+  });
+  if (opened.isErr()) return Result.err(opened.error);
+  const { connection } = createConnection(opened.value.snapshot, {
+    reference: opened.value,
+    store,
+  });
+  const result = await Result.tryPromise(() => connection.writeFiles({ files }));
+  await connection.stop();
+  return result.map(() =>
+    [op.text, ...files.map((part) => "Attached file: " + part.path)].join("\n"),
+  );
 }

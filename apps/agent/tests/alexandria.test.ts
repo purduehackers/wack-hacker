@@ -294,7 +294,7 @@ test("a thread recap keeps the opener among 45 live messages in one bounded read
     ...box.post,
     id: i === 0 ? thread : "1000000000000001" + String(i).padStart(2, "0"),
     channel_id: thread,
-    content: i === 0 ? "I started this project before finals." : "Update " + i,
+    content: i === 0 ? "I started this project before finals. ".repeat(40).trim() : "Update " + i,
   })).reverse();
   const trigger = "100000000000000145";
   const actor = {
@@ -315,7 +315,9 @@ test("a thread recap keeps the opener among 45 live messages in one bounded read
   );
   if ("error" in result) return expect.unreachable(result.error);
   expect(result.evidence).toHaveLength(45);
-  expect(result.evidence.at(-1)?.text).toBe("I started this project before finals.");
+  expect(result.evidence.at(-1)?.text).toBe(
+    "I started this project before finals. ".repeat(40).trim(),
+  );
   expect(result.evidence[0]?.text).toBe("Update 44");
   expect(JSON.stringify(result)).not.toContain("stale");
   const sources = result.evidence.map((item) => item.source);
@@ -353,15 +355,17 @@ test("only the current thread gets the larger text budget and all pages require 
   const result = await lookup(thread);
   if ("error" in result) return expect.unreachable(result.error);
   expect(result.evidence).toHaveLength(99);
-  expect(
-    result.evidence.every((quote) => quote.text.length <= 320 && quote.text.isWellFormed()),
-  ).toBe(true);
+  expect(result.evidence.every((quote) => quote.text.isWellFormed())).toBe(true);
   expect(box.log.filter((route) => route.includes("/messages"))).toEqual([page]);
   for (const item of posts) box.replies.set(path(parent, item.id), { ...item, channel_id: parent });
   const other = await lookup(parent);
   if ("error" in other) return expect.unreachable(other.error);
   expect(other.evidence).toHaveLength(99);
-  expect(other.evidence.every((item) => item.text.length <= 240)).toBe(true);
+  const size = (rows: { text: string }[]) => rows.reduce((sum, item) => sum + item.text.length, 0);
+  expect(size(result.evidence)).toBeLessThanOrEqual(32_000);
+  expect(size(result.evidence)).toBeGreaterThan(24_000);
+  expect(size(other.evidence)).toBeLessThanOrEqual(24_000);
+  expect(result).toHaveProperty("partial", true);
   expect(other).toHaveProperty("partial", true);
   expect(box.log.filter((route) => route.includes("/messages?"))).toEqual([page]);
 });
@@ -429,6 +433,7 @@ test("context prioritizes the seed, direct replies and neighbors on both sides",
     correction,
     previous.at(-1) ?? panic("Missing neighbor"),
     reply,
+    ...previous.slice(0, -1).reverse(),
   ]);
 });
 

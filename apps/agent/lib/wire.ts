@@ -49,12 +49,12 @@ export const amendment = active.extend({
   actor: snowflake,
   correction: snowflake,
   revision: z.int().nonnegative(),
-  text: z.string().trim().min(1).max(2000),
+  text: z.string().trim().min(1),
 });
 export type Amendment = z.output<typeof amendment>;
-export const corrections = z
-  .array(z.strictObject({ revision: z.int().positive(), text: amendment.shape.text }))
-  .max(12);
+export const corrections = z.array(
+  z.strictObject({ revision: z.int().positive(), text: amendment.shape.text }),
+);
 export type Corrections = z.output<typeof corrections>;
 
 /** All action details stay in the server record. The button carries only its opaque identifier. */
@@ -89,7 +89,7 @@ const questionAnswer = active.extend({
   action: z.literal("answer-question"),
   actor: snowflake,
   id: question.shape.id,
-  text: z.string().trim().min(1).max(2000),
+  text: z.string().trim().min(1),
   cancel: z.literal(true).optional(),
 });
 export type QuestionAnswer = z.output<typeof questionAnswer>;
@@ -107,9 +107,10 @@ export type Audited = z.output<typeof audited>;
 export const operation = z.discriminatedUnion("action", [
   subject.extend({
     action: z.literal("start"),
+    isolated: z.literal(true).optional(),
     recap: z.literal(true).optional(),
     origin: origin.optional(),
-    text: z.string().min(1).max(6000),
+    text: z.string().min(1),
     singleSource: z.boolean().optional(),
     evidence: z.string().max(6000).optional(),
     memory: z.array(memoryRef).max(8).optional(),
@@ -118,9 +119,9 @@ export const operation = z.discriminatedUnion("action", [
   subject.extend({ action: z.literal("read"), session: z.string().min(1).max(256) }),
   stop,
   active.extend({ action: z.literal("finish") }),
-  amendment,
+  amendment.extend({ files: z.array(file).optional() }),
   decision,
-  questionAnswer,
+  questionAnswer.extend({ files: z.array(file).optional() }),
   audit,
 ]);
 export const response = z.discriminatedUnion("kind", [
@@ -143,11 +144,15 @@ export const response = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("amended"), revision: z.int().positive() }),
   audited,
-  z.strictObject({ kind: z.literal("rejected") }),
-  z.strictObject({ kind: z.literal("lost") }),
+  z.strictObject({ kind: z.literal("rejected"), reason: z.literal("files").optional() }),
+  z.strictObject({
+    kind: z.literal("lost"),
+    reason: z.enum(["session", "worker", "reply", "files", "history", "memory"]).optional(),
+  }),
 ]);
 
 /** A change of access or speaker starts a separate context, even in the same thread. */
-export function address(s: Subject): string {
-  return [s.parent, s.thread, s.owner, s.organizer ? "organizer" : "public"].join("/");
+export function address(s: Subject, isolated = false): string {
+  const base = [s.parent, s.thread, s.owner, s.organizer ? "organizer" : "public"].join("/");
+  return isolated ? base + "/" + s.source : base;
 }

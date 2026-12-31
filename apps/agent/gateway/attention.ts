@@ -5,16 +5,14 @@ interface Signal {
   reason?: "reference" | "expected" | "thread" | undefined;
   promoted: boolean;
   owner: boolean;
-  control: boolean;
 }
 
 /** A reply to another person can supply evidence without inviting an answer. */
 export function attention(input: Signal) {
   if (input.direct) return "answer";
   if (input.reason === "reference") return "observe";
-  if (input.reason === "expected" && !input.control) return "answer";
+  if (input.reason === "expected") return "answer";
   if (input.promoted && input.owner) return "answer";
-  if (input.reason === "thread" && input.control) return "observe";
   return "ignore";
 }
 
@@ -60,13 +58,6 @@ export class Bursts {
     clearTimeout(burst.timer);
     this.#open.delete(burst);
     burst.done(ids);
-  }
-
-  cancel(channel: string, owner: string, reference?: string, branch?: string) {
-    const [burst, second] = this.#matches(channel, owner, reference, branch);
-    if (!burst || second) return false;
-    this.#flush(burst, []);
-    return true;
   }
 
   #schedule(burst: Burst, complete = false) {

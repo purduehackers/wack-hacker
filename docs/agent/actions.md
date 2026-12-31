@@ -4,6 +4,8 @@ Eve holds the proposed tool call. Redis tracks which Discord message displays th
 
 An eligible reversible edit can go directly to authorization. The [provider adapter](../../apps/agent/agent/lib/providers/authorization.ts) binds the same arguments and actor to a `policy:` interaction ID. The actor field identifies the principal whose grant authorized the edit. The audit log marks this decision as `policy`. A retry reuses the original expiry and must still win the dispatch claim.
 
+The adapter checks the requested effect. A Hunter lookup needs no review. Saving a single lead, pinning or unpinning a Discord message, moving a Notion page and creating or updating a GitHub label are reversible edits. Bulk saves and label deletions still need review. A successful lookup alone cannot confirm a lead save.
+
 ## One proposal, one card
 
 ```mermaid

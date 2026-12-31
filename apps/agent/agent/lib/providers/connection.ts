@@ -201,6 +201,13 @@ function projection(
           type: "error-text",
           value: "The provider rejected or cancelled this operation.",
         };
+      if (
+        op.domain === "hunter" &&
+        result.isOk() &&
+        result.value.status === "unknown" &&
+        value.isOk()
+      )
+        return ctx.defaultModelOutput({ result: value.value, save: "unconfirmed" });
       if (Result.isError(result) || result.value.status !== "confirmed") return failure;
       if (Result.isOk(value))
         return ctx.defaultModelOutput({

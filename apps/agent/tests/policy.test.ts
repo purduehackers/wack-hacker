@@ -516,4 +516,20 @@ test("native Hunter research needs no card and returns nested contact data", asy
   const op = remote.get("hunter__Domain-Search");
   if (!op) return panic("Missing Hunter tool");
   expect(operationFacts(op, { save_leads: true }).effect).toBe("blast");
+  expect(operationFacts(op, { save_leads: true, limit: 1 }).effect).toBe("edit");
+  expect(operationFacts(op, { save_leads: true, limit: 100 }).effect).toBe("blast");
+});
+
+test("review follows the actual edit, destructive action or communication", () => {
+  for (const [name, input, effect] of [
+    ["discord__unpin_message", {}, "edit"],
+    ["notion__API-move-page", {}, "edit"],
+    ["github__label_write", { method: "update" }, "edit"],
+    ["github__label_write", { method: "delete" }, "destructive"],
+    ["resend__send-broadcast", {}, "communication"],
+  ] as const) {
+    const op = remote.get(name);
+    if (!op) return panic("Unknown operation");
+    expect(operationFacts(op, input).effect).toBe(effect);
+  }
 });

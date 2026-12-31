@@ -11,7 +11,7 @@ import type { Session } from "eve/sessions";
 
 import { answerQuestion, pendingQuestion } from "../../agent/lib/question.ts";
 import { Ledger } from "../../gateway/ledger.ts";
-import { reserveQuestion } from "../../gateway/question.ts";
+import { reserveQuestion, submitQuestion } from "../../gateway/question.ts";
 import { advance, type Received, type Running } from "../../gateway/work.ts";
 import * as access from "../../lib/access.ts";
 import { type QuestionAnswer, wireNull } from "../../lib/wire.ts";
@@ -225,3 +225,36 @@ for (const [i, trace] of paths().entries()) {
     }
   });
 }
+
+rehearse("a rejected file lets the requester retry the original question", async () => {
+  await using store = fixture();
+  const ledger = new Ledger(store.redis, store.namespace);
+  await publish(ledger);
+  const inputs: unknown[] = [];
+  using endpoint = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const body = await Result.tryPromise(() => request.json());
+      if (body.isOk()) inputs.push(body.value);
+      return Response.json({ kind: "rejected", reason: "files" });
+    },
+  });
+  const config = {
+    DISCORD_BOT_TOKEN: "test",
+    DISCORD_BOT_CLIENT_ID: peer,
+    DISCORD_CHANNEL_IDS: [parent],
+    REDIS_URL: "redis://127.0.0.1",
+    EVE_SERVICE_URL: endpoint.url.href,
+    AGENT_INGRESS_SECRET: crypto.randomUUID(),
+  };
+  const files = [
+    { id: "100000000000000012", mediaType: "audio/ogg", size: 50, url: "https://example.org/file" },
+  ];
+  expect(await submitQuestion(ledger, config, reply, { text: "", files })).toBe("files");
+  expect(inputs).toMatchObject([{ action: "answer-question", id: prompt, files }]);
+  expect(await reserveQuestion(ledger, second, "x".repeat(3000))).toMatchObject({
+    id: prompt,
+    text: "x".repeat(3000),
+  });
+});

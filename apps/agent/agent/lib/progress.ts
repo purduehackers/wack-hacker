@@ -152,12 +152,17 @@ export function milestone(call: CallObservation, view?: SessionView): Milestone 
     !call.error
   ) {
     const sources = projectedSources(view, call.callId);
+    if (sources?.length) entry.count = sources.length;
     if (sources)
       entry.state = sources.length
         ? "confirmed"
         : failedRead.safeParse(call.output).success
           ? "failed"
           : "attempted";
+  }
+  if (activity === "web" && entry.state === "confirmed") {
+    const count = searchEvidence(call.output).length;
+    if (count) entry.count = count;
   }
   if (activity === "memory" && call.name === "review_memory") entry.lookup = true;
   return entry;

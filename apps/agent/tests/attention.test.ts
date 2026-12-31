@@ -9,7 +9,6 @@ const passive = {
   direct: false,
   promoted: false,
   owner: false,
-  control: false,
 };
 const working = { ...passive, reason: "thread" as const, promoted: true, owner: true };
 
@@ -24,7 +23,6 @@ test("a reply to another contributor supplies an estimate without starting work"
 
 test("an expected speaker may answer the open question without a ping", () => {
   expect(attention({ ...passive, reason: "expected" })).toBe("answer");
-  expect(attention({ ...passive, reason: "expected", control: true })).toBe("ignore");
 });
 
 test("a participant cannot interrupt a promoted thread by asking for changes", () => {
@@ -34,9 +32,9 @@ test("a participant cannot interrupt a promoted thread by asking for changes", (
 });
 
 test("explicit peer replies stay separate and the router interprets owner follow-ups", () => {
-  expect(attention({ ...working, reason: "reference", control: true })).toBe("observe");
-  expect(attention({ ...working, control: true })).toBe("answer");
-  expect(attention({ ...working, owner: false, control: true })).toBe("observe");
+  expect(attention({ ...working, reason: "reference" })).toBe("observe");
+  expect(attention({ ...working })).toBe("answer");
+  expect(attention({ ...working, owner: false })).toBe("ignore");
 });
 
 describe("fragment grouping", () => {
@@ -105,21 +103,9 @@ describe("fragment grouping", () => {
     expect(buffer.pending("social", "ray", "unknown")).toBe(false);
     expect(buffer.pending("social", "ray", "ping", "event")).toBe(false);
     expect(buffer.pending("social", "ray", "synth-question")).toBe(true);
-    expect(buffer.cancel("social", "ray")).toBe(false);
     await buffer.collect({ ...ray, reference: "ping", source: "30 people", direct: false });
     jest.advanceTimersByTime(620);
     expect(await synth).toEqual(["ping", "30 people"]);
     expect(await event).toEqual(["event-ping"]);
-  });
-
-  test("stop or resolution can retire just one pending burst immediately", async () => {
-    const buffer = new Bursts();
-    const start = buffer.collect(ray);
-    expect(buffer.cancel("social", "alex")).toBe(false);
-    expect(buffer.cancel("social", "ray", "unrelated")).toBe(false);
-    expect(buffer.cancel("social", "ray")).toBe(true);
-    expect(buffer.pending("social", "ray")).toBe(false);
-    expect(await start).toEqual([]);
-    expect(jest.getTimerCount()).toBe(0);
   });
 });

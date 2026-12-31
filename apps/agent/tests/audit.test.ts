@@ -10,7 +10,7 @@ import type { DynamicContext } from "eve/tools";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import audit, { auditTurn, queryAuditLog } from "../agent/tools/list_audit_log.ts";
-import { auditCommand, control, status } from "../gateway/controls.ts";
+import { auditCommand, status } from "../gateway/controls.ts";
 import { discordAuth, guildId, organizerRole } from "../lib/access.ts";
 import { actionId, ActionStore, type ActionRequest } from "../lib/actions.ts";
 import { operation, response, wireNull } from "../lib/wire.ts";
@@ -26,7 +26,7 @@ const error = { error: "I couldn't verify your action log." };
 const source = "100000000000000010";
 const speaker = { ...pilot, source: "100000000000000011" };
 const task = { ...pilot, source, at: 1000 };
-const question = "did you post it?";
+const question = "announce";
 const checked = { kind: "audit", source, effect: "announce" } as const;
 const op = { ...pilot, source, actor: owner, action: "audit" } as const;
 const exact = { sessionId: session.id, tasks: [{ turnId: "turn", metadata: { source } }] };
@@ -147,9 +147,9 @@ test("Eve binds receipts to the selected source, turn, actor and current authori
   expect(await query()).toEqual(rejected);
 });
 
-for (const [risk, effect, text] of [
-  ["write", "topic", "did you update the topic?"],
-  ["high-impact", "grant", "did you grant the role?"],
+for (const [risk, effect] of [
+  ["write", "topic"],
+  ["high-impact", "grant"],
 ] as const) {
   test("only the matching Discord " + effect + " receipt answers its question", async () => {
     using box = await fixture();
@@ -174,7 +174,7 @@ for (const [risk, effect, text] of [
     const receipt = await auditTurn(op, exact, AbortSignal.timeout(2000), box.db, box.read);
     if (receipt.kind !== "audit") return panic("Expected an audited effect");
     expect(receipt.effect).toBe(effect);
-    expect(status(task, "requester", text, receipt)).toContain("Discord confirmed");
+    expect(status(task, "requester", effect, receipt)).toContain("Discord confirmed");
     expect(status(task, "requester", question, receipt)).toBe("I can't confirm that happened.");
   });
 }
@@ -197,7 +197,6 @@ test("a confirmed schedule alone cannot establish that the post went out", async
 });
 
 test("only the requester's private, unambiguous receipt question can trigger a confirmation", () => {
-  expect(control(question)).toBe("other");
   expect(auditCommand(speaker, task, question)).toEqual(op);
   expect(operation.safeParse(op).success).toBe(true);
   expect(status(task, "requester", question, checked)).toContain("Discord confirmed");
@@ -210,16 +209,11 @@ test("only the requester's private, unambiguous receipt question can trigger a c
     expect(auditCommand(other, task, question)).toBeUndefined();
   expect(auditCommand(speaker, task, question, peer)).toBeUndefined();
   expect(auditCommand(speaker, { ...task, replyId: peer }, question, peer)).toEqual(op);
-  for (const text of [
-    "did the email send?",
-    "did you post that to all channels?",
-    "did you post it and change the topic?",
-  ]) {
+  for (const text of ["effect", "change", "status"] as const) {
     expect(auditCommand(speaker, task, text)).toBeUndefined();
     expect(status(task, "requester", text, checked)).not.toContain("Discord confirmed");
   }
-  for (const text of ["did you grant the role?", "did you update the topic?"]) {
-    expect(control(text)).toBe("other");
+  for (const text of ["grant", "topic"] as const) {
     expect(auditCommand(speaker, task, text)).toEqual(op);
     expect(status(task, "requester", text, checked)).not.toContain("Discord confirmed");
   }

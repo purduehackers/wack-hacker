@@ -145,13 +145,14 @@ test("the social switch and allowed emoji apply to assessed responses", async ()
   const model = modelFor({ ...social, response: "react", text: "🎉" });
   expect(await route("finally got it!", model)).toEqual({ kind: "react", emoji: "🎉" });
   expect(await route("finally got it!", model, { social: false })).toEqual({ kind: "silent" });
+  const multiple = modelFor({ ...social, response: "react", text: "✅✅" });
+  expect(await route("finally got it!", multiple)).toEqual({ kind: "reply", text: "✅✅" });
   const closed = modelFor({ ...social, response: "silent", text: "" });
   expect(await route("that settles it", closed)).toEqual({ kind: "silent" });
 });
 
 test("a proposal cannot grant capabilities or inject new output types", async () => {
   for (const output of [
-    { ...social, response: "react", text: "✅✅" },
     { ...social, response: "reply", text: " " },
     { ...social, response: "reply", text: "ok", capabilities: ["organization.write"] },
     { ...social, response: "approve", text: "yes" },
