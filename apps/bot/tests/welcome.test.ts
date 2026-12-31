@@ -4,6 +4,7 @@ import { expect, mock, test, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 
 import { DISCORD_IDS } from "@wack/discord/constants.ts";
+import { stagingDenied } from "@wack/discord/staging.ts";
 import { fixture } from "@wack/verification/redis.ts";
 import { MockLanguageModelV4 } from "ai/test";
 import { Client, DiscordAPIError, Events } from "discord.js";
@@ -263,6 +264,45 @@ test("parallel recommendations share a page and exclude old and self-authored po
 });
 
 test.skipIf(!process.env.REDIS_TEST_URL)(
+  "Devver denies welcome DMs and private buttons outside the list",
+  async () => {
+    await using box = fixture();
+    using sql = await welcomeFixture();
+    const ledger = new Ledger(box.redis, box.namespace);
+    expect(await ledger.acquire()).toBe(true);
+    const client = new Client<true>({ intents: [] });
+    const bus = new EventEmitter();
+    Object.assign(client, { user: { id: bot }, on: bus.on.bind(bus) });
+    const tasks = new Tasks();
+    const send = mock(async () => {});
+    const reply = mock(async () => {});
+    attachWelcome(client, ledger, tasks, sql.store, {
+      ...config,
+      WELCOME_ENABLED: "true",
+      VERCEL_TARGET_ENV: "staging",
+    });
+    const user = { id: member.id, send, bot: false };
+    const dm = { id: crypto.randomUUID(), author: user, content: "hi" };
+    bus.emit(Events.MessageCreate, dm);
+    bus.emit(Events.MessageCreate, dm);
+    bus.emit(Events.InteractionCreate, {
+      applicationId: bot,
+      user,
+      isButton: () => true,
+      customId: "welcome:old:email",
+      reply,
+    });
+    await waitFor(() => send.mock.calls.length === 1 && reply.mock.calls.length === 1);
+    expect(await tasks.drain()).toBe(true);
+    expect(send).toHaveBeenCalledWith({ content: stagingDenied, nonce: dm.id, enforceNonce: true });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(reply).toHaveBeenCalledWith(stagingDenied);
+    await ledger.release();
+    await client.destroy();
+  },
+);
+
+test.skipIf(!process.env.REDIS_TEST_URL)(
   "the live listener path deduplicates joins, handles a private button, then clears DMs on stop",
   async () => {
     await using box = fixture();
@@ -277,7 +317,11 @@ test.skipIf(!process.env.REDIS_TEST_URL)(
     const send = async (message: Delivery) => {
       outbox.push(message);
     };
-    const binding = attachWelcome(client, ledger, tasks, sql.store, "guild");
+    const enabled = { ...config, WELCOME_ENABLED: "true" } as const;
+    const binding = attachWelcome(client, ledger, tasks, sql.store, {
+      ...enabled,
+      DISCORD_CHANNEL_IDS: ["*"],
+    });
     expect(binding.schedules.map((s) => s.name)).toContain("welcome-reminder");
     const entry = { ...member, joinedTimestamp: Date.now(), send };
     bus.emit(Events.GuildMemberAdd, entry);
@@ -285,7 +329,7 @@ test.skipIf(!process.env.REDIS_TEST_URL)(
     await waitFor(() => outbox.length === 1);
     const state = await sql.current();
     bus.removeAllListeners();
-    const direct = attachWelcome(client, ledger, tasks, sql.store, "direct");
+    const direct = attachWelcome(client, ledger, tasks, sql.store, enabled);
     expect(bus.listenerCount(Events.GuildMemberAdd)).toBe(0);
     expect(direct.event).toBeUndefined();
     expect(direct.schedules.map((s) => s.name)).toEqual(["welcome-retention"]);

@@ -14,6 +14,8 @@ Open a pull request against `main`. Merge the candidate into `staging` to test i
 
 Production and staging use separate Discord identities, ingress secrets, Redis databases, Turso databases and organizer computers. Vercel Development uses staging data. Devver shares some provider accounts with production, so its actions can affect real services. Only production can publish to Commit Overflow.
 
+To change Wack Devver access, edit `STAGING_WHITELIST` in the Vercel project's **staging** environment. Enter comma-separated Discord user IDs, then redeploy staging. A missing, empty or malformed list denies everyone. The usual channel and role checks still apply to listed users.
+
 ## Build and runtime topology
 
 ```mermaid

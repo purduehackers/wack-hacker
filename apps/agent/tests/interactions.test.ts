@@ -4,6 +4,7 @@ import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 
 import { createClient } from "@libsql/client";
+import { stagingDenied } from "@wack/discord/staging.ts";
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
 import {
@@ -181,6 +182,20 @@ async function fixture(organizer = true, grant = "memory.review") {
     },
   };
 }
+
+review("Devver denies unlisted reviewers before sending an approval to Eve", async () => {
+  await using box = await fixture();
+  box.settings.VERCEL_TARGET_ENV = "staging";
+  box.settings.STAGING_WHITELIST = [subject.owner];
+  const worker = box.worker();
+  await worker.sync(box.job, { ...proposal, review: "second-party" }, 1);
+  expect(box.posts).toHaveLength(1);
+  const button = click(peer);
+  await worker.receive(button);
+  expect(button.replies).toEqual([stagingDenied]);
+  expect(box.calls).toHaveLength(0);
+  expect(box.edits).toHaveLength(0);
+});
 
 review("a replacement gateway reuses the card and fences the old button handler", async () => {
   await using box = await fixture();

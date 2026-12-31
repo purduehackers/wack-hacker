@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 
 import { DISCORD_IDS } from "@wack/discord/constants.ts";
 import { includesChannel } from "@wack/discord/ids.ts";
+import { canUseBot } from "@wack/discord/staging.ts";
 import type { LanguageModel } from "ai";
 import { Result } from "better-result";
 import {
@@ -271,6 +272,7 @@ export class Initiative {
   }
 
   #current(job: Occurrence) {
+    if (job.speakerId && !canUseBot(this.#config, job.speakerId)) return false;
     const target = job.destinationId;
     const now = this.#now();
     if (!this.#live(target) || now < job.scheduledAt || now >= job.expiresAt) return false;

@@ -1,6 +1,7 @@
 /** @fileoverview The community daemon owns join screening, private interactions and one daytime reminder. */
 
 import { DISCORD_GUILD_ID } from "@wack/discord/constants.ts";
+import { canUseBot, stagingDenied } from "@wack/discord/staging.ts";
 import { Result } from "better-result";
 import {
   Events,
@@ -14,6 +15,7 @@ import {
 import type { Ledger } from "../coordination.ts";
 import type { Schedule } from "../framework/schedules.ts";
 import type { Tasks } from "../lifecycle.ts";
+import { welcomeMode, type Settings } from "../settings.ts";
 import { participation } from "./activity.ts";
 import { emailModal, invitation } from "./cards.ts";
 import { introductions, publicPosts } from "./discovery.ts";
@@ -52,6 +54,7 @@ function scheduler(
   client: Client<true>,
   store: WelcomeStore,
   mode: "direct" | "guild",
+  config: Settings,
 ): Schedule[] {
   const retention: Schedule = {
     name: "welcome-retention",
@@ -69,6 +72,7 @@ function scheduler(
       cron: "*/15 11-19 * * *",
       async run({ renew }) {
         for (const due of await store.due(Date.now())) {
+          if (!canUseBot(config, due.member)) continue;
           const guild = client.guilds.cache.get(DISCORD_GUILD_ID);
           if (!guild || !(await renew())) break;
           const member = await Result.tryPromise(() =>
@@ -144,6 +148,7 @@ async function interact(
   journey: Journey,
   item: Interaction,
   turn: ReturnType<typeof conversations>,
+  config: Settings,
 ) {
   if (
     item.guildId ||
@@ -154,6 +159,10 @@ async function interact(
   )
     return;
   const user = item.user.id;
+  if (!canUseBot(config, user)) {
+    if (await journey.renew()) await item.reply(stagingDenied);
+    return;
+  }
   const key = item.customId;
   if (item.isButton() && key.endsWith(":email")) {
     const state = await journey.store.find(user);
@@ -183,8 +192,10 @@ export function attachWelcome(
   ledger: Ledger,
   tasks: Tasks,
   store: WelcomeStore,
-  mode: "direct" | "guild",
+  config: Settings,
 ) {
+  const mode = welcomeMode(config);
+  if (mode === "off") return { event: undefined, schedules: [] };
   const renew = async () => !tasks.draining && (await ledger.renew());
   const read = publicPosts(client);
   const journey = { store, renew, read };
@@ -201,7 +212,8 @@ export function attachWelcome(
   };
   const turn = conversations(journey, ledger, queue);
   function join(member: GuildMember, added: boolean) {
-    return queue(member.id, () =>
+    if (!canUseBot(config, member.id)) return;
+    void queue(member.id, () =>
       screen(journey, member, added, Date.now(), (message, nonce) =>
         member.send({ ...message, nonce, enforceNonce: true }),
       ),
@@ -210,7 +222,7 @@ export function attachWelcome(
   if (mode === "guild") {
     client.on(Events.GuildMemberAdd, (member) => join(member, true));
     client.on(Events.GuildMemberUpdate, (before, member) => {
-      if ((before.pending || before.partial) && !member.pending) void join(member, false);
+      if ((before.pending || before.partial) && !member.pending) join(member, false);
     });
     client.on(Events.GuildMemberRemove, (member) => {
       if (member.guild.id === DISCORD_GUILD_ID)
@@ -222,6 +234,15 @@ export function attachWelcome(
   client.on(Events.MessageCreate, (message) => {
     if (message.guildId || message.author.bot || !message.content) return;
     void tasks.track(async () => {
+      if (!canUseBot(config, message.author.id)) {
+        if (await ledger.cas("welcome:event:" + message.id, undefined, "denied", 604_800))
+          await message.author.send({
+            content: stagingDenied,
+            nonce: message.id,
+            enforceNonce: true,
+          });
+        return;
+      }
       if (mode === "direct" && !(await store.find(message.author.id))) return;
       if (message.content.trim().toLowerCase() === "stop") {
         if (!(await ledger.cas("welcome:event:" + message.id, undefined, "stop", 604_800))) return;
@@ -238,8 +259,11 @@ export function attachWelcome(
       await turn(message.author, message.id, { text: message.content });
     });
   });
-  client.on(Events.InteractionCreate, (item) => tasks.track(() => interact(journey, item, turn)));
+  client.on(Events.InteractionCreate, (item) =>
+    tasks.track(() => interact(journey, item, turn, config)),
+  );
   async function notify(state: Session, content: string, event: string) {
+    if (!canUseBot(config, state.member)) return;
     const current = await store.find(state.member);
     if (
       current?.id !== state.id ||
@@ -256,6 +280,6 @@ export function attachWelcome(
   }
   return {
     event: mode === "guild" ? participation(store, read, notify) : undefined,
-    schedules: scheduler(client, store, mode),
+    schedules: scheduler(client, store, mode, config),
   };
 }

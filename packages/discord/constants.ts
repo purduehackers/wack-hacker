@@ -48,3 +48,4 @@ export const DISCORD_IDS = {
 } as const;
 
 export const wackHackerId = "1115068381649961060";
+export const wackDevverId = "1587315053214965762";

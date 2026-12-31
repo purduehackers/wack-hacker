@@ -52,7 +52,7 @@ export function listen(
       ledger,
       tasks,
       new WelcomeStore(db, client.user.id),
-      mode,
+      config,
     );
     if (welcome.event) events.push(welcome.event);
     schedules.push(...welcome.schedules);

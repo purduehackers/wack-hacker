@@ -7,7 +7,7 @@ export const discordId = z
   .regex(/^[1-9]\d{16,19}$/u)
   .refine((id) => id.length < 20 || id <= "18446744073709551615");
 
-export const channelIds = z
+export const discordIds = z
   .string()
   .transform((value) =>
     value
@@ -16,6 +16,8 @@ export const channelIds = z
       .filter(Boolean),
   )
   .pipe(z.array(discordId));
+
+export const channelIds = discordIds;
 
 /** Without a deployment scope, Discord's guild membership and channel permissions decide access. */
 export function includesChannel(ids: readonly string[], parent: string) {
