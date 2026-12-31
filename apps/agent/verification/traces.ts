@@ -257,20 +257,18 @@ function progressPath() {
   const now = 12_000;
   assert.equal(notice({ ...running, progress: { ...snapshot, blocked: true } }, now).kind, "quiet");
   assert.equal(
-    notice(
-      {
-        ...running,
-        progress: { ...snapshot, milestones: [{ activity: "cms", state: "unknown", at: 1000 }] },
-      },
-      now,
-    ).kind,
+    notice({ ...running, progress: { ...snapshot, milestones: [] } }, 4 * now).kind,
     "quiet",
   );
+  for (const state of ["unknown", "started", "failed", "attempted"] as const) {
+    const progress = { ...snapshot, milestones: [{ activity: "cms" as const, state, at: 1000 }] };
+    assert.equal(notice({ ...running, progress }, now).kind, "quiet");
+  }
   const update = notice(running, now);
   assert.ok(update.kind === "announce" && update.text.includes("website"));
   const resumed = { ...running, notices: update.state };
   assert.equal(notice(resumed, 2 * now).kind, "quiet");
-  for (const state of ["started", "failed", "attempted"] as const) {
+  for (const state of ["started", "failed", "attempted", "confirmed"] as const) {
     const progress = {
       ...snapshot,
       milestones: [{ activity: "cms" as const, state, at: 2 * now }],

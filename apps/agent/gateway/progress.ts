@@ -3,7 +3,7 @@
 import type { Progress } from "../lib/progress.ts";
 import type { Ready, Running } from "./work.ts";
 
-const checking = new Map<string, string>([
+const labels = new Map<string, string>([
   ["cms", "the website"],
   ["discord", "Discord events"],
   ["history", "past Discord messages"],
@@ -12,7 +12,7 @@ const checking = new Map<string, string>([
 
 const join = new Intl.ListFormat("en");
 
-function milestone(progress: Progress, since: number, sent: string[], now: number, recap: boolean) {
+function milestone(progress: Progress, since: number, sent: string[]) {
   const files = progress.artifacts;
   if (files?.length && !sent.includes("files")) {
     const format = files[0]?.name.split(".").at(-1)?.toUpperCase();
@@ -20,31 +20,15 @@ function milestone(progress: Progress, since: number, sent: string[], now: numbe
     return { keys: ["files"], text: "I've got " + target + " ready to attach." };
   }
 
-  const latest = progress.milestones.at(-1);
   const facts = progress.milestones.filter(
     (item) => item.at > since && item.state === "confirmed" && !sent.includes(item.activity),
   );
-  const sources = [...checking].filter(([key]) => facts.some((item) => item.activity === key));
-  if (sources.length)
-    return {
-      keys: sources.map(([key]) => key),
-      text: "I checked " + join.format(sources.map(([, label]) => label)) + ".",
-    };
-  const quiet = { keys: [], text: "" };
-  if (sent.includes("waiting")) return quiet;
-  const keys = ["waiting"];
-  if (
-    !recap &&
-    latest?.state === "started" &&
-    latest.at > since &&
-    !sent.includes(latest.activity)
-  ) {
-    const label = checking.get(latest.activity);
-    if (label) return { keys, text: "I'm checking " + label + "." };
-  }
-  if (now - since >= 30_000 && (!latest || latest.at <= since))
-    return { keys, text: "This is taking a bit. I'm still on it." };
-  return quiet;
+  const sources = [...labels].filter(([key]) => facts.some((item) => item.activity === key));
+  if (!sources.length) return { keys: [], text: "" };
+  return {
+    keys: sources.map(([key]) => key),
+    text: "I checked " + join.format(sources.map(([, label]) => label)) + ".",
+  };
 }
 
 /** Wait for Eve to admit the job. A queued follow-up may never run. */
@@ -67,7 +51,7 @@ export function notice(job: Ready | Running, now: number) {
   if (!job.turn || !job.progress) return quiet;
   const { at, sent } = job.notices;
   if (now - at < 12_000 || (job.recap && sent.length)) return quiet;
-  const update = milestone(job.progress, at, sent, now, !!job.recap);
+  const update = milestone(job.progress, at, sent);
   if (!update.keys.length) return quiet;
   return {
     kind: "announce" as const,
