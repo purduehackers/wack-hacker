@@ -1,12 +1,16 @@
 # Community bot verification
 
-The gateway and community bot use the same Discord identity. A deployment can also overlap with a previous worker. Two models check different races. **Ownership** selects which process may respond to an event. **Community** selects which generation may claim and dispatch one event or scheduled minute.
+The gateway and community bot use the same Discord identity. A deployment can also overlap with a previous worker. Three models check different races. **Ownership** selects which process may respond to an event. **Community** selects which generation may claim and dispatch one event or scheduled minute. **Welcome** checks screening and reminder eligibility.
 
-Run `bun run verify` here for the two models or at the repository root for both applications. The runtime tests require a [disposable Redis instance](../../../docs/operations/development.md).
+Run `bun run verify` here for the bot models or at the repository root for both applications. The runtime tests require a [disposable Redis instance](../../../docs/operations/development.md).
 
 ```sh
 REDIS_TEST_URL=redis://127.0.0.1:6389 bun test ./apps/bot/tests/machines ./apps/bot/tests/cutover.test.ts
 ```
+
+## New member delivery
+
+[Welcome.tla](Welcome.tla) follows a join through screening, first delivery, project discovery and a possible reminder. Posting, stopping and a prior reminder prevent a later reminder claim. The model assumes a scheduled worker eventually makes progress. Its [traces](welcome.ts) use the real bot handlers, the SQL migration and competing updates against local libSQL. They cover stopping between a forward and its controls, and the final reminder reservation. Discord acknowledgement is a separate boundary.
 
 ## Ownership of one responsibility
 

@@ -20,6 +20,7 @@ export function tickScope() {
   const selectors = [
     config?.DISCORD_CHANNEL_IDS,
     config?.ORGANIZER_CHANNEL_IDS,
+    config?.WELCOME_ENABLED,
     process.env.BADGES_CHANNEL_ID,
     process.env.INSTAGRAM_USER_ID,
   ];

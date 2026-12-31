@@ -20,6 +20,7 @@ flowchart TD
     C[Community bot] --> K[(Redis claims)]
     K --> F[Discord or provider]
     C -->|Buffer| M[(SQL snapshots)]
+    C -->|Welcome| T[(Sessions and DM turns)]
 ```
 
 | Question                          | Lookup key                                     | What can be established                                                              |
@@ -69,7 +70,7 @@ The hash has no automatic per-job expiry. [Age checks](../agent/delivery.md) run
 
 ## SQL ownership and schema
 
-[The main database client](../../apps/agent/lib/database.ts) requires `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`, accepts `libsql:` or HTTPS without embedded credentials, and permits HTTP on `127.0.0.1` outside Vercel. Its fetch wrapper refuses redirects and times out after five seconds. A missing configuration leaves ordinary chat available. Operations that depend on durable state need their own successful read or reservation.
+[The shared database client](../../packages/io/database.ts) requires `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`, accepts `libsql:` or HTTPS without embedded credentials, and permits HTTP on `127.0.0.1` outside Vercel. Its fetch wrapper refuses redirects and times out after five seconds. A missing configuration leaves ordinary chat available. Operations that depend on durable state need their own successful read or reservation.
 
 [The Drizzle client](../../apps/agent/lib/db/index.ts) serves provider datasets and Buffer snapshots. Its first configuration stays cached for the process lifetime. Restart the affected workers after changing stores. Check that both the writer and reader resolve the intended database.
 
@@ -87,6 +88,7 @@ flowchart LR
     N[native_computers] --> Y[native_operations]
     Z[Provider datasets] --> F[agent_artifacts]
     Z --> B[buffer_snapshots]
+    S[welcome_sessions] --> T[welcome_turns]
     H[Reply files] --> I[discord_artifacts]
 ```
 
@@ -102,10 +104,11 @@ Arrows show logical dependencies. Some associations are enforced by application 
 | [0012](../../migrations/0012_artifacts.sql)                                                                                         | [Discord files](../agent/files.md) store a scoped receipt, fingerprint, byte count, content reference and expiry.                                                                                                                                   |
 | [0013](../../migrations/0013_providers.sql)                                                                                         | [Buffer snapshots](../bot/socials.md) store daily provider observations. The migration also defines `buffer_operations`, `shopping_carts` and `shopping_cart_items`. The runtime uses none of those three tables.                                   |
 | [0014](../../migrations/0014_media.sql)                                                                                             | [Agent media](../agent/files.md) records owner, scope, dispatch, content digest, pathname, visibility, retention and expiry.                                                                                                                        |
+| [0015](../../migrations/0015_welcome.sql)                                                                                           | [Member onboarding](../bot/welcome.md) records first-week exchanges, second-week posts and time-limited conversation turns.                                                                                                                         |
 
 ## Check migrations locally
 
-Run this from the repository root. It builds the 19 application tables in a new in-memory SQLite database and prints the inventory. It leaves the configured Turso database untouched.
+Run this from the repository root. It builds the 21 application tables in a new in-memory SQLite database and prints the inventory. It leaves the configured Turso database untouched.
 
 ```sh
 bun -e '

@@ -2,6 +2,7 @@ import { verify, via } from "@wack/verification/check.ts";
 
 import { communityPaths } from "../tests/machines/community.ts";
 import * as ownership from "./ownership.ts";
+import * as welcome from "./welcome.ts";
 
 /** Both Redis claim orders must remain reachable for each legacy key family. */
 function overlapPaths() {
@@ -33,6 +34,7 @@ function overlapPaths() {
 
 verify(import.meta.dir, {
   Ownership: ownership,
+  Welcome: welcome,
   Community: {
     paths: () => [...communityPaths(), ...overlapPaths()],
     coverage: [

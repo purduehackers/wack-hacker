@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@ai-sdk/groq": "4.0.102",
+    "@libsql/client": "0.18.0",
     "@purduehackers/discord-markdown-utils": "^0.0.5",
     "@purduehackers/time": "^0.7.0",
     "@wack/badges": "workspace:*",
