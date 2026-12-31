@@ -335,7 +335,7 @@ test.skipIf(!url)("a staging restart retires queued requests from removed users"
   expect(box.paints).toHaveLength(0);
 });
 
-test.skipIf(!url)("a long turn reports progress once across a restart", async () => {
+test.skipIf(!url)("a restart stays quiet until a different source returns evidence", async () => {
   await using box = fixture();
   using cleanup = new DisposableStack();
   const started = Date.now();
@@ -387,39 +387,40 @@ test.skipIf(!url)("a long turn reports progress once across a restart", async ()
     AGENT_INGRESS_SECRET: secret,
   };
   const gateway = new Discord(box.client, settings, box.ledger);
+  const poll = async (worker: Discord, elapsed: number) => {
+    clock.mockReturnValue(started + elapsed);
+    await worker.sweep();
+    await worker.drain();
+  };
   expect(await box.ledger.acquire()).toBe(true);
   await gateway.receive(box.message);
   await gateway.receive(box.message);
   expect(calls).toEqual(["start /discord"]);
   expect(box.paints.map((post) => post.content)).toEqual(["I'll compare events."]);
-  clock.mockReturnValue(started + 8000);
-  await gateway.sweep();
-  await gateway.drain();
+  await poll(gateway, 8000);
   expect(box.paints).toHaveLength(1);
-  clock.mockReturnValue(started + 12_000);
-  await gateway.sweep();
-  await gateway.drain();
+  await poll(gateway, 12_000);
   expect(box.paints[1]?.content).toBe("I checked the website and Discord events.");
   const successor = new Discord(box.client, settings, box.ledger);
-  clock.mockReturnValue(started + 26_000);
-  await successor.sweep();
-  await successor.drain();
-  expect(box.paints).toHaveLength(2);
-  clock.mockReturnValue(started + 43_000);
-  await successor.sweep();
-  await successor.drain();
-  expect(box.paints.at(-1)?.content).toContain("still on it");
-  clock.mockReturnValue(started + 80_000);
-  await successor.sweep();
-  await successor.drain();
-  expect(box.paints).toHaveLength(3);
+  for (const elapsed of [26_000, 43_000, 80_000, 180_000]) {
+    await poll(successor, elapsed);
+    expect(box.paints).toHaveLength(2);
+  }
+  step.revision += 1;
+  step.updatedAt = started + 181_000;
+  step.milestones.push({ activity: "history", state: "confirmed", at: step.updatedAt });
+  await poll(successor, 181_000);
+  expect(box.paints.map((post) => post.content)).toEqual([
+    "I'll compare events.",
+    "I checked the website and Discord events.",
+    "I checked past Discord messages.",
+  ]);
   for (const post of box.paints) {
     expect(post.flags).toBe(MessageFlags.SuppressNotifications);
     expect(post.allowedMentions).toEqual({ parse: [], repliedUser: false });
   }
   done = true;
-  await successor.sweep();
-  await successor.drain();
+  await poll(successor, 182_000);
   expect(await box.ledger.entries()).toEqual([]);
   await gateway.receive(box.message);
   expect(calls.filter((item) => item === "start /discord")).toHaveLength(1);

@@ -29,6 +29,7 @@ The model decides what a message means and whether it needs tools. The gateway b
 Return evidence and gaps without instructions about which source to try next. Keep access, approval and receipt checks at the tool and delivery boundaries.
 Only the requester can amend a task. An organizer can directly request a stop in the same thread.
 Keep the original source, session and turn through retries. Acknowledge work after admission and a stop request after Eve accepts it.
+Only report new, verified milestones automatically. Keep status available on request even when nothing has changed.
 
 ## Provider actions
 

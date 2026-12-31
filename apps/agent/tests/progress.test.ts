@@ -258,7 +258,7 @@ test("one thread update survives a restart, empty searches and slow comparisons"
   }
 });
 
-test("ordinary tasks report one interim state and never regress from a confirmed source", () => {
+test("elapsed time, retries and internal work cannot trigger a progress reply", () => {
   const job = {
     ...pilot,
     phase: "running" as const,
@@ -277,24 +277,22 @@ test("ordinary tasks report one interim state and never regress from a confirmed
     changes: 0,
     updatedAt: 12_000,
   };
-  for (const [activity, state, phrase] of [
-    ["web", "attempted", ""],
-    ["history", "failed", ""],
-    ["workspace", "confirmed", ""],
-    ["native", "failed", ""],
-    ["history", "started", "checking"],
+  for (const [activity, state] of [
+    ["web", "attempted"],
+    ["history", "failed"],
+    ["workspace", "confirmed"],
+    ["native", "failed"],
+    ["history", "started"],
   ] as const) {
     const progress = { ...snapshot, milestones: [{ activity, state, at: 12_000 }] };
-    const update = notice({ ...job, progress }, 12_000);
-    if (!phrase) {
-      expect(update.kind).toBe("quiet");
-      continue;
-    }
-    if (update.kind !== "announce") return expect.unreachable("Expected a progress report");
-    expect(update.text).toContain(phrase);
-    for (const sent of [update.state.sent, [activity]]) {
-      expect(notice({ ...job, progress, notices: { at: 0, sent } }, 60_000).kind).toBe("quiet");
-    }
+    expect(notice({ ...job, progress }, 12_000).kind).toBe("quiet");
+    expect(notice({ ...job, progress }, 60_000).kind).toBe("quiet");
+  }
+  for (let poll = 1; poll <= 12; poll += 1) {
+    const now = poll * 30_000;
+    const progress = { ...snapshot, updatedAt: now, milestones: [] };
+    expect(notice({ ...job, progress }, now).kind).toBe("quiet");
+    expect(notice({ ...job, progress, recap: true }, now).kind).toBe("quiet");
   }
 });
 
