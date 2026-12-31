@@ -255,6 +255,39 @@ test("one thread update survives a restart, empty searches and slow comparisons"
   }
 });
 
+test("ordinary tasks report one interim state and never regress from a confirmed source", () => {
+  const job = {
+    ...pilot,
+    phase: "running" as const,
+    channel: pilot.thread,
+    source: "100000000000000007",
+    at: 0,
+    objective: "Check listings",
+    turn: "t",
+    session: "s",
+  };
+  const snapshot = {
+    phase: "running" as const,
+    blocked: false,
+    revision: 1,
+    changes: 0,
+    updatedAt: 12_000,
+  };
+  for (const [activity, state, phrase] of [
+    ["web", "attempted", "web search"],
+    ["history", "failed", "couldn't check"],
+    ["history", "started", "checking"],
+  ] as const) {
+    const progress = { ...snapshot, milestones: [{ activity, state, at: 12_000 }] };
+    const update = notice({ ...job, progress }, 12_000);
+    if (update.kind !== "announce") return expect.unreachable("Expected a progress report");
+    expect(update.text).toContain(phrase);
+    for (const sent of [update.state.sent, [activity]]) {
+      expect(notice({ ...job, progress, notices: { at: 0, sent } }, 60_000).kind).toBe("quiet");
+    }
+  }
+});
+
 test("a proposal and an approved action each require their own committed receipt", () => {
   const proposal = { status: "proposed", id: crypto.randomUUID(), revision: 0 };
   const action = { status: "confirmed", providerReceipt: "secret" };

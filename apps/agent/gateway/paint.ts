@@ -142,7 +142,7 @@ export function repaint(row: PaintRecord, event: PaintEvent): PaintRecord {
 /** Show control characters literally so pasted text cannot reverse or hide a change. */
 function visible(text: string) {
   return text.replaceAll(/[\p{Cc}\p{Cf}]/gu, (value) =>
-    value === "\n"
+    value === "\n" || value === "\t" || value === "\u200d"
       ? value
       : value
           .split("")

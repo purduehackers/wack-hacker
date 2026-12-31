@@ -69,7 +69,7 @@ flowchart TD
     O -->|Explicit Resend rejection or cancellation| X[Failed]
 ```
 
-[Hunter](../../apps/agent/agent/connections/hunter.ts) sends its API key as a header. Email count is a read. Domain search, email finder and email verifier have write review. The acknowledgement parser recognizes an identified result, email or result field. A found address is only evidence for the lookup. Verify the intended person and recipient set before requesting a send.
+[Hunter](../../apps/agent/agent/connections/hunter.ts) sends its API key as a header. Email count, domain search, email finder and email verifier use organization read access. A found address is only evidence for the lookup. Verify the intended person and recipient set before requesting a send.
 
 [Resend](../../apps/agent/agent/connections/resend.ts) separates listing and retrieving from creating or changing contacts, creating broadcasts and sending. The latter group uses destructive review. Review the target broadcast or recipient details on the [proposal](../agent/actions.md) before the write. A successful broadcast create establishes creation. Sending is another operation.
 

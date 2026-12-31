@@ -224,8 +224,7 @@ export function modelMessages(history: HarnessRequest["messages"]) {
         toolName,
         isError: true,
         outputKind: "text" as const,
-        output:
-          "No result was recorded. Check existing work before continuing. Never repeat an uncertain write.",
+        output: "No result was recorded.",
       })),
     });
     pending.clear();
@@ -258,7 +257,7 @@ export function recapRequest(request: HarnessRequest, view: SessionView, turnId:
         "Give a short recap in one Discord message under 1,800 characters, including links. Cite the opener and relevant updates. Distinguish claims from verified differences. " +
         (final
           ? "Answer now from the available evidence. State any gaps and do not promise more research."
-          : "Use discord__fetch_messages on environment.thread with limit 100. When threadStartIncluded is true, stop paging. Only check public sources for missing comparison facts. Answer promptly."),
+          : "discord__fetch_messages can read up to 100 posts from environment.thread. threadStartIncluded marks the opener. Ground the summary in this discussion."),
     },
   ];
   return final
@@ -276,8 +275,7 @@ export const updates = defineHarness({
     )
       return {
         type: "error-text",
-        value:
-          "No verified evidence from this tool. Try another source. Never repeat an uncertain write.",
+        value: "The tool did not return a verified result.",
       };
     return below();
   },

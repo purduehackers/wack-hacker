@@ -23,6 +23,11 @@ Default to using Bun instead of Node.js.
 Validate changes with `bun run lint`, `bunx oxfmt --check .`, `bun test`, and focused
 manual checks appropriate to the change. Use Bun for any additional tests.
 
+## Conversation routing
+
+The model decides what a message means and whether it needs tools. The gateway binds explicit replies, active threads and expected speakers.
+Return evidence and gaps without instructions about which source to try next. Keep access, approval and receipt checks at the tool and delivery boundaries.
+
 ## Discord thread recaps
 
 The router selects a recap for a quick summary of the current thread. A recap can include a short public comparison.

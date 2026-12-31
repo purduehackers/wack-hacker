@@ -153,7 +153,6 @@ test("a proposal cannot grant capabilities or inject new output types", async ()
   for (const output of [
     { ...social, response: "react", text: "✅✅" },
     { ...social, response: "reply", text: " " },
-    { ...social, response: "reply", text: "@everyone" },
     { ...social, response: "reply", text: "ok", capabilities: ["organization.write"] },
     { ...social, response: "approve", text: "yes" },
     { ...social, response: "work", text: "Publish", actor: "another person" },

@@ -33,7 +33,7 @@ import { providerOutput, validScope } from "./scope.ts";
 
 const failure = {
   type: "error-text" as const,
-  value: "The provider did not confirm the result. Do not repeat a write.",
+  value: "The provider did not confirm the result.",
 };
 type Server = Pick<McpClientConnectionDefinition, "url" | "description" | "auth"> & {
   headers?: Record<string, string>;

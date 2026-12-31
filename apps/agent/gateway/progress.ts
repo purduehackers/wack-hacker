@@ -12,7 +12,7 @@ const checking = new Map<string, string>([
 
 const join = new Intl.ListFormat("en");
 
-function milestone(progress: Progress, since: number, sent: string[], now: number) {
+function milestone(progress: Progress, since: number, sent: string[], now: number, recap: boolean) {
   const files = progress.artifacts;
   if (files?.length && !sent.includes("files")) {
     const format = files[0]?.name.split(".").at(-1)?.toUpperCase();
@@ -39,11 +39,33 @@ function milestone(progress: Progress, since: number, sent: string[], now: numbe
       keys: ["workspace", "native"],
       text: "The last workspace step finished. I'm still working on the rest.",
     };
-  if (latest?.state === "started" && latest.activity === "native" && !sent.includes("computer"))
-    return { keys: ["computer"], text: "The command is still running on my computer." };
-  if (now - since >= 30_000 && !sent.includes("waiting"))
-    return { keys: ["waiting"], text: "This is taking a bit. I'm still on it." };
-  return { keys: [], text: "" };
+  return interim(latest, since, sent, now, recap);
+}
+
+/** Allow one check-in for unconfirmed activity. Only new results merit further updates. */
+function interim(
+  latest: Progress["milestones"][number] | undefined,
+  since: number,
+  sent: string[],
+  now: number,
+  recap: boolean,
+) {
+  const quiet = { keys: [], text: "" };
+  if (sent.includes("waiting")) return quiet;
+  const keys = ["waiting"];
+  if (!recap && latest && latest.at > since && !sent.includes(latest.activity)) {
+    const source = checking.get(latest.activity);
+    if (source && latest.state === "started") return { keys, text: "I'm checking " + source + "." };
+    if (latest.state === "started" && latest.activity === "native")
+      return { keys, text: "The command is still running on my computer." };
+    if (latest.state === "attempted" && latest.activity === "web")
+      return { keys, text: "I tried a web search and couldn't verify the result." };
+    if (latest.state === "failed" && source)
+      return { keys, text: "I couldn't check " + source + "." };
+  }
+  if (now - since >= 30_000 && (!latest || latest.at <= since))
+    return { keys, text: "This is taking a bit. I'm still on it." };
+  return quiet;
 }
 
 /** A short thread recap needs at most one check-in after the acknowledgement. */
@@ -66,7 +88,7 @@ export function notice(job: Ready | Running, now: number) {
     return quiet;
   const { at, sent } = job.notices ?? { at: job.at, sent: [] };
   if (now - at < 12_000 || (job.recap && sent.length)) return quiet;
-  const update = milestone(job.progress, at, sent, now);
+  const update = milestone(job.progress, at, sent, now, !!job.recap);
   if (!update.keys.length) return quiet;
   return {
     kind: "announce" as const,

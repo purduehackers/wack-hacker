@@ -123,10 +123,6 @@ function otherReceipt({ domain, key }: Provider, body: Body) {
         identified(body) ||
         (key.startsWith("sentry_remove_") && yes.safeParse(body.removed).success)
       );
-    case "hunter":
-      return (
-        identified(body) || id.safeParse(body.email).success || id.safeParse(body.result).success
-      );
     case "phack":
       return (
         (body.status === "created" || body.status === "same") &&

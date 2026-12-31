@@ -25,6 +25,12 @@ const ticket: Approval = {
 const messageId = "123456789123456789";
 const original = pendingCard(ticket.id);
 
+test("the approval preview preserves joined emoji and tabs", () => {
+  const content = "Come build 🧑‍💻\tFriday";
+  const card = reviewCard({ ...ticket, text: "Announce\n" + content });
+  expect(JSON.stringify(card.components)).toContain(JSON.stringify("> " + content));
+});
+
 function move(card: PaintRecord, event: PaintEvent) {
   const next = repaint(card, event);
   expect(paintRecord.safeParse(next).success).toBe(true);

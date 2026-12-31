@@ -332,7 +332,7 @@ test("a thread recap keeps the opener among 45 live messages in one bounded read
   expect(await recheckHistory(organizer, sources, box.read)).toBe(false);
 });
 
-test("only the current thread gets a full page and every quote still needs a valid original", async () => {
+test("only the current thread gets the larger text budget and all pages require valid originals", async () => {
   const box = discord();
   const posts = Array.from({ length: 100 }, (_, i) => ({
     ...box.post,
@@ -360,8 +360,37 @@ test("only the current thread gets a full page and every quote still needs a val
   for (const item of posts) box.replies.set(path(parent, item.id), { ...item, channel_id: parent });
   const other = await lookup(parent);
   if ("error" in other) return expect.unreachable(other.error);
-  expect(other.evidence).toHaveLength(4);
+  expect(other.evidence).toHaveLength(99);
+  expect(other.evidence.every((item) => item.text.length <= 240)).toBe(true);
+  expect(other).toHaveProperty("partial", true);
   expect(box.log.filter((route) => route.includes("/messages?"))).toEqual([page]);
+});
+
+test("Discord search continues beyond unsupported results and reports incomplete evidence", async () => {
+  const box = discord();
+  delete process.env.ALEXANDRIA_ENABLED;
+  const messages = Array.from({ length: 25 }, (_, i) => {
+    const id = "1000000000000001" + String(i).padStart(2, "0");
+    box.replies.set(path(parent, id), {
+      ...box.post,
+      id,
+      content: i < 12 ? "" : "Update " + i,
+      attachments: [{ id: first }],
+    });
+    return [{ id, channel_id: parent }];
+  });
+  const search = (input: unknown) =>
+    projectHistory(input, auth, box.read, "discord__search_messages");
+  const page = await search({ messages });
+  if ("error" in page) return expect.unreachable(page.error);
+  expect(page.evidence).toHaveLength(13);
+  expect(page.evidence.at(-1)?.text).toBe("Update 24");
+  expect(page).toHaveProperty("partial", true);
+  expect(await search({ messages: [] })).toEqual({ source: "Discord", evidence: [] });
+  expect(await search({ messages: messages.slice(0, 12) })).toEqual({
+    error: "Discord history could not be verified.",
+  });
+  expect(await search({ error: "private" })).toHaveProperty("error");
 });
 
 test("context prioritizes the seed, direct replies and neighbors on both sides", async () => {

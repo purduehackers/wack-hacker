@@ -29,7 +29,7 @@ flowchart TD
 
 [The CMS connection](../../apps/agent/agent/connections/cms.ts) accepts an empty argument object for the member lookup. Wack Hacker supplies an empty document ID, disables drafts, sets depth zero and requests the first published future `hack-night` ordered by start. Supplying a specific ID could bypass the publication filter. The response must match the [public projection](../../packages/events/event-feed.ts) before the agent can use it. Organizers have a separate reviewed tool surface.
 
-[The website tool](../../apps/agent/agent/tools/public_events.ts) is selected when CMS MCP configuration is absent or invalid. A failed configured CMS call does not automatically switch sources. [Calendar reads](../../apps/agent/agent/lib/calendar.ts) answer questions about Discord. [The gateway audit](../../apps/agent/gateway/event-audit.ts) compares listings and reports discrepancies. The bot's daily job below is the writer.
+[The website tool](../../apps/agent/agent/tools/public_events.ts) is selected when CMS MCP configuration is absent or invalid. A failed configured CMS call does not automatically switch sources. [Calendar reads](../../apps/agent/agent/lib/calendar.ts) show members the full names and times of upcoming external Discord events without channel restrictions. [The gateway audit](../../apps/agent/gateway/event-audit.ts) compares listings and reports discrepancies. The bot's daily job below is the writer.
 
 ## From a website draft to a scheduled event
 

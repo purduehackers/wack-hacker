@@ -20,6 +20,7 @@ const request = base.extend({
   reference: subject.shape.source.optional(),
   fragments: z.array(subject.shape.source).max(11).optional(),
   implicit: z.boolean().optional(),
+  // Older gateways stored this hint in pending rows. The router now interprets the conversation.
   ambiguous: z.boolean().optional(),
 });
 const destination = {

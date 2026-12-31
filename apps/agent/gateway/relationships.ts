@@ -18,15 +18,14 @@ const edge = z.strictObject({
 });
 const graph = z
   .array(
-    z.strictObject({
+    // Discard topic hashes and participant lists from older Redis records.
+    z.object({
       id: z.string(),
       channel: z.string(),
       owner: z.string(),
       at: z.int(),
       revision: z.int(),
       refs: z.array(edge).max(24),
-      participants: z.array(z.string()).max(24),
-      topics: z.array(z.string()).max(12),
       expected: z.string().optional(),
       expectedChannel: z.string().optional(),
       until: z.int().optional(),
@@ -43,74 +42,12 @@ export type Input = Omit<z.output<typeof edge>, "bot"> & {
   direct: boolean;
 };
 export type Resolution =
-  | { kind: "ignore" | "new" | "ambiguous" }
-  | { kind: "match"; branch: Branch; reason: "reference" | "expected" | "continuity" | "thread" };
-
-/** Keep only equality hints. Text must come from a fresh, authorized Discord read. */
-function topics(text: string) {
-  return (text.toLowerCase().match(/[\p{L}]{3,}/gu) ?? [])
-    .filter(
-      (word) =>
-        !/^(?:the|how|what|this|that|can|you|your|for|plan|and|are|here|where|when|now|again|still|please|with|into|could|one|about|help|make|turn|just|also|idea|ideas|wack)$/u.test(
-          word,
-        ),
-    )
-    .slice(0, 12)
-    .map((word) => Bun.hash(word).toString(36));
-}
-
-function choose(matches: Branch[], reason: "expected" | "continuity", direct: boolean): Resolution {
-  const branch = matches[0];
-  if (branch && matches.length === 1) return { kind: "match", branch, reason };
-  if (!direct) return { kind: "ignore" };
-  return { kind: branch ? "ambiguous" : "new" };
-}
-
-/** A bystander's activity must not make an old conversation the current one. */
-function lastReply(entry: Branch, { owner, channel, at }: Input) {
-  const requests = new Set(
-    entry.refs
-      .filter((ref) => !ref.bot && ref.channel === channel && ref.owner === owner)
-      .map((ref) => ref.source),
-  );
-  const reply = entry.refs.findLast(
-    (ref) =>
-      ref.bot &&
-      ref.channel === channel &&
-      ref.at <= at &&
-      ref.at > at - replyWindow &&
-      ref.reference &&
-      requests.has(ref.reference),
-  );
-  return reply?.at ?? 0;
-}
-
-function continueTopic(mine: Branch[], addressed: Branch[], input: Input): Resolution {
-  const words = new Set(topics(input.text));
-  const score = (entry: Branch) => entry.topics.filter((word) => words.has(word)).length;
-  const best = Math.max(0, ...mine.map(score));
-  const candidates = mine.filter((entry) => score(entry) === best);
-  if (input.direct && candidates.length > 1) {
-    const questions = candidates.filter((entry) => addressed.includes(entry));
-    if (questions.length) return choose(questions, "expected", true);
-    if (!best) {
-      const times = candidates.map((entry) => lastReply(entry, input));
-      const latest = Math.max(...times);
-      // Unrelated old topics cannot bind a new mention to a task.
-      if (!latest) return { kind: "new" };
-      return choose(
-        candidates.filter((_, i) => times[i] === latest),
-        "continuity",
-        true,
-      );
-    }
-  }
-  return choose(candidates, "continuity", input.direct);
-}
+  | { kind: "ignore" | "new" }
+  | { kind: "match"; branch: Branch; reason: "reference" | "expected" | "thread" };
 
 /** Prefer actual reply edges to inferred context. Do not guess between two open questions. */
 function resolvePath(rows: Branch[], input: Input): Resolution {
-  const { channel, owner, text, direct, reference, at } = input;
+  const { channel, owner, direct, reference, at } = input;
   const eligible = rows.filter((entry) => entry.channel === channel || entry.thread === channel);
   if (reference) {
     const branch = eligible.find((entry) =>
@@ -120,39 +57,20 @@ function resolvePath(rows: Branch[], input: Input): Resolution {
       ? { kind: "match", branch, reason: "reference" }
       : { kind: direct ? "new" : "ignore" };
   }
-  const open = eligible.filter(
+  const addressed = eligible.filter(
     (entry) =>
+      entry.expected === owner &&
+      entry.expectedChannel === channel &&
       entry.until &&
       entry.until > at &&
-      entry.until <= at + replyWindow &&
-      entry.expectedChannel === channel,
+      entry.until <= at + replyWindow,
   );
-  const addressed = open.filter((entry) => entry.expected === owner);
-  if (
-    /^(?:\d+|probably|about|around|i think|maybe|roughly|approximately|we have|it['’]s|there are)\b/iu.test(
-      text,
-    )
-  ) {
-    if (addressed.length) return choose(addressed, "expected", direct);
-    if (
-      !direct &&
-      open.length &&
-      /^(?:(?:probably|about|around|maybe|roughly|approximately|we have|there are) )?\d+(?:[-–.]\d+)?(?: [\p{L}]+){0,2}[.! ]*$/iu.test(
-        text,
-      )
-    )
-      return choose(open, "continuity", false);
-  }
+  const [expected] = addressed;
+  if (!direct && expected && addressed.length === 1)
+    return { kind: "match", branch: expected, reason: "expected" };
   const branch = eligible.find((entry) => entry.thread === channel);
   if (branch) return { kind: "match", branch, reason: "thread" };
-  if (
-    /\b(?:that|this|those|it|the plan|we (?:just )?discussed|our discussion|turn .+ into|go ahead|instead|make a plan|what about|how about|the .+ one|same)\b/iu.test(
-      text,
-    )
-  ) {
-    const mine = eligible.filter((entry) => entry.participants.includes(owner));
-    return continueTopic(mine, addressed, input);
-  }
+  // The router sees surrounding chat without binding a new mention to a task by word overlap.
   return { kind: direct ? "new" : "ignore" };
 }
 
@@ -209,7 +127,7 @@ export class Relationships {
     id: string,
     options: { question?: boolean; bot?: boolean; suggestion?: boolean } = {},
   ) {
-    const { parent, text, source, channel, owner, at, reference } = input;
+    const { parent, source, channel, owner, at, reference } = input;
     const bot = options.bot ?? false;
     return this.#update(parent, id, (entry): Branch | undefined => {
       if (!entry && (bot || id !== source)) return entry;
@@ -224,13 +142,9 @@ export class Relationships {
             owner,
             at,
             revision: 0,
-            participants: [],
-            topics: topics(text),
             refs: [],
           };
       if (!next) return next;
-      if (!bot && !next.participants.includes(owner))
-        next.participants = [owner, ...next.participants].slice(0, 24);
       if (options.question && bot) {
         next.expected =
           next.refs.find((item) => item.source === reference && !item.bot)?.owner ?? next.owner;

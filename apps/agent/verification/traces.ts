@@ -267,6 +267,14 @@ function progressPath() {
   assert.ok(update.kind === "announce" && update.text.includes("website"));
   const resumed = { ...running, notices: update.state };
   assert.equal(notice(resumed, 2 * now).kind, "quiet");
+  for (const state of ["started", "failed", "attempted"] as const) {
+    const progress = {
+      ...snapshot,
+      milestones: [{ activity: "cms" as const, state, at: 2 * now }],
+    };
+    assert.equal(notice({ ...resumed, progress }, 4 * now).kind, "quiet");
+    assert.equal(notice({ ...resumed, progress, recap: true }, 4 * now).kind, "quiet");
+  }
   const final = advance(resumed, { kind: "answer", text: "Friday" });
   assert.equal(final.phase, "paint");
   return via(

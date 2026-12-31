@@ -105,7 +105,6 @@ export class Intake {
     const fragment = { ...request, direct, branch: branch?.id };
     if (await this.#merge(fragment, action)) return "ignore";
     const decision = attention({
-      text,
       direct,
       reason: match?.reason,
       promoted: branch?.thread === channel,
@@ -132,8 +131,7 @@ export class Intake {
       fragments: ids.slice(1),
       implicit: !request.direct,
     };
-    if (resolved?.kind === "ambiguous") job.ambiguous = true;
-    else job.branch = branch?.id ?? source;
+    job.branch = branch?.id ?? source;
     return job;
   }
 }

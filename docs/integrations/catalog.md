@@ -136,10 +136,9 @@ flowchart TD
 
 ## Hunter
 
-| Source | Declared rule | Exact keys                                                                |
-| ------ | ------------- | ------------------------------------------------------------------------- |
-| Remote | read          | `hunter__Email-Count`                                                     |
-| Remote | write         | `hunter__Domain-Search`, `hunter__Email-Finder`, `hunter__Email-Verifier` |
+| Source | Declared rule | Exact keys                                                                                       |
+| ------ | ------------- | ------------------------------------------------------------------------------------------------ |
+| Remote | read          | `hunter__Email-Count`, `hunter__Domain-Search`, `hunter__Email-Finder`, `hunter__Email-Verifier` |
 
 ## Linear
 

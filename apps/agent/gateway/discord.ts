@@ -473,8 +473,6 @@ export class Discord {
     const { text } = data;
     const action = control(text);
     void this.#track(this.#indicate(job));
-    if (job.ambiguous)
-      return answer(job, "Which conversation do you mean? Reply to the message I should use.");
     const pending = await this.#pending();
     if (!pending.some((entry) => entry.job.source === job.source)) return "retry" as const;
     const records = pending

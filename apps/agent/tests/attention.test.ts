@@ -6,7 +6,6 @@ import { attention, Bursts } from "../gateway/attention.ts";
 
 const ray = { channel: "social", owner: "ray", direct: true, source: "ping" };
 const passive = {
-  text: "is Wack coming?",
   direct: false,
   promoted: false,
   owner: false,
@@ -14,43 +13,31 @@ const passive = {
 };
 const working = { ...passive, reason: "thread" as const, promoted: true, owner: true };
 
-test("a nickname in a conversation does not invite Wack", () => {
+test("only direct requests invite Wack outside a conversation", () => {
   expect(attention(passive)).toBe("ignore");
   expect(attention({ ...passive, direct: true })).toBe("answer");
 });
 
 test("a reply to another contributor supplies an estimate without starting work", () => {
-  expect(attention({ ...passive, reason: "reference", text: "15 irons" })).toBe("observe");
+  expect(attention({ ...passive, reason: "reference" })).toBe("observe");
 });
 
 test("an expected speaker may answer the open question without a ping", () => {
-  expect(attention({ ...passive, reason: "expected", text: "probably 30" })).toBe("answer");
-  expect(attention({ ...passive, reason: "continuity", text: "probably 30" })).toBe("observe");
+  expect(attention({ ...passive, reason: "expected" })).toBe("answer");
+  expect(attention({ ...passive, reason: "expected", control: true })).toBe("ignore");
 });
 
 test("a participant cannot interrupt a promoted thread by asking for changes", () => {
-  const change = { ...working, text: "only last year" };
-  expect(attention(change)).toBe("answer");
-  expect(attention({ ...change, owner: false })).toBe("ignore");
-  expect(attention({ ...change, promoted: false })).toBe("ignore");
+  expect(attention(working)).toBe("answer");
+  expect(attention({ ...working, owner: false })).toBe("ignore");
+  expect(attention({ ...working, promoted: false })).toBe("ignore");
 });
 
 test("explicit peer replies stay separate and the router interprets owner follow-ups", () => {
-  expect(attention({ ...working, reason: "reference", text: "stop", control: true })).toBe(
-    "observe",
-  );
-  for (const text of ["only last year", "Dinner at six?", "yes", "go ahead"]) {
-    expect(attention({ ...working, text })).toBe("answer");
-    expect(attention({ ...passive, text, reason: "expected" })).toBe("answer");
-  }
+  expect(attention({ ...working, reason: "reference", control: true })).toBe("observe");
+  expect(attention({ ...working, control: true })).toBe("answer");
+  expect(attention({ ...working, owner: false, control: true })).toBe("observe");
 });
-
-for (const text of ["> don't publish", "`stop`", "<@123> stop", "/reset"]) {
-  test("ignore unaddressed text even during work — " + text, () => {
-    expect(attention({ ...working, text, control: true })).toBe("ignore");
-    expect(attention({ ...passive, text, reason: "expected" })).toBe("ignore");
-  });
-}
 
 describe("fragment grouping", () => {
   beforeEach(() => {

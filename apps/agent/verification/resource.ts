@@ -6,6 +6,7 @@ import { createClient } from "@libsql/client";
 import { via } from "@wack/verification/check.ts";
 
 import { operationFacts, operationRequest } from "../agent/lib/providers/authorization.ts";
+import { permission } from "../agent/lib/providers/catalog.ts";
 import { finishWrite } from "../agent/lib/providers/connection.ts";
 import { discordDestination } from "../agent/lib/providers/discord.ts";
 import { remote } from "../agent/lib/providers/policy.ts";
@@ -57,6 +58,20 @@ function trace(
   const actor = change === "Revoke" ? "member" : role;
   const current = { ...before, role: actor, moved: change === "Move" };
   const resource = scope === "public" ? "public.read" : "organization.read";
+  if (scope === "team") {
+    for (const name of ["Domain-Search", "Email-Finder", "Email-Verifier", "Email-Count"]) {
+      const op = remote.get("hunter__" + name);
+      assert.ok(op);
+      const facts = operationFacts(op, {});
+      assert.equal(permission(op), resource);
+      assert.equal(facts.resource, scope);
+      assert.equal(facts.effect, "read");
+      assert.equal(
+        decide(actor, facts.resource, facts.effect),
+        actor === "member" ? "deny" : "allow",
+      );
+    }
+  }
   const grants = effectiveCapabilities({
     principal: { kind: "member", userId: "810000000000000001" },
     organizer: actor !== "member",

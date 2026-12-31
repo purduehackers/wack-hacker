@@ -8,7 +8,7 @@ import { env } from "../../env.ts";
 import { assertToolOutput, isString, type JsonValue } from "../serialization.ts";
 
 const SENSITIVE_KEY =
-  /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|dsn|^hash$|^salt$|^sessions$)/i;
+  /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|dsn|^salt$)/i;
 const VALUE_SECRET_TOOLS = new Set([
   "create_project_env",
   "edit_project_env",
@@ -103,7 +103,12 @@ export function redactProviderSecrets(
   const output: { [key: string]: ProviderValue } = {};
   for (const [key, entry] of Object.entries(value)) {
     if (
-      SENSITIVE_KEY.test(key) ||
+      (SENSITIVE_KEY.test(key) &&
+        !(
+          z.int().nonnegative().safeParse(entry).success &&
+          /^(?:[a-z_]*tokens|token_?count)$/iu.test(key)
+        )) ||
+      (toolName === "cms" && /^(?:hash|sessions)$/iu.test(key)) ||
       (VALUE_SECRET_TOOLS.has(toolName ?? "") && /^(?:value|key)$/i.test(key))
     ) {
       output[key] = "[REDACTED]";

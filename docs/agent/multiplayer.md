@@ -18,13 +18,13 @@ flowchart TD
     B --> P[Pin any live task and admit in Redis]
     P --> L[Refresh access and read originals]
     L -->|Changed or denied| X
-    L -->|Valid| T[Stop, clarify ambiguity or route]
+    L -->|Valid| T[Stop or route]
 ```
 
 1. [Discord.receive](../../apps/agent/gateway/discord.ts) checks the [question index](../../apps/agent/gateway/question.ts) before ordinary intake. A reply to a known prompt cannot silently turn into a new command.
 2. [Intake](../../apps/agent/gateway/intake.ts) accepts human messages in the configured guild's text channels and public threads, including posts under a forum. Scope follows the parent. Bots, webhooks, system messages and forwards drop out. A leading bot mention or a reply addressed to the bot starts a request. A known bot reply edge can also invite an answer. Merely mentioning Wack Hacker mid-sentence is insufficient.
-3. [Relationships](../../apps/agent/gateway/relationships.ts) looks for the exact reply target in the same channel first. An unknown reference starts fresh only when addressed. Without a reference it tests likely short answers to recent questions, a promoted thread, then continuation language and topic overlap. An ambiguous direct request gets a prompt to reply to the right message.
-4. [Attention](../../apps/agent/gateway/attention.ts) separates answering, observing and ignoring. A reply to another human can add evidence. The leader can follow up unprompted in a promoted thread. An expected speaker can answer a recent conversational question. Unaddressed commands, quotes and mentions of others have additional filters. Only eligible ignored traffic without a branch reaches [initiative](schedules.md).
+3. [Relationships](../../apps/agent/gateway/relationships.ts) looks for the exact reply target in the same channel first. An unknown reference starts fresh only when addressed. An untagged answer can follow one open question for that speaker in that room. A promoted thread keeps its own branch. A new mention can use nearby conversation without taking over an earlier task.
+4. [Attention](../../apps/agent/gateway/attention.ts) separates answering, observing and ignoring. A reply to another human can add evidence. The leader can follow up unprompted in a promoted thread. An expected speaker can answer a recent conversational question. The router interprets the content of these messages, including code and quotes. Only eligible ignored traffic without a branch reaches [initiative](schedules.md).
 5. A direct question ending in `?` or `？` gets a 150 ms collection window. Other bursts wait 620 ms after a fragment, capped at two seconds or 12 messages. A fragment joins exactly one matching speaker, channel and compatible reply path. A new direct request stays separate. Stop can cancel an unsent burst. Collection is in process memory until admission.
 6. The gateway pins a possible control target, then atomically admits the first ID and marks the others consumed. `loadRequest` refreshes the parent, destination and member, fetches the original messages and checks identity, edits, reply reference and addressing. An edited fragment invalidates the request. The text is joined in order and capped at 6,000 characters. A transient lookup failure can wait for the next sweep.
 
@@ -45,7 +45,7 @@ flowchart TD
     E -->|Rebuilt on start| V[Eve request metadata]
 ```
 
-The graph holds up to 48 branches per parent, 24 references and 24 participants per branch. Entries age out after 30 minutes of inactivity. The expected-reply window is 75 seconds. Topic hints help match a follow-up. Redis stores the relationships separately from the message text read for context.
+The graph holds up to 48 branches per parent, with 24 references per branch. Entries age out after 30 minutes of inactivity. The expected-reply window is 75 seconds. Redis stores reply edges. The router gets attributed messages from Discord, even when a quiet gap outlasts a branch.
 
 [Context assembly](../../apps/agent/gateway/context.ts) checks history permissions for both speaker and bot. It follows the live reply chain, considers recent branch references in the current room or parent, and can supplement an unanchored request with nearby chat. The selection limit is 12 with a target and 20 otherwise. Packing uses a 6,000-byte budget, skips oversized quotes, removes duplicates and labels quotes as untrusted. A public thread can draw on its parent. A parent scan cannot import arbitrary child discussions. Missing evidence can produce an empty context.
 
@@ -70,7 +70,7 @@ flowchart TD
     V --> J
 ```
 
-The [router](../../apps/agent/gateway/route.ts) requests structured output from `meta/muse-ember-1.1`, with a 4.5-second deadline and no retries. Invalid output or a failed call can produce a retry prompt. The projection routes attachments and research answers into work, checks reaction shape, rejects mention-bearing short replies and bounds the public thread title to 72 characters. Unsafe titles fall back to “Project discussion”. The model supplies a title. The gateway selects the destination.
+The [router](../../apps/agent/gateway/route.ts) requests structured output from `meta/muse-ember-1.1`, with a 4.5-second deadline and no retries. Invalid output or a failed call can produce a retry prompt. The model chooses whether it needs tools, including file inspection. The gateway validates reaction shape and limits public titles to 72 characters. Discord replies disable notifications for literal mentions. Unsafe titles fall back to “Project discussion”. The model supplies a title. The gateway selects the destination.
 
 Promotion reserves the branch with a compare-and-set. A competing message waits. If Discord loses the create acknowledgement, the gateway looks up the starter message ID as a thread ID and verifies type and parent. If it cannot establish a matching thread, it releases the reservation and can work in place. A later parent request for the promoted branch normally redirects to that thread.
 

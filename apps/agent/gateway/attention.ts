@@ -1,9 +1,8 @@
 /** @fileoverview Only collect a speaker's fragments while their request is still unsent. */
 
 interface Signal {
-  text: string;
   direct: boolean;
-  reason?: "reference" | "expected" | "continuity" | "thread" | undefined;
+  reason?: "reference" | "expected" | "thread" | undefined;
   promoted: boolean;
   owner: boolean;
   control: boolean;
@@ -12,13 +11,10 @@ interface Signal {
 /** A reply to another person can supply evidence without inviting an answer. */
 export function attention(input: Signal) {
   if (input.direct) return "answer";
-  const text = input.text.trim();
-  if (!text || /^(?:[>!/`]|<@|@everyone|@here)/iu.test(text)) return "ignore";
   if (input.reason === "reference") return "observe";
   if (input.reason === "expected" && !input.control) return "answer";
   if (input.promoted && input.owner) return "answer";
-  if (input.reason === "continuity" || (input.reason === "thread" && input.control))
-    return "observe";
+  if (input.reason === "thread" && input.control) return "observe";
   return "ignore";
 }
 

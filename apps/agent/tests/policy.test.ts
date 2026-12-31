@@ -10,6 +10,7 @@ import { emptySessionView } from "eve/events";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import cms, { publicEvent } from "../agent/connections/cms.ts";
+import { providerOutput } from "../agent/lib/providers/scope.ts";
 import { resolveWorkspace, runWorkspaceCommand } from "../agent/lib/sandbox/workflow-service.ts";
 import { settings } from "../gateway/settings.ts";
 import {
@@ -370,6 +371,33 @@ test("private fields and provider errors cannot enter the public CMS projection"
     { ...event, eventType: "workshop" },
   ])
     expect(publicEvent(invalid).type).toBe("error-text");
+});
+
+test("MCP reads keep document headings and usage data while filtering secrets and errors", () => {
+  const read = (data: unknown) =>
+    providerOutput({ domain: "github", name: "get_file_contents" }, data);
+  for (const text of ["# Error handling", "Failed builds by day", "Error handling notes"])
+    expect(read(text).unwrapOr("")).toBe(text);
+  for (const failure of [
+    { error: "private" },
+    { isError: true },
+    { success: false },
+    { ok: false },
+  ])
+    expect(read(failure).isErr()).toBe(true);
+  const metadata = { hash: "revision", sessions: ["Workshop"], tokenCount: 32, total_tokens: 100 };
+  const credentials = { access_token: "secret", password: 1234 };
+  expect(read({ ...metadata, ...credentials }).unwrapOr({})).toEqual({
+    ...metadata,
+    access_token: "[REDACTED]",
+    password: "[REDACTED]",
+  });
+  expect(providerOutput({ domain: "cms", name: "findUsers" }, metadata).unwrapOr({})).toMatchObject(
+    {
+      hash: "[REDACTED]",
+      sessions: "[REDACTED]",
+    },
+  );
 });
 
 test("organizers have the same evidence and write permissions in public until revoked", async () => {

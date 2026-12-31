@@ -171,7 +171,6 @@ export async function validScope(
   }
 }
 
-const failure = /^\s*(?:error\b|failed\b|❌|# Error\b)/iu;
 const negative = z.union([
   z.object({ success: z.literal(false) }),
   z.object({ ok: z.literal(false) }),
@@ -208,7 +207,7 @@ export function providerOutput(
     body?.isError ||
     body?.object === "error" ||
     negative.safeParse(value).success ||
-    (isString(value) && (!value.trim() || failure.test(value)))
+    (isString(value) && !value.trim())
   )
     return invalid;
   if (domain === "vercel") {
@@ -220,7 +219,7 @@ export function providerOutput(
     else value = result;
   }
   if (domain === "cms" && isString(value)) return cmsText(value);
-  const safe = projectProviderOutput(value, name);
+  const safe = projectProviderOutput(value, domain === "cms" ? domain : name);
   return Result.ok(
     domain === "vercel" && (name === "get_project" || name === "list_projects")
       ? serializeProjects(safe)

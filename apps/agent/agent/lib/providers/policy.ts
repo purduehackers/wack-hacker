@@ -91,8 +91,7 @@ pull_request_read search_code search_issues search_pull_requests search_reposito
 });
 
 allow("hunter", {
-  read: `Email-Count`,
-  write: `Domain-Search Email-Finder Email-Verifier`,
+  read: `Email-Count Domain-Search Email-Finder Email-Verifier`,
 });
 
 allow("linear", {

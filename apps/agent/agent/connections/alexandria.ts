@@ -19,7 +19,7 @@ export default defineDynamic(({ session }) => {
   return defineMcpClientConnection({
     url: archiveUrl,
     description:
-      "Search across Purdue Hackers Discord. Start with alexandria_research for historical questions, decisions and dates. It follows leads across the archive and returns verified quotes including image text. Use alexandria for specific follow-ups. Use context for nearby discussion, related for semantic matches, or investigate with lead.open for a specific message. When narrowing by channel include lead.text.",
+      "Search across Purdue Hackers Discord. alexandria_research follows leads across the archive and returns verified quotes including image text. Use alexandria for specific follow-ups. Use context for nearby discussion, related for semantic matches, or investigate with lead.open for a specific message. When narrowing by channel include lead.text.",
     instanceKey: "alexandria:" + session.id,
     protocolVersionDiscovery: false,
     auth: { getToken: async () => ({ token }) },
