@@ -58,7 +58,7 @@ export type Corrections = z.output<typeof corrections>;
 /** All action details stay in the server record. The button carries only its opaque identifier. */
 export const approval = z.strictObject({
   id: z.string().regex(/^[a-f0-9]{64}$/u),
-  text: z.string().min(1).max(5000),
+  text: z.string().min(1).max(100_000),
   review,
   capability: z.enum(["organization.write", "public.create"]).optional(),
   dispatch: effect.optional(),

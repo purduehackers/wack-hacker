@@ -43,16 +43,17 @@ For example, a member can be eligible for disposable native execution while the 
 
 [Verdex](../../apps/agent/lib/policy.ts) starts from denial. Members can address public and personal resources, organizers add team resources, admins add admin resources. A routine has a public grant and cannot authorize a provider write. Invalid targets always fail.
 
-| Effective operation on an eligible target | Actor requirement                 | Review                                                       |
-| ----------------------------------------- | --------------------------------- | ------------------------------------------------------------ |
-| Read                                      | Grant for the resource            | None                                                         |
-| Write or communication                    | Grant for the resource            | Requester                                                    |
-| DNS mutation                              | Admin                             | Requester                                                    |
-| Destructive change                        | Grant for the resource            | Different organizer, or different admin on an admin resource |
-| Membership change                         | Admin                             | Different admin                                              |
-| Blast                                     | Team, or admin on admin resources | Different organizer or admin as required by resource         |
+| Effective operation on an eligible target          | Actor requirement                 | Review                                                       |
+| -------------------------------------------------- | --------------------------------- | ------------------------------------------------------------ |
+| Read                                               | Grant for the resource            | None                                                         |
+| Reversible edit                                    | Write grant for the resource      | None                                                         |
+| Shared change or communication including bulk mail | Grant for the resource            | Requester                                                    |
+| DNS mutation                                       | Admin                             | Requester                                                    |
+| Destructive change                                 | Grant for the resource            | Different organizer, or different admin on an admin resource |
+| Membership change                                  | Admin                             | Different admin                                              |
+| Bulk data change                                   | Team, or admin on admin resources | Different organizer or admin as required by resource         |
 
-An adapter can impose a narrower target or principal rule. `actionRisk` groups membership, destructive changes and blasts under `high-impact`. DNS is admin-only but maps to ordinary write review. The persisted risk determines whether the approver must equal or differ from the requester. The adapter checks the required role for **each** actor.
+An adapter can impose a narrower target or principal rule. `actionRisk` groups membership, destructive changes and bulk data changes under `high-impact`. DNS is admin-only but maps to ordinary write review. The persisted risk determines whether the approver must equal or differ from the requester. The adapter checks the required role for **each** actor.
 
 ## Who can see an answer
 

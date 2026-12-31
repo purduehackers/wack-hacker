@@ -33,7 +33,7 @@ const entry = z.object({
   updatedAt: action.shape.updatedAt
     .max(8_640_000_000_000_000)
     .transform((at) => new Date(at).toISOString()),
-  decidedBy: z.enum(["requester", "second organizer", "none"]),
+  decidedBy: z.enum(["requester", "second organizer", "policy", "none"]),
 });
 const unavailable = { error: "I couldn't verify your action log." };
 type Session = DynamicContext["session"];
@@ -91,7 +91,9 @@ async function logRows(
   const result = await Result.tryPromise(() =>
     db.execute({
       sql: `SELECT id, tool, risk, status, updated_at AS updatedAt,
-          CASE WHEN approver_id IS NULL THEN 'none' WHEN approver_id = principal_id
+          CASE WHEN approver_id IS NULL THEN 'none'
+          WHEN tool = 'integrations' AND interaction_id = 'policy:' || id THEN 'policy'
+          WHEN approver_id = principal_id
           THEN 'requester' ELSE 'second organizer' END AS decidedBy
         FROM action_records
         WHERE principal_id=? AND tool IN ('organizer_action','reminder','review_memory','integrations') AND (? IS NULL OR (session_id=? AND turn_id=?))

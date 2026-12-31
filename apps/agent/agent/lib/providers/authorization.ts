@@ -13,16 +13,28 @@ import {
   recheckCapability,
   sessionCapability,
 } from "../../../lib/access.ts";
-import { actionStore, type ActionRequest } from "../../../lib/actions.ts";
-import { request, mayDecide } from "../../../lib/approvals.ts";
+import {
+  actionStore,
+  ActionFailure,
+  type ActionRequest,
+  type ActionStore,
+} from "../../../lib/actions.ts";
+import {
+  request,
+  mayDecide,
+  approvalLifetimeMs,
+  actionId,
+  type Call,
+  type Recheck,
+} from "../../../lib/approvals.ts";
 import { actionRisk, approvalNote, decide } from "../../../lib/policy.ts";
-import { subject, type Subject } from "../../../lib/wire.ts";
+import { approval, subject, type Subject } from "../../../lib/wire.ts";
 import type { PendingProposal } from "../interaction-policy.ts";
 import { operations, configured, permission, type OperationInfo } from "./catalog.ts";
 import { discordOperations, mediaTools } from "./discord.ts";
 import { blast, remote } from "./policy.ts";
-import { providerReview } from "./review.ts";
-import { cloudAction } from "./scope.ts";
+import { providerReview, reviewPayload } from "./review.ts";
+import { cloudAction, sendsCloudMail } from "./scope.ts";
 
 /** Redis and session history cannot establish fresh administrator access. */
 export async function operatorDecision(
@@ -34,9 +46,11 @@ export async function operatorDecision(
 ) {
   const { resource, effect } = operationFacts(op, payload);
   const capability =
-    effect === "read" && permission(op) === "organization.write"
-      ? "organization.read"
-      : permission(op);
+    op.domain === "hunter" && effect !== "read"
+      ? "organization.write"
+      : effect === "read" && permission(op) === "organization.write"
+        ? "organization.read"
+        : permission(op);
   if (
     !configured(op) ||
     !(await recheckCapability(discordAuth({ ...scope, owner: actor }), capability, read))
@@ -64,8 +78,20 @@ export function operationFacts(op: OperationInfo, input: unknown) {
     access.resource ?? (permission(op).startsWith("organization.") ? "team" : "public");
   const call = op.key === "cloudflare__execute" ? cloudAction(input) : undefined;
   if (call?.method === "GET") return { resource, effect: "read" } as const;
+  if (op.domain === "hunter" && z.object({ save_leads: z.literal(true) }).safeParse(input).success)
+    return { resource, effect: "blast" } as const;
+  if (
+    op.domain === "notion" &&
+    z
+      .object({ archived: z.literal(true) })
+      .or(z.object({ in_trash: z.literal(true) }))
+      .safeParse(input).success
+  )
+    return { resource, effect: "destructive" } as const;
   const dns = op.key === "vercel__remove_record" || call?.path.split("/")[3] === "dns_records";
-  const effect = dns ? "dns" : blast(op, input) ? "blast" : access.risk;
+  if (blast(op, input) || sendsCloudMail(call))
+    return { resource, effect: "communication" } as const;
+  const effect = dns ? "dns" : access.risk;
   return { resource, effect } as const;
 }
 
@@ -89,6 +115,28 @@ export function operationRequest(
   };
 }
 
+/** Use a stable identity for a policy edit. A retry must reuse the original expiry and payload. */
+export async function editRequest(
+  store: ActionStore,
+  op: OperationInfo,
+  scope: Subject,
+  input: z.JSONType,
+  { call, check }: { call: Call; check: Recheck },
+) {
+  if (operationFacts(op, input).effect !== "edit")
+    return Result.err(
+      new ActionFailure({ reason: "forbidden", message: "This operation needs review." }),
+    );
+  const prior = await store.read(call);
+  if (prior.isErr() && prior.error.reason !== "missing") return prior;
+  const proposal = operationRequest(op, scope, input, {
+    ...call,
+    interactionId: "policy:" + actionId(call),
+    expiresAt: prior.isOk() ? prior.value.expiresAt : Date.now() + approvalLifetimeMs,
+  });
+  return (await store.edit(proposal, check)).map(() => proposal);
+}
+
 /** A lost button acknowledgement must recover the same proposal without executing the tool again. */
 export async function providerProposal(
   scope: Subject,
@@ -104,22 +152,25 @@ export async function providerProposal(
     : (operations.get(call.name) ?? remote.get(call.name));
   if (!op) return attachment ? "unavailable" : "closed";
   const { resource, effect } = operationFacts(op, call.input);
-  if (effect === "read") return "closed";
+  if (effect === "read" || effect === "edit") return "closed";
   const parsed = op.spec.input.safeParse(call.input);
   if (!parsed.success) return "closed";
   const store = actionStore();
   if (!store) return "unavailable";
   const json = jsonType().safeParse(parsed.data);
   if (!json.success) return "closed";
-  const input = operationRequest(op, scope, json.data, {
+  const draft = await reviewPayload(op, json.data);
+  if (draft.isErr()) return "unavailable";
+  const input = operationRequest(op, scope, draft.value, {
     sessionId,
     turnId: entry.turnId,
     callId: call.callId,
     interactionId: entry.interactionId,
     expiresAt,
   });
-  const text = approvalNote(resource, effect) + providerReview(op, json.data, effect === "blast");
-  if (text.length > 5000) return "closed";
+  const text =
+    approvalNote(resource, effect) + providerReview(op, draft.value, blast(op, json.data));
+  if (!approval.shape.text.safeParse(text).success) return "closed";
   const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, json.data);
   const record = await store.propose(input, check);
   if (Result.isError(record))

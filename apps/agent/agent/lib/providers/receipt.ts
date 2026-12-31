@@ -216,7 +216,8 @@ function effect(op: Provider, body: Body, input: unknown) {
     (op.domain === "sentry" && body.pending)
   )
     return "accepted";
-  if (op.domain === "resend" && op.key.startsWith("resend__send-")) return mail(op, body, input);
+  if (op.domain === "resend" && (op.key.startsWith("resend__send-") || blast(op, input)))
+    return mail(op, body, input);
   if (
     op.domain === "cloudflare" &&
     (input === undefined ||

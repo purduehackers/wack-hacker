@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { createClient } from "@libsql/client";
 import { via } from "@wack/verification/check.ts";
 
-import { operationFacts, operationRequest } from "../agent/lib/providers/authorization.ts";
+import {
+  editRequest,
+  operationFacts,
+  operationRequest,
+} from "../agent/lib/providers/authorization.ts";
 import { permission } from "../agent/lib/providers/catalog.ts";
 import { finishWrite } from "../agent/lib/providers/connection.ts";
 import { discordDestination } from "../agent/lib/providers/discord.ts";
@@ -13,6 +17,7 @@ import { remote } from "../agent/lib/providers/policy.ts";
 import { ActionStore } from "../lib/actions.ts";
 import { checkEffect, effectRequest } from "../lib/effects.ts";
 import { decide, effectiveCapabilities } from "../lib/policy.ts";
+import type { Subject } from "../lib/wire.ts";
 
 export const coverage = [
   "allowed",
@@ -29,6 +34,8 @@ export const coverage = [
   "denied",
   "confirmed",
   "confirmed",
+  "confirmed",
+  "denied",
 ];
 export const requiredSteps = [
   "Move Check",
@@ -89,10 +96,42 @@ function trace(
   return change ? via([before, current, after], change, "Check") : via([before, after], "Check");
 }
 
+async function editPath(store: ActionStore, scope: Subject, channelId: string, revoked: boolean) {
+  const start = { phase: "start", scope: "team", owner: true, role: "organizer", moved: false };
+  const here = { ...start, moved: true };
+  const final = { ...here, role: revoked ? "member" : "organizer" };
+  const call = { sessionId: "s", turnId: "t", callId: "c" };
+  const op = remote.get("discord__add_reaction");
+  assert.ok(op);
+
+  const payload = { channel_id: channelId, message_id: scope.source, emoji: "👍" };
+  const facts = operationFacts(op, payload);
+  let actor: "member" | "organizer" = "organizer";
+  const check = async (id: string) =>
+    decide(actor, facts.resource, facts.effect, id === scope.owner) === "allow";
+  const edit = await editRequest(store, op, scope, payload, { call, check });
+  assert.ok(edit.isOk());
+  actor = revoked ? "member" : "organizer";
+  const result = await store.claim(edit.value, check);
+  if (!("reserved" in result)) {
+    assert.ok(revoked && result.isOk() && result.value.status === "invalidated");
+    return via([start, here, final, { ...final, phase: "denied" }], "Move", "Revoke", "Execute");
+  }
+  assert.ok(!revoked);
+  const { result: settled } = await finishWrite(store, call, op, { success: true }, payload);
+  assert.ok(settled.isOk() && settled.value.status === "confirmed");
+  return via(
+    [start, here, { ...here, phase: "executed" }, { ...here, phase: "confirmed" }],
+    "Move",
+    "Execute",
+    "Confirm",
+  );
+}
+
 async function execute(
   moved: boolean,
   revoked: boolean,
-  tool?: "edit_message" | "update_auto_mod_rule",
+  tool?: "edit_message" | "update_auto_mod_rule" | "add_reaction",
 ) {
   const db = createClient({ url: "file::memory:" });
   try {
@@ -124,6 +163,8 @@ async function execute(
     const start = { phase: "start", scope: "team", owner: true, role: "organizer", moved: false };
     const here = { ...start, moved };
     const final = { ...here, role: revoked ? "member" : "organizer" };
+    if (tool === "add_reaction")
+      return await editPath(new ActionStore(db), scope, effect.channelId, revoked);
     if (tool) {
       const op = remote.get("discord__" + tool);
       assert.ok(op);
@@ -203,5 +244,7 @@ export async function paths() {
     await execute(true, true),
     await execute(true, false, "edit_message"),
     await execute(true, false, "update_auto_mod_rule"),
+    await execute(true, false, "add_reaction"),
+    await execute(true, true, "add_reaction"),
   ];
 }

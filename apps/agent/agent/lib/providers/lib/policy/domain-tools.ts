@@ -2,7 +2,7 @@ import type { ToolDefinition } from "eve/tools";
 import type { z } from "zod";
 
 export interface DomainAccessDescriptor {
-  readonly risk: "read" | "write" | "destructive" | "membership";
+  readonly risk: "read" | "edit" | "communication" | "write" | "destructive" | "membership";
   readonly resource?: "admin";
   readonly reason?: string;
 }

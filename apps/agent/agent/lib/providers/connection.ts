@@ -13,11 +13,12 @@ import { z, json as jsonType } from "zod";
 import { canDisclose, sessionCapability } from "../../../lib/access.ts";
 import { actionStore, type ActionStore } from "../../../lib/actions.ts";
 import type { Call } from "../../../lib/approvals.ts";
-import { subject, wireNull } from "../../../lib/wire.ts";
+import { subject, wireNull, type Subject } from "../../../lib/wire.ts";
 import { historyOutput } from "../alexandria.ts";
 import { publicCalendar } from "../calendar.ts";
 import {
   approved,
+  editRequest,
   operatorAllowed,
   operatorDecision,
   operationRequest,
@@ -29,6 +30,7 @@ import { configured, permission, type OperationInfo } from "./catalog.ts";
 import { mediaTools } from "./discord.ts";
 import { remote } from "./policy.ts";
 import { receipt } from "./receipt.ts";
+import { reviewPayload } from "./review.ts";
 import { providerOutput, validScope } from "./scope.ts";
 
 const failure = {
@@ -40,6 +42,16 @@ type Server = Pick<McpClientConnectionDefinition, "url" | "description" | "auth"
   token?: string | undefined;
 };
 const args = z.record(z.string(), jsonType());
+
+async function reserveEdit(op: OperationInfo, scope: Subject, input: z.JSONType, call: Call) {
+  const store = actionStore();
+  if (!store) return "denied" as const;
+  const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, input);
+  const proposal = await editRequest(store, op, scope, input, { call, check });
+  return proposal.isOk() && "reserved" in (await store.claim(proposal.value, check))
+    ? ("approved" as const)
+    : ("denied" as const);
+}
 
 /** Only publish tools this Discord session can actually use. */
 export function connection(
@@ -86,6 +98,13 @@ export function connection(
         const decision = await operatorDecision(op, scope, scope.owner, undefined, input);
         if (decision === "deny" || !(await validScope(op, input, scope, call.abortSignal)))
           return "denied";
+        if (decision === "allow" && operationFacts(op, input).effect === "edit") {
+          return reserveEdit(op, scope, input, {
+            sessionId: call.session.id,
+            turnId: call.session.turn.id,
+            callId: call.callId,
+          });
+        }
         if (decision === "allow") {
           if (op.spec.access.risk !== "read") reads.add(call.callId);
           return "approved";
@@ -118,8 +137,10 @@ export function connection(
           !(await validScope(op, input, scope, AbortSignal.timeout(8000)))
         )
           return rejected;
+        const draft = await reviewPayload(op, input);
+        if (draft.isErr()) return rejected;
         const id = await binding.store.claim(
-          operationRequest(op, scope, input, binding.ids),
+          operationRequest(op, scope, draft.value, binding.ids),
           (actor) => operatorAllowed(op, scope, actor, undefined, input),
         );
         return "reserved" in id ? { status: "allowed" } : rejected;

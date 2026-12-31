@@ -1,12 +1,68 @@
 /** @fileoverview Describe the validated change on the approval card without exposing provider credentials. */
 
 import { DISCORD_GUILD_ID } from "@wack/discord/constants.ts";
+import { Result, TaggedError } from "better-result";
 import { z, json as jsonType } from "zod";
 
 import { discordId } from "../../../lib/policy.ts";
 import type { OperationInfo } from "./catalog.ts";
 import { redactProviderSecrets } from "./lib/policy/provider-redaction.ts";
-import { cloudAction } from "./scope.ts";
+import { cloudAction, sendsCloudMail } from "./scope.ts";
+
+class DraftUnavailable extends TaggedError("DraftUnavailable") {}
+
+const broadcast = z.object({
+  id: z.string(),
+  status: z.string(),
+  subject: z.string().min(1),
+  from: z.string().min(1),
+  segment_id: z.string().nullish(),
+  audience_id: z.string().nullish(),
+  topic_id: z.string().nullish(),
+  reply_to: z.union([z.string(), z.array(z.string())]).nullish(),
+  preview_text: z.string().nullish(),
+  text: z.string().nullish(),
+  html: z.string().nullish(),
+});
+
+/** Resend sends a saved broadcast by ID. Bind the displayed draft to the same fingerprint at dispatch. */
+export async function reviewPayload(
+  op: Pick<OperationInfo, "key">,
+  input: z.JSONType,
+  {
+    read = fetch,
+    recovery = false,
+  }: { read?: (url: string, init: RequestInit) => Promise<Response>; recovery?: boolean } = {},
+) {
+  if (op.key !== "resend__send-broadcast") return Result.ok(input);
+  const args = z.record(z.string(), jsonType()).safeParse(input).data;
+  const id = z.uuid().safeParse(args?.broadcastId ?? args?.broadcast_id ?? args?.id).data;
+  const token = process.env.RESEND_API_KEY;
+  if (!args || !id || !token) return Result.err(new DraftUnavailable());
+  const result = await Result.tryPromise({
+    try: async () => {
+      const response = await read("https://api.resend.com/broadcasts/" + id, {
+        headers: { Authorization: "Bearer " + token },
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      return response.ok && broadcast.safeParse(await response.json()).data;
+    },
+    catch: () => new DraftUnavailable(),
+  });
+  if (result.isErr()) return result;
+  if (!result.value) return Result.err(new DraftUnavailable());
+  const { status, ...draft } = result.value;
+  if (
+    (!recovery && status !== "draft") ||
+    draft.id !== id ||
+    !(draft.text || draft.html) ||
+    !(draft.segment_id || draft.audience_id)
+  )
+    return Result.err(new DraftUnavailable());
+  const payload = jsonType().safeParse({ ...args, draft });
+  return payload.success ? Result.ok(payload.data) : Result.err(new DraftUnavailable());
+}
 
 const names = new Map(
   Object.entries({
@@ -93,6 +149,16 @@ function heading(
   return capitalize(operation) + item + " in " + provider;
 }
 
+function mailPreview(fields: Record<string, z.JSONType>, broadcast: boolean) {
+  const { draft, ...options } = fields;
+  const mail = broadcast && z.util.isObject(draft) ? { ...options, ...draft } : fields;
+  const { text, html, ...envelope } = mail;
+  const title = broadcast ? "Send this broadcast draft" : "Send this email draft";
+  return [title, change(envelope), text && change(text), html && change(html)]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /** Only validated identifiers can create a Discord mention in the heading. */
 export function providerReview(
   op: Pick<OperationInfo, "domain" | "name">,
@@ -103,7 +169,16 @@ export function providerReview(
     op.domain === "cloudflare" && op.name === "execute" ? cloudAction(input) : undefined;
   const safe = redactProviderSecrets(cloud ?? input, op.name);
   const fields = z.record(z.string(), jsonType()).safeParse(safe).data ?? {};
+  if (op.domain === "resend") return mailPreview(fields, op.name !== "send-email");
+  if (sendsCloudMail(cloud) && z.util.isObject(fields.body)) return mailPreview(fields.body, false);
   const target = z.util.isObject(fields.data) ? fields.data : fields;
+  if (blast && op.domain === "cms" && op.name.endsWith("Emails")) {
+    const { body, ...details } = target;
+    delete details.send;
+    return ["Send this email to event subscribers", change(details), change(body ?? "")].join(
+      "\n\n",
+    );
+  }
   const key = ["title", "subject", "name", "slug", "filename", "event"].find(
     (candidate) =>
       z
@@ -120,7 +195,11 @@ export function providerReview(
     if (z.boolean().safeParse(target.send).data) delete target.send;
   }
   const action = heading(op, fields, label);
-  return [action, blast ? "This can email event subscribers." : "", change(fields)]
+  return [
+    action,
+    blast && op.domain === "cms" ? "This can email event subscribers." : "",
+    change(fields),
+  ]
     .filter(Boolean)
     .join("\n");
 }

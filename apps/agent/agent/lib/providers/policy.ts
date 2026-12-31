@@ -8,6 +8,8 @@ import type { DomainAccessDescriptor } from "./lib/policy/domain-tools.ts";
 const rules = {
   read: { risk: "read" },
   adminRead: { risk: "read", resource: "admin" },
+  edit: { risk: "edit" },
+  communication: { risk: "communication" },
   write: { risk: "write" },
   adminWrite: { risk: "write", resource: "admin" },
   membership: { risk: "membership" },
@@ -36,7 +38,7 @@ function allow(provider: string, permissions: Partial<Record<keyof typeof rules,
 allow("buffer", {
   read: `get_account get_aggregated_post_metrics get_channel get_post get_post_template list_assets list_channels list_idea_groups
 list_ideas list_post_templates list_posts`,
-  write: `create_idea create_post_template update_post_template upload_asset`,
+  edit: `create_idea create_post_template update_post_template upload_asset`,
   destructive: `create_post edit_post`,
   adminDestructive: `delete_post delete_post_template`,
 });
@@ -47,9 +49,9 @@ allow("cloudflare", {
 });
 
 allow("cms", {
-  write: `createEmails createEvents createHackNightSessions createMicrogrants createRsvps
-createShelter updateEmails
-updateEvents updateHackNightSessions updateMicrogrants updateRsvps updateShelter`,
+  edit: `createEmails createHackNightSessions createMicrogrants createRsvps createShelter
+updateEmails updateHackNightSessions updateMicrogrants updateRsvps updateShelter`,
+  write: `createEvents updateEvents`,
   destructive: `deleteEmails deleteEvents deleteHackNightSessions deleteMedia deleteMicrogrants deleteRsvps deleteShelter`,
   read: `findEmails findEvents findHackNightSessions findMedia findMicrogrants findRsvps
 findShelter`,
@@ -63,11 +65,11 @@ get_message get_server_info get_vanity_url list_archived_threads list_auto_mod_r
 list_channels list_emojis list_events list_guild_webhooks list_members list_roles
 list_stickers list_threads list_webhooks search_members search_messages`,
   adminRead: `list_bans list_invites`,
-  write: `add_reaction create_auto_mod_rule create_channel create_emoji
-create_event create_sticker create_thread create_thread_from_message
-create_webhook crosspost_message edit_channel edit_emoji
-edit_event edit_message edit_sticker edit_thread edit_webhook
-follow_announcement_channel pin_message remove_reaction set_nickname unpin_message update_auto_mod_rule`,
+  edit: `add_reaction remove_reaction set_nickname edit_thread`,
+  communication: `crosspost_message edit_message create_thread create_thread_from_message`,
+  write: `create_auto_mod_rule create_channel create_emoji create_event create_sticker
+create_webhook edit_channel edit_emoji edit_event edit_sticker edit_webhook
+follow_announcement_channel pin_message unpin_message update_auto_mod_rule`,
   adminWrite: `clear_timeout create_invite timeout_member unban_member update_guild`,
   membership: `create_role delete_role edit_role ban_member kick_member`,
   destructive: `delete_auto_mod_rule delete_channel delete_emoji delete_event delete_message delete_sticker delete_thread delete_webhook remove_all_reactions`,
@@ -81,9 +83,8 @@ get_variable_defs`,
 
 allow("github", {
   destructive: `actions_run_trigger merge_pull_request delete_file`,
-  write: `add_issue_comment create_or_update_file create_pull_request
-create_repository issue_write label_write projects_write
-pull_request_review_write update_issue_comment update_pull_request`,
+  communication: `add_issue_comment create_pull_request issue_write pull_request_review_write update_issue_comment update_pull_request`,
+  write: `create_or_update_file create_repository label_write projects_write`,
   read: `actions_get actions_list get_commit get_file_contents get_latest_release get_release_by_tag
 get_repository_tree issue_read list_branches list_commits list_issues list_pull_requests
 list_releases list_repository_collaborators list_tags projects_get projects_list
@@ -95,10 +96,11 @@ allow("hunter", {
 });
 
 allow("linear", {
-  write: `CreateCustomerRequest CreateDocument CreateInitiative CreateInitiativeUpdate CreateIssue
-CreateIssueLabel CreateProject CreateProjectMilestone CreateProjectUpdate EditComment PostComment RestoreIssue RestoreProject SetReminder
-UpdateCycle UpdateCustomerRequest UpdateDocument UpdateInitiative UpdateInitiativeUpdate UpdateIssue
-UpdateIssueLabel UpdateProject UpdateProjectMilestone UpdateProjectUpdate`,
+  communication: `EditComment PostComment SetReminder CreateProjectUpdate CreateInitiativeUpdate UpdateProjectUpdate UpdateInitiativeUpdate`,
+  edit: `CreateCustomerRequest CreateDocument CreateInitiative CreateIssue
+CreateIssueLabel CreateProject CreateProjectMilestone RestoreIssue RestoreProject
+UpdateCycle UpdateCustomerRequest UpdateDocument UpdateInitiative UpdateIssue
+UpdateIssueLabel UpdateProject UpdateProjectMilestone`,
   destructive: `DeleteComment DeleteIssue DeleteIssueLabel DeleteProject`,
   read: `ListCustomerRequests ListCycles ListInitiativeUpdates ListInitiativesInView ListIssueLabels
 ListTeams ListIssues ListProjectUpdates ListProjects ListTeamMembers ListUsers QueryInitiativeActivity
@@ -111,14 +113,16 @@ allow("notion", {
 API-query-data-source API-retrieve-a-block API-retrieve-a-comment API-retrieve-a-database
 API-retrieve-a-page API-retrieve-a-page-property API-retrieve-page-markdown`,
   destructive: `API-delete-a-block`,
-  write: `API-update-a-data-source API-create-a-data-source API-move-page API-create-a-comment API-patch-block-children API-patch-page API-post-page
-API-update-a-block API-update-page-markdown`,
+  communication: `API-create-a-comment`,
+  edit: `API-create-a-data-source API-patch-block-children API-patch-page API-post-page API-update-a-block`,
+  write: `API-update-a-data-source API-move-page API-update-page-markdown`,
 });
 
 allow("resend", {
   read: `get-broadcast get-contact get-domain get-email list-broadcasts list-contacts list-domains
 list-emails list-segments`,
-  destructive: `create-broadcast create-contact send-broadcast send-email update-contact`,
+  edit: `create-broadcast create-contact update-contact`,
+  communication: `send-email send-broadcast`,
 });
 
 allow("sentry", {
@@ -128,7 +132,8 @@ allow("sentry", {
 find_teams get_alert_rule get_issue_details get_issue_tag_values get_monitor_details
 get_release_details get_replay_details get_trace_details search_issue_events search_issues
 search_logs search_metrics search_replays search_traces whoami`,
-  write: `create_alert_rule update_alert_rule create_dsn update_issue update_project`,
+  edit: `update_issue`,
+  write: `create_alert_rule update_alert_rule create_dsn update_project`,
 });
 
 allow("vercel", {
@@ -158,6 +163,10 @@ read_access_group search_repo search_vercel_documentation`,
 
 /** An email edit can retrigger a previously set send flag. */
 export function blast(op: Pick<OperationInfo, "key">, input: unknown) {
+  if (op.key === "resend__create-broadcast") {
+    const draft = args.safeParse(input).data;
+    return !!(draft?.send || draft?.sendNow || draft?.scheduledAt || draft?.scheduled_at);
+  }
   if (!/^cms__(?:create|update)(?:Emails|Events)$/u.test(op.key)) return false;
   const payload = args.safeParse(input).data;
   const data = args.safeParse(payload?.data).data;

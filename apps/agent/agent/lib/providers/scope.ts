@@ -14,6 +14,7 @@ import type { OperationInfo } from "./catalog.ts";
 import { inServer } from "./discord.ts";
 import { projectProviderOutput } from "./lib/policy/provider-redaction.ts";
 import { isString } from "./lib/serialization.ts";
+import { blast } from "./policy.ts";
 import { TEAM } from "./vercel/constants.ts";
 import {
   serializeEnvMetadata,
@@ -66,6 +67,11 @@ export function cloudAction(input: unknown) {
     JSON.parse(source && !source.includes("__proto__") ? source : "null"),
   );
   return cloudRequest.safeParse(parsed.unwrapOr(undefined)).data;
+}
+
+/** The sending endpoint uses the same draft review as Resend. */
+export function sendsCloudMail(call: ReturnType<typeof cloudAction>) {
+  return call?.method === "POST" && call.path.endsWith("/email/sending/send");
 }
 
 /** Code Mode must describe exactly one reviewable API request. Never evaluate JS locally. */
@@ -161,11 +167,23 @@ export async function validScope(
           (isString(input.organizationId) && scope.value.includes(input.organizationId)))
       );
     }
-    case "cms":
+    case "resend":
+      if (name === "send-email" || blast(op, input))
+        return !!(input.subject && (input.text || input.html));
+      return true;
+    case "cms": {
+      const email = object.safeParse(input.data).data ?? input;
+      if (
+        name.endsWith("Emails") &&
+        blast(op, input) &&
+        !(email.event && email.subject && email.body)
+      )
+        return false;
       return (
         !credentialField(input) &&
         (!/^(?:update|delete)/u.test(name) || (!!input.id && input.where === undefined))
       );
+    }
     default:
       return true;
   }

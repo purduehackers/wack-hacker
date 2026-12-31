@@ -199,3 +199,19 @@ test("invalid persisted records cannot reopen a terminal review", () => {
   expect(paintRecord.safeParse({ ...original, messageId }).success).toBe(false);
   expect(paintRecord.safeParse({ ...original, targetId: "fake" }).success).toBe(false);
 });
+
+test("a long email keeps the envelope in the card and the entire draft in the review file", () => {
+  const email = {
+    to: ["contact@example.org"],
+    subject: "Workshop",
+    text: "Schedule. ".repeat(490),
+  };
+  const text = providerReview({ domain: "resend", name: "send-email" }, email, false);
+  const card = reviewCard({ ...ticket, text });
+  const preview = JSON.stringify(card.components);
+  expect(preview).toContain("contact@example.org");
+  expect(preview).toContain("Workshop");
+  expect(card.files).toEqual([
+    { name: "review.txt", attachment: Buffer.from(text.slice(text.indexOf("\n")).trim()) },
+  ]);
+});

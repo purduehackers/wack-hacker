@@ -18,7 +18,7 @@ export const get_notifications = defineDomainTool({
 export const set_notifications = defineDomainTool({
   description: "Enable or mute my own daily Commit Overflow reminders.",
   input: z.strictObject({ enabled: z.boolean() }),
-  access: { risk: "write" },
+  access: { risk: "edit" },
   requires: "REDIS_URL",
   async execute({ enabled }, ctx) {
     const c = toolContext(ctx);

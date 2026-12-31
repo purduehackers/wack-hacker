@@ -195,9 +195,13 @@ export function reviewCard(approval: Approval, name = "Wack Hacker"): MessageCre
   if (details) {
     const text = visible(details);
     const content = "> " + escapeMarkdown(text).replaceAll("[", "\\[").replaceAll("\n", "\n> ");
-    if (content.length + question.length + (reviewer?.length ?? 0) <= 3900)
+    const available = 3900 - question.length - (reviewer?.length ?? 0);
+    if (content.length <= available)
       card.components.push({ type: ComponentType.TextDisplay, content });
     else {
+      const lead = content.split("\n> \n", 1)[0];
+      if (lead && lead.length <= available)
+        card.components.push({ type: ComponentType.TextDisplay, content: lead });
       const file = "review.txt";
       options.files = [{ name: file, attachment: Buffer.from(text) }];
       card.components.push({ type: ComponentType.File, file: { url: "attachment://" + file } });

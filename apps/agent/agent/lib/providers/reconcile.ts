@@ -14,6 +14,7 @@ import { writePhackLink } from "./links/phack.ts";
 import { createPhackLinkInputSchema } from "./phack.ts";
 import { remote } from "./policy.ts";
 import { receipt } from "./receipt.ts";
+import { reviewPayload } from "./review.ts";
 import { providerOutput } from "./scope.ts";
 
 const projected = z.object({ result: jsonType() });
@@ -54,6 +55,12 @@ async function inspect(
   return receipt(op, op.domain === "cms" ? value.value : output, input);
 }
 
+async function operationFor(name: string) {
+  return name.startsWith("discord_") && mediaTools.has(name.slice(8))
+    ? (await discordOperations()).get(name)
+    : (remote.get(name) ?? operations.get(name));
+}
+
 /** Compare Eve’s original approved call to the durable fingerprint before settling an interrupted dispatch. */
 export async function reconcileTurn(
   view: SessionView,
@@ -63,10 +70,7 @@ export async function reconcileTurn(
 ) {
   if (!store) return;
   for (const call of calls(view, { turnId, kind: "tool" })) {
-    const attachment = call.name.startsWith("discord_") && mediaTools.has(call.name.slice(8));
-    const op = attachment
-      ? (await discordOperations()).get(call.name)
-      : (remote.get(call.name) ?? operations.get(call.name));
+    const op = await operationFor(call.name);
     if (!op || operationFacts(op, call.input).effect === "read" || call.parentCallId) continue;
     const ids = { sessionId: scope.session, turnId, callId: call.callId };
     const found = await store.read(ids);
@@ -75,7 +79,9 @@ export async function reconcileTurn(
     if (record.status !== "unknown" && record.status !== "executing") continue;
     const input = jsonType().safeParse(op.spec.input.safeParse(call.input).data);
     if (!input.success || !record.approverId || !mayDecide(record, record.approverId)) continue;
-    const proposal = operationRequest(op, scope, input.data, {
+    const snapshot = await reviewPayload(op, input.data, { recovery: true });
+    if (snapshot.isErr()) continue;
+    const proposal = operationRequest(op, scope, snapshot.value, {
       ...ids,
       interactionId: record.interactionId,
       expiresAt: record.expiresAt,

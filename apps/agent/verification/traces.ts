@@ -409,10 +409,16 @@ function providerPaths() {
   return cases.map(([key, body, expected]) => {
     const op = remote.get(key);
     assert.ok(op);
-    const args = { send: true, id: "test" };
+    const args =
+      key === cloud
+        ? {
+            code: 'async () => cloudflare.request({"method":"POST","path":"/accounts/test/email/sending/send"})',
+          }
+        : { send: true, id: "test", to: ["one@example.org", "two@example.org"] };
     const proposal = operationRequest(op, scope, args, ids);
-    assert.equal(proposal.risk, "high-impact");
-    assert.ok(!mayDecide(proposal, scope.owner) && mayDecide(proposal, scope.source));
+    assert.equal(proposal.risk, "communication");
+    assert.ok(mayDecide(proposal, scope.owner));
+    assert.ok(!mayDecide(proposal, scope.source));
     const result = providerReceipt(op, body, args);
     assert.equal(
       result.status === "confirmed" ? result.providerReceipt.split(":")[1] : result.status,
@@ -430,7 +436,7 @@ function providerPaths() {
         ...state,
         risk: proposal.risk,
         policy: reviewer(proposal.risk),
-        approver: index >= 2 ? "peer" : "none",
+        approver: index < 2 ? "none" : "owner",
         receipt: index === 4 && result.status === "confirmed",
       })),
       "Evaluate",
@@ -443,7 +449,7 @@ function providerPaths() {
 /** Compare the live operation, persisted approval and actual responder against the modeled effect. */
 function approvalPaths() {
   const cases = [
-    ["discord__add_reaction", "write", "ask_requester"],
+    ["resend__send-email", "communication", "ask_requester"],
     ["discord__delete_channel", "destructive", "ask_second_organizer"],
     ["discord__bulk_delete_messages", "destructive", "ask_second_admin"],
     ["linear__DeleteIssue", "destructive", "ask_second_organizer"],
@@ -533,7 +539,7 @@ function verifyDiscordPolicy() {
   assert.equal(operationRequest(edit, scope, { id: "1", title: "update" }, ids).risk, "write");
   assert.equal(
     operationRequest(edit, scope, { id: "1", data: { send: true } }, ids).risk,
-    "high-impact",
+    "communication",
   );
   assert.equal(operationRequest(bulk, scope, { channel_id: room.parent }, ids).risk, "high-impact");
   for (const kind of ["grant", "revoke"] as const) {

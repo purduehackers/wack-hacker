@@ -10,6 +10,9 @@ import { emptySessionView } from "eve/events";
 
 import { dynamicEvaluate } from "../../../node_modules/eve/dist/src/dynamic/definition.js";
 import cms, { publicEvent } from "../agent/connections/cms.ts";
+import hunter from "../agent/connections/hunter.ts";
+import { operationFacts } from "../agent/lib/providers/authorization.ts";
+import { remote } from "../agent/lib/providers/policy.ts";
 import { providerOutput } from "../agent/lib/providers/scope.ts";
 import { resolveWorkspace, runWorkspaceCommand } from "../agent/lib/sandbox/workflow-service.ts";
 import { settings } from "../gateway/settings.ts";
@@ -430,4 +433,42 @@ test("an administrator retains team access in public and loses membership author
   records.set(userPath, { user: { id: owner }, roles: [organizerRole] });
   expect(await adminAllowed(owner, read)).toBe(false);
   expect(await recheckCapability(organizer, "organization.write", read)).toBe(true);
+});
+
+test("native Hunter research needs no card and returns nested contact data", async () => {
+  configure();
+  process.env.DISCORD_BOT_TOKEN = "fixture";
+  const { records } = discordFixture();
+  using cleanup = new DisposableStack();
+  const fetchFixture = async (url: Parameters<typeof fetch>[0]) => {
+    const target = url instanceof Request ? url.url : url.toString();
+    return Response.json(records.get(target.replace("https://discord.com/api/v10", "")) ?? {});
+  };
+  const read = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(fetchFixture, { preconnect: fetch.preconnect }),
+  );
+  cleanup.defer(() => read.mockRestore());
+  const connection = await dynamicEvaluate(hunter)(context(organizer));
+  const hooks = connection && "approval" in connection && connection.approval;
+  if (
+    !hooks ||
+    hooks instanceof Function ||
+    !("request" in hooks) ||
+    !(hooks.request instanceof Function)
+  )
+    return panic("Missing Hunter hooks");
+  for (const name of ["Email-Finder", "Domain-Search", "Email-Verifier", "Email-Count"]) {
+    const call = callback("hunter__" + name);
+    const session = {
+      ...call.session,
+      turn: { ...call.session.turn, metadata: { source: thread } },
+    };
+    const toolInput = { domain: "example.com", save_leads: false, confirmed_credit_use: true };
+    expect(await hooks.request({ ...call, session, toolInput })).toBe("approved");
+    const data = { data: { email: "contact@example.com" }, credits: 1 };
+    expect(providerOutput({ domain: "hunter", name }, data).unwrapOr({})).toEqual(data);
+  }
+  const op = remote.get("hunter__Domain-Search");
+  if (!op) return panic("Missing Hunter tool");
+  expect(operationFacts(op, { save_leads: true }).effect).toBe("blast");
 });

@@ -28,6 +28,12 @@ manual checks appropriate to the change. Use Bun for any additional tests.
 The model decides what a message means and whether it needs tools. The gateway binds explicit replies, active threads and expected speakers.
 Return evidence and gaps without instructions about which source to try next. Keep access, approval and receipt checks at the tool and delivery boundaries.
 
+## Provider actions
+
+Lookups and reversible edits need no approval card. Communications, destructive changes and broad changes require review.
+The requester reviews the recipients and draft before sending single or bulk email. Recheck a saved broadcast before dispatch.
+Use the action store for every edit and reviewed change. A policy authorization records the acting principal without a Discord click.
+
 ## Discord thread recaps
 
 The router selects a recap for a quick summary of the current thread. A recap can include a short public comparison.

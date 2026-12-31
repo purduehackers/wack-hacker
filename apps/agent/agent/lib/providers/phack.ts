@@ -72,7 +72,7 @@ async function randomSlug(token: string, callKey: string, attempt: number): Prom
 }
 
 export const link = defineDomainTool({
-  access: { risk: "write" },
+  access: { risk: "edit" },
   requires: ["PHACK_TOKEN", "REDIS_URL"],
   description:
     "Create a phack.rs short link for an organizer who explicitly requested it. Existing slugs are never overwritten.",
