@@ -149,6 +149,33 @@ export async function route(
   return Result.isError(attempt) ? retry : project(attempt.value, options);
 }
 
+/** Only the verified update can reach Discord. A missed decision leaves the worker running. */
+export async function shouldReport(
+  context: {
+    objective?: string | undefined;
+    elapsedSeconds: number;
+    previous?: string | undefined;
+    update: string;
+  },
+  model: LanguageModel = "meta/muse-ember-1.1",
+) {
+  const result = await Result.tryPromise(async () => {
+    const response = await generateText({
+      model,
+      system:
+        "Decide whether the proposed Discord update tells the reader something worth knowing now. Consider the task, time since acknowledgement and previous evidence. Stay quiet for routine activity, repeats or details better left for the final reply.",
+      prompt: JSON.stringify(context),
+      output: Output.object({ schema: z.strictObject({ announce: z.boolean() }) }),
+      reasoning: "minimal",
+      maxOutputTokens: 480,
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(4500),
+    });
+    return response.output.announce;
+  });
+  return result.isOk() && result.value;
+}
+
 const opportunity = z.object({
   response: z.enum(["silent", "reply", "draft", "calendar", "research"]),
   text: z.string().max(1300),

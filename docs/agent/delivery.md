@@ -65,19 +65,23 @@ flowchart TD
     R[Ready objective] --> T[Eve admits the job]
     T --> A[Initial acknowledgement]
     E[Eve calls and completed runs] --> P[Project bounded milestones]
-    P --> G{Running, unblocked and ready to share a new verified result?}
-    G -->|Yes| N[Group new results in one update]
+    P --> G{Running, unblocked and new verified results?}
+    G -->|Yes| N[Save the new projection]
     G -->|No| Q[Stay quiet]
-    A --> C[Save notice state with job]
-    N --> C
-    C --> D[Best effort post with notifications suppressed]
+    A --> C[Save acknowledgement with job]
+    N --> M{Does the model consider the update useful now?}
+    M -->|No| Q
+    M -->|Yes| V[Recheck the destination and saved job]
+    C --> V
+    V --> D[Best effort post with notifications suppressed]
     P --> S[Viewer-specific status on request]
 ```
 
 - Typing is a transient signal, throttled to eight seconds per source and destination. The gateway waits for Eve to admit the job before it announces the objective. Queued follow-ups stay quiet.
 - [Eve progress](../../apps/agent/agent/lib/progress.ts) classifies calls by adapter and validates their outputs. A successful HTTP exchange alone is insufficient. For example, a web call without usable evidence can be `attempted`. An interrupted write can be `unknown`. The [wire projection](../../apps/agent/lib/progress.ts) holds up to 12 milestones and nine file summaries.
-- [Notice selection](../../apps/agent/gateway/progress.ts) groups confirmed lookups and staged files, with at least 12 seconds between updates. Elapsed time, tool starts, retries and internal failures never trigger a post. People can ask for status at any time.
-- The gateway skips blocked work and records sent categories before posting. Repeated polls and restarts cannot repeat a category. Thread recaps get at most one update after the acknowledgement.
+- [Notice selection](../../apps/agent/gateway/progress.ts) compares confirmed lookups and staged files with the previous saved projection. A new result from the same source can matter. Elapsed time and failed attempts alone never trigger a post.
+- The [conversation model](../../apps/agent/gateway/route.ts) decides whether the update merits a post, including during recaps. The gateway saves the projection before asking. Repeated polls and restarts preserve silent decisions.
+- A pending decision never delays the final reply. The gateway drops a late decision if the job changed. People can ask for status at any time.
 
 ## Committing the final reply
 

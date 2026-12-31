@@ -28,12 +28,8 @@ const destination = {
   organizer: z.boolean(),
   memory: z.array(memoryRef).max(8).optional(),
 };
-const notices = z
-  .strictObject({
-    at: z.int().nonnegative(),
-    sent: z.array(z.string().max(40)).max(32),
-  })
-  .optional();
+// Older rows also stored a list of source categories. The saved projection now identifies each result.
+const notices = z.object({ at: z.int().nonnegative() }).optional();
 const snapshot = base.extend({
   ...destination,
   objective: z.string().max(80).optional(),
