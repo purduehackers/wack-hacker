@@ -60,7 +60,12 @@ test("the pilot can omit organizer channels", () => {
   expect(settings.safeParse(env).success).toBe(true);
 });
 
-test("inline and thread replies contain only the answer or attachment notice", () => {
+test("long replies show the opening paragraph and attach the complete answer", () => {
+  const opening = "With the boards covered, budget $296 to $340 for 40 kits.";
+  const answer = opening + "\n\n" + "Full details. ".repeat(200);
+  const payload = paint(answer, task.source, true);
+  expect(payload.content).toBe(opening);
+  expect(payload.files).toEqual([{ name: "wack.md", attachment: Buffer.from(answer) }]);
   for (const replyHere of [true, false]) {
     expect(paint("Nice.", task.source, replyHere).content).toBe("Nice.");
     expect(paint("a".repeat(2001), task.source, replyHere).content).toBe(

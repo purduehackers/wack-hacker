@@ -38,13 +38,12 @@ export async function searchWeb(query: string, signal: AbortSignal) {
   return response.unwrapOr({ results: [] });
 }
 
-/** Only short public topics can leave a channel for web research. */
+/** Check the entire public query or objective for credentials and personal identifiers. */
 export function publicQuery(text: unknown) {
   return z
     .string()
     .trim()
     .min(1)
-    .max(240)
     .refine(
       (value) =>
         !sensitive.test(value) &&

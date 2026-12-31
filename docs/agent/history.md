@@ -73,7 +73,7 @@ flowchart TD
     V --> S[Bounded excerpts and citations]
 ```
 
-The [Exa connection](../../apps/agent/agent/connections/exa.ts) needs `EXA_API_KEY` and live public-read access. It checks the search query and objective and restricts fetch arguments. [Public query filtering](../../apps/agent/lib/search.ts) caps text at 240 characters and rejects mention, email and credential patterns as well as recognized environment secrets. These heuristics cannot classify every private fact. Keep queries generic.
+The [Exa connection](../../apps/agent/agent/connections/exa.ts) needs `EXA_API_KEY` and live public-read access. It checks the search query and objective and restricts fetch arguments. [Public query filtering](../../apps/agent/lib/search.ts) checks the full text for mention, email and credential patterns as well as recognized environment secrets. These heuristics cannot classify every private fact. Keep queries generic.
 
 The proactive HTTP helper sends the query with a five-result cap and requests highlights. `searchEvidence` retains HTTP(S) URLs without embedded credentials and up to 500 characters of highlights per result. [Ambient research](../../apps/agent/gateway/route.ts) requires a returned source URL in the answer. Empty or unusable results cannot support a verified lookup.
 

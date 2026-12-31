@@ -30,38 +30,17 @@ function milestone(progress: Progress, since: number, sent: string[], now: numbe
       keys: sources.map(([key]) => key),
       text: "I checked " + join.format(sources.map(([, label]) => label)) + ".",
     };
-  if (
-    latest &&
-    facts.includes(latest) &&
-    (latest.activity === "native" || latest.activity === "workspace")
-  )
-    return {
-      keys: ["workspace", "native"],
-      text: "The last workspace step finished. I'm still working on the rest.",
-    };
-  return interim(latest, since, sent, now, recap);
-}
-
-/** Allow one check-in for unconfirmed activity. Only new results merit further updates. */
-function interim(
-  latest: Progress["milestones"][number] | undefined,
-  since: number,
-  sent: string[],
-  now: number,
-  recap: boolean,
-) {
   const quiet = { keys: [], text: "" };
   if (sent.includes("waiting")) return quiet;
   const keys = ["waiting"];
-  if (!recap && latest && latest.at > since && !sent.includes(latest.activity)) {
-    const source = checking.get(latest.activity);
-    if (source && latest.state === "started") return { keys, text: "I'm checking " + source + "." };
-    if (latest.state === "started" && latest.activity === "native")
-      return { keys, text: "The command is still running on my computer." };
-    if (latest.state === "attempted" && latest.activity === "web")
-      return { keys, text: "I tried a web search and couldn't verify the result." };
-    if (latest.state === "failed" && source)
-      return { keys, text: "I couldn't check " + source + "." };
+  if (
+    !recap &&
+    latest?.state === "started" &&
+    latest.at > since &&
+    !sent.includes(latest.activity)
+  ) {
+    const label = checking.get(latest.activity);
+    if (label) return { keys, text: "I'm checking " + label + "." };
   }
   if (now - since >= 30_000 && (!latest || latest.at <= since))
     return { keys, text: "This is taking a bit. I'm still on it." };

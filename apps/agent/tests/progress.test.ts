@@ -274,12 +274,18 @@ test("ordinary tasks report one interim state and never regress from a confirmed
     updatedAt: 12_000,
   };
   for (const [activity, state, phrase] of [
-    ["web", "attempted", "web search"],
-    ["history", "failed", "couldn't check"],
+    ["web", "attempted", ""],
+    ["history", "failed", ""],
+    ["workspace", "confirmed", ""],
+    ["native", "failed", ""],
     ["history", "started", "checking"],
   ] as const) {
     const progress = { ...snapshot, milestones: [{ activity, state, at: 12_000 }] };
     const update = notice({ ...job, progress }, 12_000);
+    if (!phrase) {
+      expect(update.kind).toBe("quiet");
+      continue;
+    }
     if (update.kind !== "announce") return expect.unreachable("Expected a progress report");
     expect(update.text).toContain(phrase);
     for (const sent of [update.state.sent, [activity]]) {

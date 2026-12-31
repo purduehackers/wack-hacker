@@ -120,6 +120,7 @@ function pendingLookup(progress: Progress) {
   const latest = progress.milestones.at(-1);
   if (latest?.activity !== "cms" && latest?.activity !== "discord") return [];
   const source = latest.activity === "cms" ? "the website" : "Discord events";
+  if (latest.state === "failed") return ["I couldn't check " + source + "."];
   if (latest.state === "planned") return ["I plan to check " + source + "."];
   if (latest.state === "started") return ["I started checking " + source + "."];
   if (latest.state === "attempted")
@@ -141,26 +142,22 @@ function findings(progress: Progress, privileged: boolean) {
   if (checked("discord")) sources.push("Discord events");
   if (sources.length) lines.push("I checked " + sources.join(" and ") + ".");
   if (privileged) {
-    if (checked("workspace") || checked("native"))
-      lines.push("I finished a step in the workspace.");
     if (checked("history")) lines.push("I checked the channel history.");
     if (checked("memory", true)) lines.push("I checked the memory review queue.");
     if (checked("memory")) lines.push("I proposed a memory for review.");
     if (checked("action")) lines.push("I have a receipt for an approved action.");
   }
   lines.push(...pendingLookup(progress));
-  if (records.some((item) => item.state === "failed")) lines.push("At least one step failed.");
-  if (records.some((item) => item.state === "unknown"))
-    lines.push("I can't verify one result. Check it before trying again.");
+
   return lines;
 }
 
 /** Eve can accept a new amendment before the next progress poll reflects it. */
 function changeStatus(projection: Progress, accepted = 0) {
   if (accepted > projection.changes) return "I received your change.";
-  if (projection.changeState === "applied") return "A later step included your latest change.";
+  if (projection.changeState === "applied") return "I used your latest change.";
   if (projection.changeState === "no-remaining-step")
-    return "The task ended before I could confirm a step with your latest change.";
+    return "The task ended before I could use your latest change.";
   return "I received your change.";
 }
 

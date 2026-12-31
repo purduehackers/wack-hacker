@@ -37,7 +37,9 @@ export function paint(answer: string, source: string, replyHere: boolean): Messa
   if (replyHere) options.reply = { messageReference: source, failIfNotExists: true };
   if (text.length <= 2000) options.content = text;
   else {
-    options.content = "I put the full answer in the attached file.";
+    const [opening] = text.split("\n\n", 1);
+    options.content =
+      opening && opening.length <= 2000 ? opening : "I put the full answer in the attached file.";
     options.files = [{ name: "wack.md", attachment: Buffer.from(text) }];
   }
   return options;

@@ -124,7 +124,9 @@ test("an organizer can research a question without a command or forwarding priva
   expect(
     publicLookup(web, { ...terms, objective: "Find public event listings", numResults: 3 }),
   ).toBe(true);
-  expect(publicLookup(web, { ...terms, objective: "Email a@example.com" })).toBe(false);
+  const objective = "Compare prices, stock and shipping for forty OLED modules. ".repeat(6);
+  expect(publicLookup(web, { ...terms, objective })).toBe(true);
+  expect(publicLookup(web, { ...terms, objective: objective + "Email a@example.com" })).toBe(false);
   expect(publicLookup(fetch, { urls: ["https://example.com/calendar"] })).toBe(true);
   expect(publicLookup(fetch, { urls: ["https://example.com/?access_token=private"] })).toBe(false);
   expect(publicQuery("Purdue student organizations")).toBe("Purdue student organizations");
@@ -144,7 +146,6 @@ test("an organizer can research a question without a command or forwarding priva
     "Bearer long-credential-abc1234",
     "access_token=abc",
     "search web for a@example.com",
-    "web search: " + "a".repeat(241),
     "https://example.org/?api_key=abc",
   ])
     expect(publicQuery(request)).toBeUndefined();

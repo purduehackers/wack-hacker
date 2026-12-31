@@ -329,7 +329,7 @@ export class Discord {
       if (amended !== row.job)
         await this.#ledger.replace(live.source, row.raw, JSON.stringify(amended));
     }
-    return answer(job, "I saved that change for the next step.");
+    return answer(job, "I received your change.");
   }
 
   async #record(job: Received, data: RequestData) {
