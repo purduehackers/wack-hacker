@@ -7,7 +7,7 @@ import { Result, TaggedError } from "better-result";
 import type { SessionAuthContext } from "eve/context";
 import { z } from "zod";
 
-import { discordRead, guildId, recheckCapability } from "./access.ts";
+import { discordRead, guildId, recheckCapability, type DiscordReader } from "./access.ts";
 import { discordId, permits } from "./policy.ts";
 
 export const discordHistory = new Set([
@@ -67,6 +67,39 @@ export const archiveRow = z.object({
   fields: z.array(z.object({ kind: z.string(), path: z.string(), text: z.string() })),
 });
 type Row = z.output<typeof archiveRow>;
+
+const cursor = discordId.transform(BigInt).transform((id) => String(id + 1n));
+const page = z.array(z.looseObject({ id: discordId })).max(100);
+
+/** Read contiguous thread posts together. Recheck every requested ID with the same validator as a single lookup. */
+export async function threadReader(
+  auth: SessionAuthContext,
+  sources: readonly Pick<HistorySource, "channel" | "message">[],
+  read: DiscordReader,
+): Promise<DiscordReader> {
+  const thread = discordId.safeParse(auth.attributes.threadId).data;
+  if (!thread || thread === auth.attributes.channelId) return read;
+  const ids = new Set(
+    sources.filter((item) => item.channel === thread).map((item) => item.message),
+  );
+  if (ids.size <= 4) return read;
+  const prefix = "/channels/" + thread + "/messages";
+  const records = new Map<string, unknown>();
+  const pending = [...ids].toSorted((a, b) => b.length - a.length || b.localeCompare(a));
+  while (pending.length) {
+    const before = cursor.safeParse(pending.shift()).data;
+    if (!before) break;
+    const response = await read(prefix + "?before=" + before + "&limit=100");
+    const batch = page.safeParse(response).data ?? [];
+    for (const post of batch) if (ids.has(post.id)) records.set(prefix + "/" + post.id, post);
+    const oldest = batch.at(-1)?.id;
+    if (batch.length < 100 || !oldest) break;
+    // Skip deleted or unsupported IDs inside this page. Only older IDs need another page.
+    while (pending.length && (pending[0] ?? "").padStart(20, "0") >= oldest.padStart(20, "0"))
+      pending.shift();
+  }
+  return async (route) => (route.startsWith(prefix + "/") ? records.get(route) : read(route));
+}
 
 /** Bind OCR to the same author's exact revision and attachment position. */
 function imageText(item: z.output<typeof message>, row: Row) {
@@ -134,11 +167,12 @@ export async function recheckHistory(
     return false;
   if (!(await recheckCapability(auth, "history.search", snapshot))) return false;
   const verified = await Result.tryPromise(async () => {
+    const messages = await threadReader(auth, sources, snapshot);
     for (let start = 0; start < sources.length; start += 4) {
       const checks = await Promise.all(
         sources.slice(start, start + 4).map(async (ref) => {
           if (!(await historyAccess(auth, ref.channel, snapshot))) return false;
-          const result = await historyEvidence(ref.channel, ref.message, snapshot, "recheck");
+          const result = await historyEvidence(ref.channel, ref.message, messages, "recheck");
           return Result.isOk(result) && result.value.source.digest === ref.digest;
         }),
       );

@@ -54,12 +54,14 @@ export const work = z.discriminatedUnion("phase", [
   }),
   request.extend({
     phase: z.literal("ready"),
+    recap: z.literal(true).optional(),
     notices,
     ...destination,
     objective: z.string(),
   }),
   snapshot.extend({
     phase: z.literal("running"),
+    recap: z.literal(true).optional(),
     notices,
     prompt: question.shape.id.optional(),
     session: z.string(),
@@ -215,6 +217,7 @@ function pending(
   return {
     ...target,
     phase: "running",
+    recap: job.recap,
     notices: job.notices,
     session: result.session,
     turn: result.turn,

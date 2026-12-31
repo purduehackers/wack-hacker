@@ -35,14 +35,22 @@ export function workContext(
 export type Decision =
   | { kind: "reply"; text: string; observation?: MemoryKind }
   | { kind: "clarify"; text: string }
-  | { kind: "work"; title: string; inline?: true }
+  | { kind: "work"; title: string; inline?: true; recap?: true }
   | { kind: "status" }
   | { kind: "amend" }
   | { kind: "silent" }
   | { kind: "react"; emoji: string; observation?: MemoryKind };
 
 const assessment = z.strictObject({
-  intent: z.enum(["social", "creative", "question", "research", "operational", "correction"]),
+  intent: z.enum([
+    "social",
+    "creative",
+    "question",
+    "research",
+    "recap",
+    "operational",
+    "correction",
+  ]),
   tone: z.enum(["playful", "serious", "mixed", "uncertain"]),
   response: z.enum(["silent", "react", "reply", "clarify", "work", "work_here", "amend", "status"]),
 });
@@ -54,11 +62,13 @@ const answer = assessment.extend({
 });
 interface Options extends Conversation {
   social?: boolean;
+  activeThreadTask?: boolean;
 }
 const system = `${voice.trim()}
 You are Wack Hacker (Wack) in Purdue Hackers Discord. Decide once for this new request.
 Set observation to decision for a settled group choice or standing plan, procedure for a concrete fix that worked, commitment for the speaker’s own definite promise, or none otherwise. Judge only what the current message states, in any word order. Teasing the audience or laughing can accompany a real decision. A deliberately absurd plan for the memes is none. Exclude hypotheticals, jokes, personal traits, questions, requests to act and quoted claims. Acknowledge statements of settled choices with a thumbs-up reaction or a brief reply. Never claim to have saved or updated anything.
 Assess the intent and tone of this message only. A playful tone can accompany a real request.
+For a quick summary of this Discord thread, including a brief comparison, set intent to recap and choose work. Nearby quotes can omit most of the thread. Use research for an exhaustive investigation and operational for actions.
 Choose one response. Use silent (empty text) for a conversation that has ended or a thread follow-up intended for another person. Use react (one emoji in text) for a closing acknowledgement.
 reply = a short answer, opinion or practical suggestion. Notice the specific project when someone shares a win.
 If someone just says hello, choose reply and greet them back in their style, even if it's a pun. For a joke or a playful jab about your intelligence, match their tone in a few words. A jab needs no clarification or offer of help. Skip the follow-up question.
@@ -105,14 +115,23 @@ function threadTitle(text: string) {
     : work.title;
 }
 
+function threadRecap(intent: Assessment["intent"], options: Options) {
+  return (
+    intent === "recap" && options.origin?.room === "thread" && !options.environment?.attachments
+  );
+}
+
 function project(proposal: z.output<typeof answer>, options: Options): Decision {
   const { response, text } = proposal;
   if (response === "status") return { kind: response };
   if (response === "amend") return options.environment?.work ? { kind: response } : work;
+  const recap = threadRecap(proposal.intent, options);
+  if (recap && response === "reply") return { kind: "work", title: "Summarize this thread", recap };
   if (response === "work" || response === "work_here")
     return {
       kind: "work",
       title: threadTitle(text),
+      ...(recap && { recap }),
       ...(response === "work_here" && { inline: true }),
     };
   if (options.environment?.attachments) return { kind: "work", title: "Review attachments" };
@@ -142,7 +161,10 @@ export async function route(
   const attempt = await Result.tryPromise(async () => {
     const response = await generateText({
       model,
-      system,
+      system: options.activeThreadTask
+        ? system +
+          "\nYou're busy on a task in this thread. Treat casual questions about what you're doing as progress checks, even from bystanders. Choose status for 'wyd', 'whatchu doing bro', 'u still there?', 'how's it going?' and 'why so slow'. Only choose reply for a greeting or a different topic. Never infer task details."
+        : system,
       prompt: conversationContext(options, prompt),
       output: Output.object({ schema: answer }),
       maxRetries: 0,

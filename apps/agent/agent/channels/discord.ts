@@ -77,6 +77,7 @@ async function prepare(op: Extract<z.output<typeof operation>, { action: "start"
     : "";
   const metadata = {
     source: op.source,
+    ...(op.recap && { recap: "true" }),
     request: (op.singleSource ?? true) ? op.text : "",
     channel: op.origin?.channel ?? op.thread,
     evidence: op.evidence ?? "",

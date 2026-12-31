@@ -144,6 +144,58 @@ test("a thread can have quick replies and a research request can stay here", asy
   });
 });
 
+test("a quick thread comparison needs a recap even if the router suggests a partial reply", async () => {
+  const origin = {
+    trigger: "mention" as const,
+    room: "thread" as const,
+    channel: "100000000000000003",
+    name: "Study guide",
+    localTime: "noon",
+    username: "ari",
+    discordRoles: [],
+  };
+  const prompt = "can u summarize this thread and compare the two projects?";
+  const response = (intent: string, choice: string) =>
+    fixture(
+      JSON.stringify({
+        intent,
+        response: choice,
+        tone: "playful",
+        observation: "none",
+        text: "Compare the projects",
+      }),
+    );
+  for (const choice of ["work", "work_here", "reply"]) {
+    const decision = await route(prompt, response("recap", choice), { origin });
+    expect(decision).toMatchObject({ kind: "work", recap: true });
+  }
+  expect(await route(prompt, response("research", "work"), { origin })).not.toHaveProperty("recap");
+  expect(
+    await route(prompt, response("recap", "work"), { origin: { ...origin, room: "channel" } }),
+  ).not.toHaveProperty("recap");
+  expect(
+    await route(prompt, response("recap", "work"), {
+      origin,
+      environment: { capabilities: [], attachments: 1 },
+    }),
+  ).not.toHaveProperty("recap");
+});
+
+test("a peer can ask about a running thread task without seeing its details", async () => {
+  for (const activeThreadTask of [true, false]) {
+    const model = fixture(
+      '{"intent":"social","observation":"none","tone":"playful","response":"status","text":""}',
+    );
+    expect(await route("whatchu doing man", model, { activeThreadTask })).toEqual({
+      kind: "status",
+    });
+    const system = model.doGenerateCalls[0]?.prompt[0];
+    expect(system?.role === "system" && system.content.includes("busy on a task")).toBe(
+      activeThreadTask,
+    );
+  }
+});
+
 test("the model can acknowledge, clarify or route a live task control", async () => {
   const reply = (response: string, text: string) =>
     fixture(

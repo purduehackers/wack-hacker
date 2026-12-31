@@ -75,7 +75,7 @@ flowchart TD
 
 - Typing is a transient signal, throttled to eight seconds per source and destination. The ready acknowledgement describes intent before the first tool result.
 - [Eve progress](../../apps/agent/agent/lib/progress.ts) classifies calls by adapter and validates their outputs. A successful HTTP exchange alone is insufficient. For example, a web call without usable evidence can be `attempted`. An interrupted write can be `unknown`. The [wire projection](../../apps/agent/lib/progress.ts) holds up to 12 milestones and nine file summaries.
-- [Notice selection](../../apps/agent/gateway/progress.ts) waits at least 12 seconds between updates, skips blocked work, prefers staged files and confirmed lookups, and can give one generic check-in after 30 quiet seconds. Sent categories are recorded before the optional post. Losing an update is possible. Repeated polls do not replay it.
+- [Notice selection](../../apps/agent/gateway/progress.ts) waits at least 12 seconds between updates and skips blocked work. It prefers staged files and confirmed lookups. After 30 quiet seconds it can send one generic check-in. Thread recaps get at most one update after the acknowledgement. The gateway records sent categories before the optional post. Losing an update is possible. Repeated polls do not replay it.
 
 ## Committing the final reply
 

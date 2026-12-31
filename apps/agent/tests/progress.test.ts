@@ -13,8 +13,16 @@ import {
 import { archiveEvent } from "../agent/lib/alexandria.ts";
 import { milestone, project } from "../agent/lib/progress.ts";
 import { receiptOutput } from "../agent/lib/receipt.ts";
-import { changes, modelMessages, stepKind, updateKind } from "../agent/lib/updates.ts";
+import {
+  changes,
+  modelMessages,
+  recapRequest,
+  stepKind,
+  updateKind,
+} from "../agent/lib/updates.ts";
+import { notice } from "../gateway/progress.ts";
 import { workContext } from "../gateway/route.ts";
+import { advance, decode } from "../gateway/work.ts";
 import { guildId } from "../lib/access.ts";
 import { memoryLimits } from "../lib/memory.ts";
 import { progress as schema } from "../lib/progress.ts";
@@ -178,6 +186,75 @@ test("only revalidated history evidence establishes a successful search", () => 
   expect(milestone(completed("search_history", { error: "secret" })).state).toBe("failed");
 });
 
+test("an empty search and Exa's two text formats produce accurate progress", () => {
+  const search = completed("discord__search_messages", { messages: [] });
+  const view = replay([
+    {
+      type: "data.emitted",
+      data: { kind: archiveEvent, value: { callId: search.callId, sources: [] } },
+    },
+  ]);
+  expect(milestone(search, view).state).toBe("attempted");
+  expect(milestone({ ...search, output: { isError: true } }, view).state).toBe("failed");
+  const web = "exa__web_search_exa";
+  const page = "exa__web_fetch_exa";
+  for (const [name, header] of [
+    [web, "Title: Study guide"],
+    [page, "# Study guide"],
+  ] as const) {
+    const text = header + "\nURL: https://example.org/study\n\nSample problems";
+    expect(milestone(completed(name, text)).state).toBe("confirmed");
+    for (const invalid of [
+      "Failed to open https://example.org",
+      header + "\nURL: https://example.org\n",
+      header + "\nURL: javascript:alert(1)\nText",
+      header + "\nURL: https://secret@example.org\nText",
+    ])
+      expect(milestone(completed(name, invalid)).state).toBe("attempted");
+  }
+});
+
+test("one thread update survives a restart, empty searches and slow comparisons", () => {
+  const ready = {
+    ...pilot,
+    phase: "ready" as const,
+    channel: pilot.thread,
+    recap: true as const,
+    source: "100000000000000007",
+    at: 0,
+    objective: "Summarize this thread",
+  };
+  const progress = {
+    revision: 1,
+    updatedAt: 12_000,
+    phase: "running" as const,
+    changes: 0,
+    blocked: false,
+    milestones: [{ activity: "history" as const, state: "confirmed" as const, at: 12_000 }],
+  };
+  const initial = notice(ready, 0);
+  if (initial.kind !== "announce") return expect.unreachable("Missing acknowledgement");
+  const job = advance(
+    { ...ready, notices: initial.state },
+    { kind: "pending", session: "session", turn: "turn", progress },
+  );
+  if (job.phase !== "running") return expect.unreachable("Missing turn");
+  const first = notice(job, 12_000);
+  if (first.kind !== "announce") return expect.unreachable("Missing history update");
+  expect(first.text).toBe("I checked past Discord messages.");
+  const resumed = decode(JSON.stringify({ ...job, notices: first.state })).data;
+  if (resumed?.phase !== "running") return expect.unreachable("Missing saved turn");
+  for (const [activity, state] of [
+    ["history", "started"],
+    ["history", "failed"],
+    ["web", "attempted"],
+    ["web", "confirmed"],
+  ] as const) {
+    const snapshot = { ...progress, milestones: [{ activity, state, at: 70_000 }] };
+    expect(notice({ ...resumed, progress: snapshot }, 75_000).kind).toBe("quiet");
+  }
+});
+
 test("a proposal and an approved action each require their own committed receipt", () => {
   const proposal = { status: "proposed", id: crypto.randomUUID(), revision: 0 };
   const action = { status: "confirmed", providerReceipt: "secret" };
@@ -280,6 +357,28 @@ function replay(facts: Fact[]) {
     })),
   );
 }
+
+test("the sixth recap pass must answer and does not inherit a prior turn's budget", () => {
+  const request = { messages: [], instructions: [], tools: {}, toolChoice: "auto" as const };
+  const entries: Fact[] = [];
+  const turnId = "summary";
+  entries.push({
+    type: "turn.started",
+    data: { turnId, cause: { deliveryId: "msg" }, follows: wireNull },
+  });
+  for (let i = 0; i < 5; i++) {
+    expect(recapRequest(request, replay(entries), turnId).toolChoice).toBe("auto");
+    const runId = "pass-" + i;
+    entries.push(
+      { type: "model.requested", data: { runId, owner: { turnId } } },
+      { type: "model.started", data: { runId, modelId: "model", attempt: 0 } },
+      { type: "model.settled", data: { runId, outcome: "completed" } },
+    );
+  }
+  const view = replay(entries);
+  expect(recapRequest(request, view, turnId)).toMatchObject({ tools: {}, toolChoice: "none" });
+  expect(recapRequest(request, view, "next").toolChoice).toBe("auto");
+});
 
 test("only open interactions on the current turn pause progress", () => {
   const task = { turnId: "target", status: "running" } as const;

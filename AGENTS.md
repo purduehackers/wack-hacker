@@ -23,6 +23,15 @@ Default to using Bun instead of Node.js.
 Validate changes with `bun run lint`, `bunx oxfmt --check .`, `bun test`, and focused
 manual checks appropriate to the change. Use Bun for any additional tests.
 
+## Discord thread recaps
+
+The router selects a recap for a quick summary of the current thread. A recap can include a short public comparison.
+Eve gets five model steps for lookups before it must answer with the available evidence.
+The gateway sends at most one progress update after the acknowledgement, including after a restart.
+
+Only a fetch in the current thread gets the larger quote budget. Keep a digest for each quoted message.
+Check current access and message digests again before reuse and delivery.
+
 ## Frontend
 
 Use HTML imports with `Bun.serve()`. Don't use `vite`. HTML imports fully support React, CSS, Tailwind.

@@ -388,6 +388,11 @@ export class Discord {
     const current = workContext(active, subject);
     const decision = await route(data.text, undefined, {
       origin,
+      activeThreadTask:
+        !!active &&
+        active.parent === job.parent &&
+        active.thread === job.channel &&
+        job.channel !== job.parent,
       destination: subject,
       environment: {
         capabilities: grants,
@@ -411,7 +416,7 @@ export class Discord {
   async #work(
     job: Received,
     data: RequestData,
-    { title, inline }: Extract<Decision, { kind: "work" }>,
+    { title, inline, recap }: Extract<Decision, { kind: "work" }>,
     branch?: Branch,
     knowledge?: MemoryHit[],
   ) {
@@ -428,6 +433,7 @@ export class Discord {
       branch: job.branch,
       phase: "ready" as const,
       objective: title,
+      recap,
     };
     const subject = this.#subject(job, data);
     const here = async () => ({
@@ -786,6 +792,7 @@ export class Discord {
     return contact(this.#config, {
       action: "start",
       origin: originOf(data),
+      recap: job.recap,
       source,
       owner,
       parent,

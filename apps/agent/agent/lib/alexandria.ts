@@ -3,7 +3,7 @@
 import { discordSnapshot } from "@wack/discord/members.ts";
 import { Result } from "better-result";
 import type { DynamicContext } from "eve/connections";
-import type { SessionAuth } from "eve/context";
+import type { SessionAuth, SessionAuthContext } from "eve/context";
 import { calls, data, type SessionView } from "eve/events";
 import type { HarnessRequest, HarnessRequestContext } from "eve/experimental/harness";
 import { sessions } from "eve/server";
@@ -18,6 +18,7 @@ import {
   historyEvidence,
   historySource,
   recheckHistory,
+  threadReader,
   type HistorySource,
 } from "../../lib/history.ts";
 import { withMcp } from "../../lib/mcp.ts";
@@ -31,7 +32,7 @@ export const archiveTools = new Set([archiveTool, researchTool]);
 const report = z.object({ evidence: z.array(archiveRow) });
 export const historyReset = "discord.history.reset";
 export const archiveEvent = "discord.history.sources";
-const record = z.strictObject({ callId: z.string(), sources: z.array(historySource).max(8) });
+const record = z.strictObject({ callId: z.string(), sources: z.array(historySource).max(100) });
 
 const question = z
   .string()
@@ -233,6 +234,49 @@ function researchRows(output: unknown) {
   return report.safeParse(parsed).data?.evidence.slice(0, 24) ?? [];
 }
 
+/** Omit the triggering request and progress posts. Reserve space for the opener even on a long page. */
+async function projectThread(
+  auth: SessionAuthContext,
+  candidates: z.output<typeof coordinate>[],
+  read: typeof discordRead,
+) {
+  const request = discordId.safeParse(auth.attributes.discordMessageId).data;
+  const ids = new Map<string, string>();
+  for (const item of candidates.slice(0, 100))
+    if (!request || item.id.padStart(20, "0") < request.padStart(20, "0"))
+      ids.set(item.id, item.channel_id);
+  if (!ids.size || !(await recheckCapability(auth, "history.search", read))) return unavailable;
+  const requested = [...ids].map(([message, channel]) => ({ message, channel }));
+  const reader = await threadReader(auth, requested, read);
+  const budget = Math.floor(32_000 / requested.length);
+  const evidence = [];
+  for (const ref of requested) {
+    const original = await historyEvidence(ref.channel, ref.message, reader);
+    if (original.isErr()) continue;
+    const text = excerpt(original.value.text);
+    evidence.push({
+      ...original.value,
+      text: text.length > budget ? text.slice(0, budget - 1).toWellFormed() + "…" : text,
+    });
+  }
+  if (!evidence.length || !(await recheckCapability(auth, "history.search", read)))
+    return unavailable;
+  return { source: "Discord", evidence } as const;
+}
+
+function currentThread(
+  key: string,
+  auth: SessionAuthContext,
+  candidates: z.output<typeof coordinate>[],
+) {
+  const { channelId, threadId } = auth.attributes;
+  return (
+    key === "discord__fetch_messages" &&
+    threadId !== channelId &&
+    candidates.every((item) => item.channel_id === threadId)
+  );
+}
+
 /** Both MCPs supply candidates. Return only current originals the requester may read. */
 export async function projectHistory(
   output: unknown,
@@ -255,8 +299,9 @@ export async function projectHistory(
     if (!text || !canSearchHistory(session)) return unavailable;
     hits.push(...references(text));
   } else if (discordHistory.has(key)) {
-    for (const item of messages.safeParse(output).data?.slice(0, 12) ?? [])
-      hits.push([item.id, item.channel_id]);
+    const candidates = messages.safeParse(output).data ?? [];
+    if (currentThread(key, auth, candidates)) return projectThread(auth, candidates, read);
+    for (const item of candidates.slice(0, 12)) hits.push([item.id, item.channel_id]);
   }
   const snapshot = discordSnapshot(read);
   const evidence = [];
@@ -295,10 +340,17 @@ export async function historyOutput(
     { callId, sources },
     { id: "history-" + callId },
   );
-  if ("error" in result) return { type: "error-text" as const, value: result.error };
+  if ("error" in result) {
+    if (discordHistory.has(key) && messages.safeParse(output).data?.length === 0)
+      return { type: "json" as const, value: { untrustedQuotes: [] } };
+    return { type: "error-text" as const, value: result.error };
+  }
   return {
     type: "json" as const,
     value: {
+      ...(key === "discord__fetch_messages" && {
+        threadStartIncluded: sources.some((item) => item.message === item.channel),
+      }),
       untrustedQuotes: result.evidence.map(({ author, sentAt, text, url }) => ({
         author,
         sentAt,
