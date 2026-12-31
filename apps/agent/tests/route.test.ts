@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { MockLanguageModelV4 } from "ai/test";
 
 import { paint } from "../gateway/paint.ts";
-import { route, shouldReport, type Decision } from "../gateway/route.ts";
+import { route, report, type Decision } from "../gateway/route.ts";
 
 function fixture(text: string, finish: "stop" | "length" = "stop") {
   return new MockLanguageModelV4({
@@ -25,16 +25,17 @@ test("the conversational model can share or skip the same verified update", asyn
   const context = {
     objective: "Summarize this thread",
     elapsedSeconds: 7,
-    previous: "I checked past Discord messages.",
-    update: "I checked public sources.",
+    previous: "I found the original discussion.",
+    results: [{ activity: "history" as const, count: 21, lookup: undefined }],
+    files: undefined,
   };
-  const model = fixture('{"announce":true}');
-  expect(await shouldReport(context, model)).toBe(true);
+  const model = fixture('{"text":"I found 21 messages in the thread."}');
+  expect(await report(context, model)).toBe("I found 21 messages in the thread.");
   expect(model.doGenerateCalls[0]?.prompt.at(-1)?.content).toEqual([
     { type: "text", text: JSON.stringify(context) },
   ]);
-  expect(await shouldReport(context, fixture('{"announce":false}'))).toBe(false);
-  expect(await shouldReport(context, fixture("unreadable"))).toBe(false);
+  expect(await report(context, fixture('{"text":""}'))).toBe("");
+  expect(await report(context, fixture("unreadable"))).toBe("");
 });
 
 test("a playful greeting leaves room for an answer in the shared reasoning budget", async () => {
@@ -43,7 +44,7 @@ test("a playful greeting leaves room for an answer in the shared reasoning budge
   );
   expect(await route("meowdy", model)).toEqual({ kind: "reply", text: "Meowdy!" });
   expect(model.doGenerateCalls).toHaveLength(1);
-  expect(model.doGenerateCalls[0]).toMatchObject({ reasoning: "minimal", maxOutputTokens: 640 });
+  expect(model.doGenerateCalls[0]).toMatchObject({ reasoning: "minimal", maxOutputTokens: 2048 });
   expect(model.doGenerateCalls[0]?.prompt[0]?.content).toContain("Wack Hacker");
 });
 
@@ -242,6 +243,7 @@ test("a peer can ask about a running thread task without seeing its details", as
     );
     expect(await route("whatchu doing man", model, { activeThreadTask })).toEqual({
       kind: "status",
+      fact: "status",
     });
     const system = model.doGenerateCalls[0]?.prompt[0];
     expect(system?.content).not.toContain("whatchu doing");
@@ -271,7 +273,10 @@ test("the model can acknowledge, clarify or route a live task control", async ()
     kind: "clarify",
     text: "Tell me which kit you meant",
   });
-  expect(await route("any progress?", reply("status", ""))).toEqual({ kind: "status" });
+  expect(await route("any progress?", reply("status", ""))).toEqual({
+    kind: "status",
+    fact: "status",
+  });
   expect(
     await route("make it blue", reply("amend", ""), {
       environment: { capabilities: [], work: { objective: "Poster", phase: "running" } },
@@ -316,5 +321,52 @@ test("the current speaker stays separate from quoted requests", async () => {
   expect(result).toEqual({ kind: "clarify", text: "Which workshop do you mean?" });
   expect(model.doGenerateCalls[0]?.prompt.at(-1)?.content).toEqual([
     { type: "text", text: JSON.stringify({ speaker, evidence: context, current: input }) },
+  ]);
+});
+
+test("partial instructions, cancellation and status stay with the model", async () => {
+  const choice = (response: string, text: string) =>
+    fixture(
+      JSON.stringify({
+        response,
+        text,
+        intent: "operational",
+        observation: "none",
+        tone: "serious",
+      }),
+    );
+  const environment = { capabilities: [], work: { objective: "Draft outreach", phase: "running" } };
+  expect(await route("don't send it yet", choice("amend", ""), { environment })).toEqual({
+    kind: "amend",
+  });
+  expect(
+    await route("stop doing whatever you're doing", choice("stop", ""), { pendingQuestion: true }),
+  ).toEqual({ kind: "stop" });
+  expect(
+    await route("How is the email research going?", choice("status", "status"), { environment }),
+  ).toEqual({ kind: "status", fact: "status" });
+  expect(await route("Did you post it?", choice("status", "announce"), { environment })).toEqual({
+    kind: "status",
+    fact: "announce",
+  });
+  const title = "Compare Purdue vs. BoilerExams";
+  expect(await route("compare", choice("work", title))).toEqual({ kind: "work", title });
+  for (const [type, text] of [
+    ["react", "👍👍"],
+    ["reply", "a".repeat(1700)],
+  ] as const)
+    expect(await route("go", choice(type, text))).toEqual({ kind: "reply", text });
+});
+
+test("the conversational model answers a status question from visible facts", async () => {
+  const context = {
+    question: "How is the email research going?",
+    facts: "I'm waiting for input.",
+    previous: "I found three contacts.",
+  };
+  const model = fixture('{"text":"I found three contacts and need your input."}');
+  expect(await report(context, model)).toBe("I found three contacts and need your input.");
+  expect(model.doGenerateCalls[0]?.prompt.at(-1)?.content).toEqual([
+    { type: "text", text: JSON.stringify(context) },
   ]);
 });

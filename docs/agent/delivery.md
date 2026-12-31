@@ -56,7 +56,7 @@ stateDiagram-v2
 | `running`   | Session, optional turn, progress, corrections and notice state                 | Poll `read`. Match session and any known turn. Refuse older progress revisions. Synchronize pending interactions before advancing.               |
 | `paint`     | Final text, evidence references, optional artifacts and first-attempt time     | Revalidate, stamp the row, send and record the acknowledgement. Never start the agent again from this phase.                                     |
 
-The job age limit is 30 minutes for received and ready, 150 minutes for running and paint, measured from intake. A lost Eve result is rendered as an explicit recovery failure. A transient contact error keeps the row. On retirement the gateway attempts to stop a known organizer turn and synchronize its interactions. Finishing atomically deletes the matching pending row and saves an outcome for 24 hours. Consumed fragment markers also last 24 hours but carry no proof of delivery.
+The job age limit is 30 minutes for received and ready, 150 minutes for running and paint, measured from intake. A request that expires in the ready queue gets an expiry message if delivery remains available. A lost Eve result is rendered as an explicit recovery failure. A transient contact error keeps the row. On retirement the gateway attempts to stop a known organizer turn and synchronize its interactions. Finishing atomically deletes the matching pending row and saves an outcome for 24 hours. Consumed fragment markers also last 24 hours but carry no proof of delivery.
 
 ## What people see while waiting
 
@@ -69,7 +69,7 @@ flowchart TD
     G -->|Yes| N[Save the new projection]
     G -->|No| Q[Stay quiet]
     A --> C[Save acknowledgement with job]
-    N --> M{Does the model consider the update useful now?}
+    N --> M{Does the model write an update?}
     M -->|No| Q
     M -->|Yes| V[Recheck the destination and saved job]
     C --> V
@@ -79,8 +79,8 @@ flowchart TD
 
 - Typing is a transient signal, throttled to eight seconds per source and destination. The gateway waits for Eve to admit the job before it announces the objective. Queued follow-ups stay quiet.
 - [Eve progress](../../apps/agent/agent/lib/progress.ts) classifies calls by adapter and validates their outputs. A successful HTTP exchange alone is insufficient. For example, a web call without usable evidence can be `attempted`. An interrupted write can be `unknown`. The [wire projection](../../apps/agent/lib/progress.ts) holds up to 12 milestones and nine file summaries.
-- [Notice selection](../../apps/agent/gateway/progress.ts) compares confirmed lookups and staged files with the previous saved projection. A new result from the same source can matter. Elapsed time and failed attempts alone never trigger a post.
-- The [conversation model](../../apps/agent/gateway/route.ts) decides whether the update merits a post, including during recaps. The gateway saves the projection before asking. Repeated polls and restarts preserve silent decisions.
+- [Notice selection](../../apps/agent/gateway/progress.ts) compares confirmed results and staged files with the previous saved projection. A new result from the same source can matter. Elapsed time and failed attempts alone never trigger a post.
+- The [conversation model](../../apps/agent/gateway/route.ts) sees the new facts and the previous public update. It can write a post or stay silent, including during recaps. The gateway saves the projection before asking. Repeated polls and restarts preserve silent decisions.
 - A pending decision never delays the final reply. The gateway drops a late decision if the job changed. People can ask for status at any time.
 
 ## Committing the final reply

@@ -136,37 +136,48 @@ for d in /wack /wack/{projects,scripts,artifacts,scratch} "$1"; do test ! -L "$d
 install -d -m 0755 /wack
 install -d -m 0700 -o ubuntu /wack/{projects,scripts,artifacts,scratch} "$1"`;
 
+/** Keep the tail of each stream. Log volume never cancels a command. */
+function output() {
+  const capacity = 16 * 1024;
+  let tail = Buffer.alloc(0);
+  const stream = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      tail = Buffer.concat([tail, chunk.subarray(-capacity)]).subarray(-capacity);
+      done();
+    },
+  });
+  return {
+    stream,
+    async text(read: () => Promise<string>) {
+      return (tail.length ? tail : Buffer.from(await read()).subarray(-capacity)).toString();
+    },
+  };
+}
+
 async function execute(
   session: Session,
   program: NativeProgram,
   signal: AbortSignal,
   sudo: boolean,
 ) {
-  const limit = new AbortController();
-  let bytes = 0;
-  const sink = new Writable({
-    write(chunk: Buffer, _encoding, done) {
-      bytes += chunk.byteLength;
-      if (bytes > 32_768) limit.abort();
-      done();
-    },
-  });
+  const stdout = output();
+  const stderr = output();
   const result = await session.runCommand({
     ...(program.cwd && { cwd: program.cwd }),
     args: program.args,
     cmd: "/bin/bash",
     sudo,
     timeoutMs: 240_000,
-    signal: AbortSignal.any([signal, limit.signal]),
-    stdout: sink,
-    stderr: sink,
+    signal,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
   });
-  if (limit.signal.aborted) return { status: "unknown" } as const;
-  const stdout = await result.stdout();
-  const stderr = await result.stderr();
-  if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 32_768)
-    return { status: "unknown" } as const;
-  return { status: "completed", exitCode: result.exitCode, stdout, stderr } as const;
+  return {
+    status: "completed",
+    exitCode: result.exitCode,
+    stdout: await stdout.text(() => result.stdout()),
+    stderr: await stderr.text(() => result.stderr()),
+  } as const;
 }
 
 /** The SDK runs only on the Eve service. No SDK initialization occurs during discovery. */
@@ -197,8 +208,8 @@ export async function openNative(
         if (setup.status !== "completed" || setup.exitCode !== 0)
           return { status: "unavailable" } as const;
         if (!(await authorize())) return { status: "denied" } as const;
-        if (program.input) await session.writeFiles([program.input], { signal });
       }
+      if (program.input) await session.writeFiles([program.input], { signal });
       if (signal.aborted) return { status: "denied" } as const;
       const result = await execute(session, program, signal, false);
       if (!program.output || result.status !== "completed" || result.exitCode !== 0) return result;

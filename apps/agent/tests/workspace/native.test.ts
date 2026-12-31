@@ -414,7 +414,7 @@ test("an interrupted writer keeps the lease until recovery without replaying the
   expect(services.calls).toHaveLength(4);
 });
 
-test("provider failures, cancellation and too much output always close the VM", async () => {
+test("provider failure and cancellation close the VM while verbose commands keep their outcome", async () => {
   const services = await fixture();
   services.session.runCommand = async () => panic("private detail");
   expect(await runNative(scratch, caller(), services)).toEqual({ status: "unknown" });
@@ -430,7 +430,11 @@ test("provider failures, cancellation and too much output always close the VM", 
     stdout.write(Buffer.alloc(32_769));
     return { exitCode: 0, stdout: async () => panic("oversized"), stderr: async () => "" };
   };
-  expect(await runNative(scratch, caller("logs"), services)).toEqual({ status: "unknown" });
+  expect(await runNative(scratch, caller("logs"), services)).toMatchObject({
+    status: "completed",
+    exitCode: 0,
+    stdout: "\0".repeat(16_384),
+  });
   expect(services.stops.map((signal) => signal.aborted)).toEqual([false, false, false]);
 });
 
@@ -447,7 +451,7 @@ test("organizers can create a project and run new programs without deployment se
   expect((await runNative({ task }, caller("public", actor), services)).status).toBe("denied");
   expect((await runNative({ task }, caller(), services)).status).toBe("completed");
   expect(services.calls[1]).toMatchObject({ cwd: "/wack/projects/hack-night.web", sudo: false });
-  expect(services.calls[1]?.args.at(-1)).toBe(task.command);
+  expect(services.calls[1]?.args).toEqual(["--noprofile", "--norc", "-c", task.command, "wack"]);
 });
 
 async function storedOperation(db: Client) {
@@ -569,4 +573,27 @@ test("imports pin binary and text data in the same session and cannot overwrite"
   ]);
   expect(args?.[3]).toContain("ln -T");
   expect(args?.[3]).not.toContain(text);
+});
+
+test("a scratch command can read its requester's staged audio", async () => {
+  const services = await fixture();
+  const ctx = caller();
+  const bytes = Buffer.from("OggS\0clip");
+  const attachment = "/workspace/.eve/attachments/" + hash(bytes).slice(0, 16) + "/upload-1.ogg";
+  const store = new WorkspaceStore(services.db);
+  const created = await store.open(workspaceScope(workspaceOwner(ctx.session)), {
+    version: 1,
+    entries: [
+      { kind: "file", path: attachment, mode: 0o644, mtime: 1, data: bytes.toString("base64") },
+    ],
+  });
+  expect(created.isOk()).toBe(true);
+  const stage = mock(services.session.writeFiles);
+  services.session.writeFiles = stage;
+  const input = { task: { kind: "run", command: "wc -c /tmp/attachment", attachment } } as const;
+  expect((await runNative(input, ctx, services)).status).toBe("completed");
+  expect(stage.mock.calls[0]?.[0]).toEqual([{ path: "/tmp/attachment", content: bytes }]);
+  const other = caller("another", discordAuth({ ...pilot, owner: "100000000000000099" }));
+  expect((await runNative(input, other, services)).status).toBe("denied");
+  expect(stage).toHaveBeenCalledTimes(1);
 });

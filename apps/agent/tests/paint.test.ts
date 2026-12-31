@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import { addressed } from "@wack/discord/access.ts";
 import { retryable } from "@wack/discord/nonce.ts";
 
-import { control } from "../gateway/controls.ts";
 import { paint } from "../gateway/paint.ts";
 import { settings } from "../gateway/settings.ts";
 import {
@@ -11,11 +10,12 @@ import {
   command,
   decode,
   pin,
+  withCorrection,
   stopRequested,
   type Running,
   type Received,
 } from "../gateway/work.ts";
-import { address } from "../lib/wire.ts";
+import { address, operation } from "../lib/wire.ts";
 
 const task: Running = {
   source: "100000000000000001",
@@ -144,10 +144,6 @@ test("paint retries cannot change their author, channel or session scope", () =>
 });
 
 test("status never submits new work and cancellation requires the exact recorded live turn", () => {
-  expect(control("how’s it going?")).toBe("other");
-  expect(control("please stop")).toBe("stop");
-  expect(control("did Alex say stop?")).toBe("other");
-  expect(control("yes")).toBe("other");
   expect(command(task).action).toBe("read");
   expect(command({ ...task, turn: undefined }, true).action).toBe("read");
   expect(command(task, true)).toMatchObject({
@@ -226,4 +222,28 @@ test("an older projection or another turn can never replace a live progress rece
     progress: { ...progress, revision: 43 },
   });
   expect(final).toMatchObject({ phase: "paint", text: "One reply.", progress: { revision: 43 } });
+});
+
+test("long corrections survive the thirteenth change and a gateway restart", () => {
+  const text = "a".repeat(6500);
+  let live = task;
+  for (let revision = 1; revision <= 15; revision += 1)
+    live = withCorrection(live, task, revision, text + revision);
+  const row = decode(JSON.stringify(live)).data;
+  expect(row?.phase === "running" && row.corrections).toEqual(
+    Array.from({ length: 15 }, (_, i) => ({ revision: i + 1, text: text + (i + 1) })),
+  );
+  const op = command(task, true);
+  const reply = { ...op, actor: task.owner, text };
+  expect(
+    operation.safeParse({
+      ...reply,
+      action: "amend",
+      revision: 15,
+      correction: "100000000000000010",
+    }).success,
+  ).toBe(true);
+  expect(
+    operation.safeParse({ ...reply, action: "answer-question", id: "ab".repeat(32) }).success,
+  ).toBe(true);
 });

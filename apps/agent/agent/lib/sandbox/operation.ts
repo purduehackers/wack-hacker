@@ -55,6 +55,14 @@ export function workspaceOwner(session: SandboxSessionContext["session"]) {
     session.parent
   )
     return panic("Missing workspace owner");
+  return personalWorkspace(current);
+}
+
+/** Use the same requester scope for Eve staging and late Discord attachments. */
+export function personalWorkspace(current: {
+  principalId: string;
+  attributes: Readonly<Record<string, string | readonly string[]>>;
+}) {
   return JSON.stringify([
     "personal",
     process.env.DISCORD_BOT_CLIENT_ID,

@@ -16,9 +16,18 @@ verify(import.meta.dir, {
   Trigger: trigger,
   Control: {
     paths: controlPaths,
-    coverage: ["delivered", "uncertain", "retired", "retired", "retired", "delivered", "delivered"],
+    coverage: [
+      "delivered",
+      "uncertain",
+      "retired",
+      "retired",
+      "retired",
+      "delivered",
+      "delivered",
+      "delivered",
+    ],
     requiredSteps: [
-      "Pin Stop Cancelled Advance",
+      "Isolate Restart Pin Stop Cancelled Advance",
       "Report Skip Restart Report Advance Advance",
       "LoseDestination",
       "Pin Record Apply Project Advance Advance",
@@ -42,6 +51,7 @@ verify(import.meta.dir, {
       "stop-branch": "Pin Stop",
       "stop-receipt": "Pin Stop",
       "stop-turn": "Pin ReplaceTask Stop",
+      "session-collision": "Advance Advance Isolate",
     },
   },
   Effect: {

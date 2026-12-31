@@ -184,90 +184,103 @@ function fixture(text = "compare events") {
   };
 }
 
-test.skipIf(!url)(
-  "an organizer's stop survives a lost receipt without generating a reply",
-  async () => {
-    const text = "stop doing whatever you're doing";
-    await using box = fixture(text);
-    box.member.roles.cache.add(organizerRole);
-    box.decision.mockResolvedValue({ kind: "stop" });
-    const thread = box.message.channelId;
-    const task = {
-      phase: "running",
-      parent,
-      channel: thread,
-      thread,
-      owner: "100000000000000006",
-      source: "100000000000000000",
-      session: "session",
-      turn: "turn",
-      at: Date.now(),
-      organizer: false,
-      objective: "Transcribe the recording",
-      notices: { at: Date.now(), sent: [] },
-    };
-    const stops: unknown[] = [];
-    using endpoint = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const input = await Result.tryPromise(() => request.json());
-        const body = operation.safeParse(Result.isOk(input) ? input.value : {});
-        if (!body.success) return new Response("Bad input", { status: 400 });
-        const op = body.data;
-        const pending = { kind: "pending", session: task.session, turn: task.turn };
-        if (op.action === "read") return Response.json(pending);
-        stops.push(op);
-        if (stops.length === 1) return new Response("Unavailable", { status: 503 });
-        return Response.json({
-          ...pending,
-          progress: {
-            phase: "cancellation-requested",
-            revision: 1,
-            changes: 0,
-            blocked: false,
-            updatedAt: Date.now(),
-            milestones: [],
-          },
-        });
-      },
-    });
-    const settings = {
-      DISCORD_BOT_TOKEN: "test",
-      DISCORD_BOT_CLIENT_ID: bot,
-      DISCORD_CHANNEL_IDS: [parent],
-      REDIS_URL: box.redisUrl,
-      EVE_SERVICE_URL: endpoint.url.href,
-      AGENT_INGRESS_SECRET: crypto.randomUUID(),
-    };
-    expect(await box.ledger.acquire()).toBe(true);
-    expect(await box.ledger.admit(task.source, JSON.stringify(task))).toBe(true);
-    const gateway = new Discord(box.client, settings, box.ledger);
-    await gateway.receive(box.message);
-    await gateway.drain();
-    expect(box.decision.mock.calls[0]?.[0]).toBe(text);
-    expect(stops).toEqual([
-      {
-        action: "stop",
-        actor: box.message.author.id,
-        owner: task.owner,
-        source: task.source,
+for (const pendingQuestion of [false, true])
+  test.skipIf(!url)(
+    "an organizer's stop survives a lost receipt " +
+      (pendingQuestion ? "on a question" : "in a thread"),
+    async () => {
+      const text = "stop doing whatever you're doing";
+      await using box = fixture(text);
+      box.member.roles.cache.add(organizerRole);
+      box.decision.mockResolvedValue({ kind: "stop" });
+      const thread = box.message.channelId;
+      const task = {
+        phase: "running",
         parent,
+        channel: thread,
         thread,
-        session: task.session,
-        turn: task.turn,
+        owner: "100000000000000006",
+        source: "100000000000000000",
+        session: "session",
+        turn: "turn",
+        at: Date.now(),
         organizer: false,
-      },
-    ]);
-    expect(box.paints).toHaveLength(0);
-    const successor = new Discord(box.client, settings, box.ledger);
-    await successor.sweep();
-    await successor.drain();
-    expect(stops[1]).toEqual(stops[0]);
-    expect(box.decision).toHaveBeenCalledTimes(1);
-    expect(box.paints.map((post) => post.content)).toEqual(["I requested a stop."]);
-  },
-);
+        objective: "Transcribe the recording",
+        prompt: pendingQuestion ? "ab".repeat(32) : undefined,
+        notices: { at: Date.now(), sent: [] },
+      };
+      const stops: unknown[] = [];
+      using endpoint = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          const input = await Result.tryPromise(() => request.json());
+          const body = operation.safeParse(Result.isOk(input) ? input.value : {});
+          if (!body.success) return new Response("Bad input", { status: 400 });
+          const op = body.data;
+          const pending = { kind: "pending", session: task.session, turn: task.turn };
+          if (op.action === "read") return Response.json(pending);
+          stops.push(op);
+          if (stops.length === 1) return new Response("Unavailable", { status: 503 });
+          return Response.json({
+            ...pending,
+            progress: {
+              phase: "cancellation-requested",
+              revision: 1,
+              changes: 0,
+              blocked: false,
+              updatedAt: Date.now(),
+              milestones: [],
+            },
+          });
+        },
+      });
+      const settings = {
+        DISCORD_BOT_TOKEN: "test",
+        DISCORD_BOT_CLIENT_ID: bot,
+        DISCORD_CHANNEL_IDS: [parent],
+        REDIS_URL: box.redisUrl,
+        EVE_SERVICE_URL: endpoint.url.href,
+        AGENT_INGRESS_SECRET: crypto.randomUUID(),
+      };
+      expect(await box.ledger.acquire()).toBe(true);
+      expect(await box.ledger.admit(task.source, JSON.stringify(task))).toBe(true);
+      if (task.prompt) {
+        const messageId = "100000000000000001";
+        Object.assign(box.message, {
+          type: MessageType.Reply,
+          reference: { messageId, channelId: thread },
+        });
+        expect(
+          await box.ledger.cas("question-message:" + messageId, undefined, task.prompt, 60),
+        ).toBe(true);
+      }
+      const gateway = new Discord(box.client, settings, box.ledger);
+      await gateway.receive(box.message);
+      await gateway.drain();
+      expect(box.decision.mock.calls[0]?.[0]).toBe(text);
+      expect(stops).toEqual([
+        {
+          action: "stop",
+          actor: box.message.author.id,
+          owner: task.owner,
+          source: task.source,
+          parent,
+          thread,
+          session: task.session,
+          turn: task.turn,
+          organizer: false,
+        },
+      ]);
+      expect(box.paints).toHaveLength(0);
+      const successor = new Discord(box.client, settings, box.ledger);
+      await successor.sweep();
+      await successor.drain();
+      expect(stops[1]).toEqual(stops[0]);
+      expect(box.decision).toHaveBeenCalledTimes(1);
+      expect(box.paints.map((post) => post.content)).toEqual(["I requested a stop."]);
+    },
+  );
 
 test.skipIf(!url)(
   "Devver denies direct requests once and ignores ordinary conversation",
@@ -349,6 +362,7 @@ function recapWorker(started: number, redisUrl: string) {
     })),
   };
   const task = { done: false };
+  const starts: unknown[] = [];
   const calls: string[] = [];
   const secret = crypto.randomUUID();
   const endpoint = Bun.serve({
@@ -360,6 +374,7 @@ function recapWorker(started: number, redisUrl: string) {
       const input = await Result.tryPromise(() => request.json());
       const body = operation.safeParse(Result.isOk(input) ? input.value : {});
       if (!body.success) return new Response("Bad input", { status: 400 });
+      if (body.data.action === "start") starts.push(body.data);
       calls.push(body.data.action + " " + URL.parse(request.url)?.pathname);
       return Response.json(
         task.done
@@ -383,6 +398,7 @@ function recapWorker(started: number, redisUrl: string) {
   };
   return {
     calls,
+    starts,
     settings,
     task,
     step,
@@ -396,7 +412,9 @@ test.skipIf(!url)("recap decisions survive restarts and expire at delivery", asy
   await using box = fixture();
   using cleanup = new DisposableStack();
   box.decision.mockResolvedValue({ kind: "work", title: "Compare events", recap: true });
-  const review = spyOn(router, "shouldReport").mockResolvedValue(true);
+  const review = spyOn(router, "report")
+    .mockResolvedValueOnce("I checked both event listings.")
+    .mockResolvedValue("I found the event discussion.");
   cleanup.defer(() => review.mockRestore());
   const started = Date.now();
   const clock = spyOn(Date, "now").mockReturnValue(started);
@@ -415,8 +433,8 @@ test.skipIf(!url)("recap decisions survive restarts and expire at delivery", asy
   expect(calls).toEqual(["start /discord"]);
   expect(box.paints.map((post) => post.content)).toEqual(["I'll compare events."]);
   await poll(gateway, 8000);
-  expect(box.paints[1]?.content).toBe("I checked the website and Discord events.");
-  review.mockResolvedValueOnce(false);
+  expect(box.paints[1]?.content).toBe("I checked both event listings.");
+  review.mockResolvedValueOnce("");
   step.revision += 1;
   step.updatedAt = started + 9000;
   step.milestones.push({ activity: "web", state: "confirmed", at: step.updatedAt });
@@ -431,16 +449,17 @@ test.skipIf(!url)("recap decisions survive restarts and expire at delivery", asy
   step.updatedAt = started + 181_000;
   step.milestones.push({ activity: "history", state: "confirmed", at: step.updatedAt });
   await poll(successor, 181_000);
+  expect(review.mock.calls[2]?.[0].previous).toBe("I checked both event listings.");
   expect(box.paints.map((post) => post.content)).toEqual([
     "I'll compare events.",
-    "I checked the website and Discord events.",
-    "I checked past Discord messages.",
+    "I checked both event listings.",
+    "I found the event discussion.",
   ]);
   for (const post of box.paints) {
     expect(post.flags).toBe(MessageFlags.SuppressNotifications);
     expect(post.allowedMentions).toEqual({ parse: [], repliedUser: false });
   }
-  const pending = Promise.withResolvers<boolean>();
+  const pending = Promise.withResolvers<string>();
   const reviewing = Promise.withResolvers<void>();
   review.mockImplementationOnce(() => {
     reviewing.resolve();
@@ -454,7 +473,7 @@ test.skipIf(!url)("recap decisions survive restarts and expire at delivery", asy
   task.done = true;
   await poll(gateway, 182_000);
   expect(await box.ledger.entries()).toEqual([]);
-  pending.resolve(true);
+  pending.resolve("A late update.");
   await successor.drain();
   await gateway.receive(box.message);
   expect(calls.filter((item) => item === "start /discord")).toHaveLength(1);
@@ -515,4 +534,75 @@ test.skipIf(!url)("a slow Redis reservation cannot extend the nonce window", asy
   expect(box.paints).toHaveLength(0);
   expect(await box.ledger.outcome(source)).toBe("uncertain");
   expect(await box.ledger.entries()).toEqual([]);
+});
+
+test.skipIf(!url)(
+  "independent work starts alongside a pending draft and keeps its own session on restart",
+  async () => {
+    await using box = fixture();
+    const thread = box.message.channelId;
+    const started = Date.now();
+    await using worker = recapWorker(started, box.redisUrl);
+    const draft = {
+      phase: "running",
+      parent,
+      channel: thread,
+      thread,
+      owner: box.message.author.id,
+      source: "100000000000000000",
+      session: "draft",
+      turn: "original",
+      at: started,
+      organizer: false,
+      objective: "Draft outreach",
+      progress: {
+        phase: "waiting-for-approval",
+        revision: 1,
+        changes: 0,
+        blocked: true,
+        updatedAt: started,
+        milestones: [],
+      },
+    };
+    expect(await box.ledger.acquire()).toBe(true);
+    expect(await box.ledger.admit(draft.source, JSON.stringify(draft))).toBe(true);
+    const gateway = new Discord(box.client, worker.settings, box.ledger);
+    await gateway.receive(box.message);
+    await gateway.drain();
+    const next = new Discord(box.client, worker.settings, box.ledger);
+    await next.sweep();
+    await next.drain();
+    expect(worker.starts).toMatchObject([{ source, isolated: true }]);
+    expect((await box.ledger.entries()).find(([id]) => id === draft.source)?.[1]).toBe(
+      JSON.stringify(draft),
+    );
+    expect(box.paints.map((post) => post.content)).toEqual(["I'll compare events."]);
+  },
+);
+
+test.skipIf(!url)("a queued recap that expires gets a visible answer after restart", async () => {
+  await using box = fixture();
+  await using worker = recapWorker(Date.now(), box.redisUrl);
+  const job = {
+    phase: "ready",
+    source,
+    owner: box.message.author.id,
+    thread: box.message.channelId,
+    channel: box.message.channelId,
+    parent,
+    organizer: false,
+    at: Date.now() - 31 * 60_000,
+    isolated: true,
+    recap: true,
+    objective: "Summarize events",
+  };
+  expect(await box.ledger.acquire()).toBe(true);
+  expect(await box.ledger.admit(source, JSON.stringify(job))).toBe(true);
+  for (let i = 0; i < 2; i += 1) {
+    const gateway = new Discord(box.client, worker.settings, box.ledger);
+    await gateway.sweep();
+    await gateway.drain();
+  }
+  expect(worker.starts).toBeEmpty();
+  expect(box.paints[0]?.content).toContain("expired");
 });

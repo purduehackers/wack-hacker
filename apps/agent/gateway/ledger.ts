@@ -84,15 +84,21 @@ export class Ledger {
   }
 
   /** Compare the whole bounded record so concurrent conversations cannot lose an edge. */
-  async cas(key: string, expected: string | undefined, next: string, ttlSeconds: number) {
+  async cas(
+    key: string,
+    expected: string | undefined,
+    next: string | undefined,
+    ttlSeconds: number,
+  ) {
     return this.#apply(
       `local before = redis.call('GET', KEYS[3])
        if (before or '') ~= ARGV[3] then return 0 end
+       if ARGV[4] == '' then return redis.call('DEL', KEYS[3]) end
        redis.call('SET', KEYS[3], ARGV[4], 'EX', ARGV[5])
        return 1`,
       "state:" + key,
       expected ?? "",
-      next,
+      next ?? "",
       String(ttlSeconds),
     );
   }

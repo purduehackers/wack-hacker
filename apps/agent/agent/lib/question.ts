@@ -13,10 +13,12 @@ import {
 import type { Session } from "eve/sessions";
 
 import { discordAuth, recheckAudience } from "../../lib/access.ts";
+import type { Upload } from "../../lib/attachments.ts";
 import type { Question, QuestionAnswer } from "../../lib/wire.ts";
 import { historySources } from "./alexandria.ts";
 import { interactionExpiry } from "./interactions.ts";
 import { answerMemory } from "./updates.ts";
+import { followup } from "./uploads.ts";
 
 /** The entry is rebuilt from Eve on every poll. Never interpret approval choices as questions. */
 function current(
@@ -92,7 +94,7 @@ export async function pendingQuestion(
 export async function answerQuestion(
   session: Pick<Session, "id" | "respond" | "cancel">,
   view: SessionView,
-  op: QuestionAnswer,
+  op: QuestionAnswer & { files?: Upload[] | undefined },
   events: readonly ReceivedEvent[],
 ) {
   const item = current(session, view, events);
@@ -110,8 +112,10 @@ export async function answerQuestion(
     return Response.json({ kind: "rejected" });
   if (op.cancel) await session.cancel({ turnId: item.turnId });
   else {
-    const option = item.request.options?.find((_, i) => String(i + 1) === op.text);
-    const answer = option ? { optionId: option.id } : { text: op.text };
+    const reply = await followup(op);
+    if (reply.isErr()) return Response.json({ kind: "rejected", reason: "files" });
+    const option = item.request.options?.find((_, i) => String(i + 1) === reply.value);
+    const answer = option ? { optionId: option.id } : { text: reply.value };
     await session.respond([{ interactionId: item.interactionId, ...answer }], {
       auth,
       idempotencyKey: "question:" + item.id,

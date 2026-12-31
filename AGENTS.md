@@ -29,7 +29,9 @@ The model decides what a message means and whether it needs tools. The gateway b
 Return evidence and gaps without instructions about which source to try next. Keep access, approval and receipt checks at the tool and delivery boundaries.
 Only the requester can amend a task. An organizer can directly request a stop in the same thread.
 Keep the original source, session and turn through retries. Acknowledge work after admission and a stop request after Eve accepts it.
-The model decides when a new verified result merits an update, including during recaps.
+Route direct replies to questions through the same stop and status decisions. Keep answers and corrections bound to their original task.
+Give independent work a separate session when the same requester has an active task in this thread.
+The model decides whether a new verified result merits an update and writes it, including during recaps.
 Remember reviewed results across restarts. Keep status available on request even when nothing has changed.
 
 ## Provider actions
@@ -42,7 +44,7 @@ Use the action store for every edit and reviewed change. A policy authorization 
 ## Discord thread recaps
 
 The router selects a recap for a quick summary of the current thread. A recap can include a short public comparison.
-Eve gets five model steps for lookups before it must answer with the available evidence.
+Eve decides when it has enough evidence. Recaps keep the same tools as other work.
 
 Only a fetch in the current thread gets the larger quote budget. Keep a digest for each quoted message.
 Check current access and message digests again before reuse and delivery.

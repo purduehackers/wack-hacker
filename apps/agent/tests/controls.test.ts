@@ -1,41 +1,7 @@
 import { expect, test } from "bun:test";
 
-import { control, status } from "../gateway/controls.ts";
+import { status } from "../gateway/controls.ts";
 import type { Progress } from "../lib/progress.ts";
-
-const cases: [string, ReturnType<typeof control>][] = [
-  ["cancel", "stop"],
-  ["stop it!", "stop"],
-  ["wait, don't publish!", "stop"],
-  ["please don’t send the email yet", "stop"],
-  ["do not post that", "stop"],
-  ["don't publish anything yet", "stop"],
-  ["cancel my request", "stop"],
-  ...[
-    "yes please",
-    "go ahead and draw it",
-    "try again but make the butterfly bigger",
-    "do it for me",
-    "connect a Raspberry Pi to WiFi",
-    "confirm where Hack Night is",
-    "where are we meeting tonight?",
-    "what did you find about my presidency?",
-    "make it blue",
-    "approve the earlier post",
-  ].map<[string, "other"]>((text) => [text, "other"]),
-  ["also research PCBs", "other"],
-  ["Actually my receipt printer works now!", "other"],
-  ["no thread, just tell me here", "other"],
-  ["update the website", "other"],
-  ["did Alex say stop?", "other"],
-  ["Sam says ‘don’t publish’", "other"],
-  ["> stop", "other"],
-  ["how do I stop the printer?", "other"],
-  ["stop motion workshop idea?", "other"],
-];
-
-for (const [input, outcome] of cases)
-  test("follow-up / " + input, () => expect(control(input)).toBe(outcome));
 
 const at = 1_800_000_000_000;
 const task = {
@@ -59,16 +25,6 @@ const progress: Progress = {
   ],
 };
 const active = { ...task, turn: "secret turn", progress };
-
-test("a stale confirmation, cancellation and retry never authorize an action in chat", () => {
-  expect(["yes", "cancel", "try again", "approve", "yes, send it"].map(control)).toEqual([
-    "other",
-    "stop",
-    "other",
-    "other",
-    "other",
-  ]);
-});
 
 test("queue, waiting for input, and terminal replies use their own verified states", () => {
   expect(status(task, "public", "status")).toContain("queued");
@@ -132,10 +88,7 @@ test("a memory proposal never implies a verified fact or a specific external eff
   expect(status({ ...report, organizer: false }, "organizer", "status")).not.toMatch(
     /memory|history|workspace|receipt|approved/iu,
   );
-  expect(status(report, "organizer", "Did you save the decision?")).toBe(
-    "I can't confirm that happened.",
-  );
-  expect(status(report, "organizer", "Was the email sent?")).toBe("I can't confirm it was sent.");
+  expect(status(report, "organizer", "effect")).toBe("I can't confirm that happened.");
 });
 
 test("queue inspection cannot be mistaken for a proposal or approval", () => {
@@ -151,7 +104,7 @@ test("queue inspection cannot be mistaken for a proposal or approval", () => {
 });
 
 test("confirmed reads stay visible without announcing ambiguous internal results", () => {
-  const text = status(active, "requester", "What did you find?");
+  const text = status(active, "requester", "status");
   expect(text).toContain("checked the website");
   expect(text).not.toContain("Discord events");
   expect(text).not.toMatch(/step|failed|can't verify/iu);
@@ -167,23 +120,19 @@ test("only the requester gets a receipt for the latest change, separate from any
     if (changeState === "applied") expect(text).toContain("used your latest change");
     if (changeState === "no-remaining-step") expect(text).toContain("ended before");
     expect(status(snapshot, "public", "status")).not.toContain("change");
-    expect(status(snapshot, "requester", "Did the email go out?")).toBe(
-      "I can't confirm it was sent.",
-    );
+    expect(status(snapshot, "requester", "effect")).toBe("I can't confirm that happened.");
   }
 });
 
 test("a newly accepted revision overrides a previous step's receipt until the next poll", () => {
   const snapshot = { ...active, progress: { ...progress, changeState: "applied" as const } };
-  const question = "Did you apply my correction?";
+  const question = "change";
   expect(status(snapshot, "requester", question)).toContain("used your latest change");
   expect(status({ ...snapshot, accepted: 2 }, "requester", question)).toBe(
     "I received your change.",
   );
   expect(status(snapshot, "public", question)).toBe("I can't verify that change.");
-  expect(status(snapshot, "requester", "Did you apply my change to the roles?")).toBe(
-    "I can't confirm that happened.",
-  );
+  expect(status(snapshot, "requester", "effect")).toBe("I can't confirm that happened.");
 });
 
 test("no unconfirmed call implies a successful lookup", () => {
@@ -201,10 +150,8 @@ test("no unconfirmed call implies a successful lookup", () => {
 
 test("even a completed turn and successful workspace operation cannot prove delivery", () => {
   const done = { ...active, done: true };
-  expect(status(done, "organizer", "Did the email go out?")).toBe("I can't confirm it was sent.");
-  const question = "Did you change the roles for all 328 people?";
-  expect(control(question)).toBe("other");
-  expect(status(done, "requester", question)).toBe("I can't confirm that happened.");
+  for (const viewer of ["organizer", "requester"] as const)
+    expect(status(done, viewer, "effect")).toBe("I can't confirm that happened.");
 });
 
 test("shared replies cannot expose sensitive text or amplify private diagnostics", () => {

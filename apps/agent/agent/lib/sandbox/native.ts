@@ -34,7 +34,8 @@ export function organizerComputer(auth: Auth) {
 
 function permitted(task: NativeTask, auth: Auth, target?: NativeTarget) {
   if (!sessionCapability(auth, "workspace.native")) return false;
-  if (task.kind === "run") return !target;
+  if (task.kind === "run")
+    return !target && (!task.attachment || sessionCapability(auth, "workspace.virtual"));
   const current = organizerComputer(auth);
   if (!target || current?.name !== target.name || current.audience !== target.audience)
     return false;

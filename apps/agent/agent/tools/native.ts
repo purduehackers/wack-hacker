@@ -7,7 +7,7 @@ import { organizerRequest, scratchRequest } from "../lib/sandbox/native-program.
 import { executeNative, organizerComputer } from "../lib/sandbox/native.ts";
 
 const instructions =
-  "Run Linux commands with internet access, curl, Python and uv for up to four minutes. Each run starts in a fresh VM. Files and installed packages disappear on exit, so combine setup and processing in one command.";
+  "Run Linux commands with internet access, curl, Python and uv for up to four minutes. Each run starts in a fresh VM. Set attachment to a staged attachment path to read it at /tmp/attachment. Files and installed packages disappear on exit, so combine setup and processing in one command.";
 
 const disposable = defineTool({
   description: instructions,

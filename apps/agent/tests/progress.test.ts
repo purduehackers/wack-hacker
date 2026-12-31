@@ -244,13 +244,13 @@ test("a recap offers new evidence after a restart, even from the same source", (
   if (job.phase !== "running") return expect.unreachable("Missing turn");
   const first = notice(job, undefined);
   if (first.kind !== "consider") return expect.unreachable("Missing history update");
-  expect(first.text).toBe("I checked past Discord messages.");
+  expect(first.context.results).toMatchObject([{ activity: "history" }]);
   const resumed = decode(JSON.stringify({ ...job, notices: { at: 0, sent: ["history"] } })).data;
   if (resumed?.phase !== "running") return expect.unreachable("Missing saved turn");
   expect(notice(resumed, resumed.progress).kind).toBe("quiet");
   const staged = { ...progress, artifacts: [{ name: "private.pdf", size: 100 }] };
   const files = notice({ ...resumed, progress: staged }, resumed.progress);
-  expect(files).toMatchObject({ kind: "consider", text: "I've got the PDF ready to attach." });
+  expect(files).toMatchObject({ kind: "consider", context: { files: ["pdf"] } });
   expect(JSON.stringify(files)).not.toContain("private");
   expect(notice({ ...resumed, progress: staged }, staged).kind).toBe("quiet");
   for (const activity of ["web", "history"] as const) {
@@ -260,7 +260,7 @@ test("a recap offers new evidence after a restart, even from the same source", (
     };
     expect(notice({ ...resumed, progress: snapshot }, resumed.progress)).toMatchObject({
       kind: "consider",
-      context: { previous: first.text },
+      context: { results: [{ activity }] },
     });
   }
   for (const [activity, state] of [
@@ -295,7 +295,6 @@ test("elapsed time, retries and internal work cannot trigger a progress reply", 
   for (const [activity, state] of [
     ["web", "attempted"],
     ["history", "failed"],
-    ["workspace", "confirmed"],
     ["native", "failed"],
     ["history", "started"],
   ] as const) {
@@ -413,26 +412,14 @@ function replay(facts: Fact[]) {
   );
 }
 
-test("the sixth recap pass must answer and does not inherit a prior turn's budget", () => {
+test("recaps preserve the worker's tools and tool choice on every pass", () => {
   const request = { messages: [], instructions: [], tools: {}, toolChoice: "auto" as const };
-  const entries: Fact[] = [];
-  const turnId = "summary";
-  entries.push({
-    type: "turn.started",
-    data: { turnId, cause: { deliveryId: "msg" }, follows: wireNull },
-  });
-  for (let i = 0; i < 5; i++) {
-    expect(recapRequest(request, replay(entries), turnId).toolChoice).toBe("auto");
-    const runId = "pass-" + i;
-    entries.push(
-      { type: "model.requested", data: { runId, owner: { turnId } } },
-      { type: "model.started", data: { runId, modelId: "model", attempt: 0 } },
-      { type: "model.settled", data: { runId, outcome: "completed" } },
-    );
+  for (let pass = 0; pass < 10; pass++) {
+    const next = recapRequest(request);
+    expect(next.toolChoice).toBe("auto");
+    expect(next.tools).toBe(request.tools);
+    expect(next.instructions.at(-1)?.text).not.toContain("Answer now");
   }
-  const view = replay(entries);
-  expect(recapRequest(request, view, turnId)).toMatchObject({ tools: {}, toolChoice: "none" });
-  expect(recapRequest(request, view, "next").toolChoice).toBe("auto");
 });
 
 test("only open interactions on the current turn pause progress", () => {

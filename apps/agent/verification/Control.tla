@@ -5,19 +5,20 @@ EXTENDS Naturals
 \* any boundary. The first task belongs to speaker 1 on branch 1. A later
 \* task can reuse the same owner and session with a new source and turn.
 CONSTANT Fault
-VARIABLES reviewed, lease, admissions, phase, task, revision, correction, actor, branch, bad
-vars == <<reviewed, lease, admissions, phase, task, revision, correction, actor, branch, bad>>
+VARIABLES parallel, reviewed, lease, admissions, phase, task, revision, correction, actor, branch, bad
+vars == <<parallel, reviewed, lease, admissions, phase, task, revision, correction, actor, branch, bad>>
 
 Init ==
   /\ lease = 1 /\ admissions = 0 /\ phase = "idle"
   /\ task = 1 /\ revision = 0
   /\ correction = "none" /\ actor = 0 /\ branch = 0
+  /\ parallel = FALSE
   /\ reviewed = 0 /\ bad = FALSE
 
 Restart ==
   /\ lease = 1
   /\ lease' = 2
-  /\ UNCHANGED <<reviewed, admissions, phase, task, revision, correction, actor, branch, bad>>
+  /\ UNCHANGED <<parallel, reviewed, admissions, phase, task, revision, correction, actor, branch, bad>>
 
 \* Reads and writes in ledger.admit are one atomic operation. A receipt
 \* covers the source after it leaves the pending hash.
@@ -27,7 +28,7 @@ Admit(writer) ==
   /\ admissions' = admissions + 1
   /\ phase' = "received"
   /\ bad' = (bad \/ writer # lease)
-  /\ UNCHANGED <<reviewed, lease, task, revision, correction, actor, branch>>
+  /\ UNCHANGED <<parallel, reviewed, lease, task, revision, correction, actor, branch>>
 
 Terminal == {"delivered", "retired", "uncertain"}
 
@@ -36,7 +37,7 @@ Terminal == {"delivered", "retired", "uncertain"}
 LoseDestination ==
   /\ phase = "running"
   /\ phase' = "retired"
-  /\ UNCHANGED <<reviewed, lease, admissions, task, revision, correction, actor, branch, bad>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, task, revision, correction, actor, branch, bad>>
 
 \* Paint checks how terminal receipts arise. Waiting in running, retries
 \* with the same source and polls without progress are stuttering steps.
@@ -50,7 +51,7 @@ Advance ==
      \/ /\ phase = "paint"
         /\ phase' \in Terminal
   /\ reviewed' = IF phase' = "running" THEN 1 ELSE reviewed
-  /\ UNCHANGED <<lease, admissions, task, revision, correction, actor, branch, bad>>
+  /\ UNCHANGED <<parallel, lease, admissions, task, revision, correction, actor, branch, bad>>
 
 \* Actor 1 owns the task. Actor 2 is a peer. Actor 3 is an organizer.
 \* Only the requester can change the objective.
@@ -59,17 +60,17 @@ Pin ==
   /\ correction = "none"
   /\ actor' \in {1, 2, 3} /\ branch' \in {1, 2}
   /\ correction' \in {"pinned", "stop"}
-  /\ UNCHANGED <<reviewed, lease, admissions, phase, task, revision, bad>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, phase, task, revision, bad>>
 
 ReplaceTask ==
   /\ phase = "running" /\ task = 1
   /\ task' = 2 /\ revision' = 0
-  /\ UNCHANGED <<reviewed, lease, admissions, phase, correction, actor, branch, bad>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, phase, correction, actor, branch, bad>>
 
 CompetingAmendment ==
   /\ phase = "running" /\ revision = 0
   /\ revision' = 1
-  /\ UNCHANGED <<reviewed, lease, admissions, phase, task, correction, actor, branch, bad>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, phase, task, correction, actor, branch, bad>>
 
 \* An accepted stop is a request. Only the terminal outcome confirms it.
 Stop(receipt) ==
@@ -80,13 +81,13 @@ Stop(receipt) ==
   /\ (receipt \/ Fault = "stop-receipt")
   /\ correction' = "requested"
   /\ bad' = (bad \/ actor = 2 \/ branch # 1 \/ task # 1 \/ ~receipt)
-  /\ UNCHANGED <<reviewed, lease, admissions, phase, task, revision, actor, branch>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, phase, task, revision, actor, branch>>
 
 Cancelled ==
   /\ phase = "running" /\ correction = "requested" /\ task = 1
   /\ phase' = "paint" /\ correction' = "cancelled"
   /\ UNCHANGED bad
-  /\ UNCHANGED <<reviewed, lease, admissions, task, revision, actor, branch>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, task, revision, actor, branch>>
 
 Record ==
   /\ phase = "running" /\ correction = "pinned"
@@ -96,7 +97,7 @@ Record ==
   /\ (revision = 0 \/ Fault = "revision")
   /\ correction' = "recorded" /\ revision' = 1
   /\ bad' = (bad \/ actor # 1 \/ branch # 1 \/ task # 1 \/ revision # 0)
-  /\ UNCHANGED <<reviewed, lease, admissions, phase, task, actor, branch>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, phase, task, actor, branch>>
 
 \* An accepted change can miss the last step. Only a later execution
 \* step on the pinned turn can establish application of this change.
@@ -105,13 +106,13 @@ Apply ==
   /\ (task = 1 \/ Fault = "turn")
   /\ correction' = "applied"
   /\ bad' = (bad \/ task # 1)
-  /\ UNCHANGED <<reviewed, lease, admissions, phase, task, revision, actor, branch>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, phase, task, revision, actor, branch>>
 
 Project(reader) ==
   /\ phase = "running" /\ correction \in {"recorded","applied"}
   /\ (reader = 1 \/ Fault = "reader") /\ (task = 1 \/ Fault = "projection")
   /\ correction' = "projected" /\ bad' = (bad \/ reader # 1 \/ task # 1)
-  /\ UNCHANGED <<reviewed, lease, admissions, phase, task, revision, actor, branch>>
+  /\ UNCHANGED <<parallel, reviewed, lease, admissions, phase, task, revision, actor, branch>>
 
 \* The opener and three distinct result batches exercise both model choices across a handoff.
 \* A decision consumes the batch even if the model selects silence.
@@ -124,14 +125,23 @@ Report(id, confirmed, waiting, selected) ==
   /\ (selected \/ Fault = "ignored-silence")
   /\ reviewed' = id
   /\ bad' = (bad \/ phase # "running" \/ id <= reviewed \/ ~confirmed \/ waiting \/ ~selected)
-  /\ UNCHANGED <<lease, admissions, phase, task, revision, correction, actor, branch>>
+  /\ UNCHANGED <<parallel, lease, admissions, phase, task, revision, correction, actor, branch>>
 
 Skip ==
   /\ phase = "running" /\ correction # "requested" /\ reviewed < 4
   /\ reviewed' = reviewed + 1
-  /\ UNCHANGED <<lease, admissions, phase, task, revision, correction, actor, branch, bad>>
+  /\ UNCHANGED <<parallel, lease, admissions, phase, task, revision, correction, actor, branch, bad>>
+
+\* A second request must leave the first session available for a targeted stop.
+Isolate(separate) ==
+  /\ phase = "running" /\ task = 1 /\ ~parallel
+  /\ (separate \/ Fault = "session-collision")
+  /\ parallel' = TRUE
+  /\ bad' = (bad \/ ~separate)
+  /\ UNCHANGED <<reviewed, lease, admissions, phase, task, revision, correction, actor, branch>>
 
 Next ==
+  \/ Isolate(TRUE) \/ Isolate(FALSE)
   \/ Restart \/ Admit(1) \/ Admit(2) \/ Advance \/ LoseDestination
   \/ Pin \/ ReplaceTask \/ CompetingAmendment \/ Record \/ Apply
   \/ Stop(TRUE) \/ Stop(FALSE) \/ Cancelled

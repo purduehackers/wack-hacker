@@ -40,6 +40,7 @@ export const progress = z.strictObject({
           "tool",
         ]),
         lookup: z.literal(true).optional(),
+        count: z.int().nonnegative().optional(),
         state: z.enum(["planned", "started", "attempted", "confirmed", "failed", "unknown"]),
         at: z.int().nonnegative(),
       }),

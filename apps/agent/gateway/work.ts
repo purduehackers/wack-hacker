@@ -29,7 +29,7 @@ const destination = {
   memory: z.array(memoryRef).max(8).optional(),
 };
 // Older rows also stored a list of source categories. The saved projection now identifies each result.
-const notices = z.object({ at: z.int().nonnegative() }).optional();
+const notices = z.object({ at: z.int().nonnegative(), last: z.string().optional() }).optional();
 const snapshot = base.extend({
   ...destination,
   objective: z.string().max(80).optional(),
@@ -51,6 +51,7 @@ export const work = z.discriminatedUnion("phase", [
   }),
   request.extend({
     phase: z.literal("ready"),
+    isolated: z.literal(true).optional(),
     recap: z.literal(true).optional(),
     notices,
     ...destination,
@@ -97,7 +98,7 @@ export function before(a: string, b: string) {
 
 /** Only a direct request in a thread can refer to a different speaker's live task. */
 function activeTasks(records: Work[], job: Received) {
-  const shared = job.channel !== job.parent && !job.implicit;
+  const shared = job.channel !== job.parent && (!job.implicit || !!job.answerTo);
   return records.filter(
     (item): item is Running =>
       item.phase === "running" &&
@@ -127,20 +128,23 @@ export function withCorrection(
     ...job,
     turn: target.turn,
     accepted: revision,
-    corrections: [...(job.corrections ?? []).slice(-11), { revision, text }],
+    corrections: [...(job.corrections ?? []), { revision, text }],
   };
 }
 
 /** Pin the turn before routing. A pin identifies a target without granting control. */
 export function pin(job: Received, records: Work[], replySource?: string) {
-  const matches = activeTasks(records, job);
+  const eligible = activeTasks(records, job);
+  const own = eligible.filter((item) => item.owner === job.owner);
+  const matches = job.answerTo
+    ? eligible.filter((item) => item.prompt === job.answerTo)
+    : job.reference
+      ? eligible.filter((item) => item.source === job.reference || item.source === replySource)
+      : own.length
+        ? own
+        : eligible;
   const current = matches[0];
-  if (
-    matches.length === 1 &&
-    current &&
-    (!job.reference || job.reference === current.source || replySource === current.source) &&
-    before(current.source, job.source)
-  ) {
+  if (matches.length === 1 && current && before(current.source, job.source)) {
     job.target = {
       source: current.source,
       session: current.session,
@@ -241,6 +245,15 @@ function pending(
   };
 }
 
+const failures = {
+  session: "I lost the session for this task. I can't verify its outcome.",
+  worker: "The worker stopped before it could finish the task.",
+  files: "I couldn't verify the files for this reply, so I held them back.",
+  reply: "The task ended without a readable answer.",
+  history: "I couldn't recheck the Discord messages used for this answer.",
+  memory: "I couldn't recheck the saved information used for this answer.",
+};
+
 /** Never regress a projection or replace a live turn with a late queue acknowledgement. */
 export function advance(job: Ready | Running, result: z.output<typeof response>): Work {
   if (result.kind === "amended" || result.kind === "rejected" || result.kind === "audit")
@@ -274,10 +287,7 @@ export function advance(job: Ready | Running, result: z.output<typeof response>)
     progress: state,
   };
   if (result.kind === "pending") return pending(job, target, result);
-  const text =
-    result.kind === "answer"
-      ? result.text
-      : "I couldn't recover the result. I won't repeat the request.";
+  const text = result.kind === "answer" ? result.text : failures[result.reason ?? "session"];
   return {
     ...target,
     phase: "paint",
