@@ -2,13 +2,23 @@
 
 import { expect, spyOn, test } from "bun:test";
 
+import { wackDevverId, wackHackerId } from "@wack/discord/constants.ts";
+import { canUseBot, stagingDenied } from "@wack/discord/staging.ts";
 import { panic, Result } from "better-result";
 import { RedisClient } from "bun";
-import { ChannelType, Client, Message, MessageFlags, type MessageCreateOptions } from "discord.js";
+import {
+  ChannelType,
+  Client,
+  Message,
+  MessageFlags,
+  MessageType,
+  type MessageCreateOptions,
+} from "discord.js";
 
 import { Discord } from "../gateway/discord.ts";
 import { Ledger } from "../gateway/ledger.ts";
 import * as router from "../gateway/route.ts";
+import { settings } from "../gateway/settings.ts";
 import { checkBinding } from "../gateway/work.ts";
 import { guildId, organizerRole } from "../lib/access.ts";
 import { operation } from "../lib/wire.ts";
@@ -17,6 +27,44 @@ const bot = "100000000000000001";
 const parent = "100000000000000002";
 const source = "100000000000000003";
 const url = process.env.REDIS_TEST_URL;
+
+function staging(whitelist?: string) {
+  const result = settings.safeParse({
+    DISCORD_BOT_TOKEN: "fixture",
+    DISCORD_BOT_CLIENT_ID: bot,
+    DISCORD_CHANNEL_IDS: parent,
+    VERCEL_TARGET_ENV: "staging",
+    STAGING_WHITELIST: whitelist,
+    REDIS_URL: "redis://127.0.0.1",
+    EVE_SERVICE_URL: "http://127.0.0.1:2000",
+    AGENT_INGRESS_SECRET: crypto.randomUUID(),
+  });
+  return result.success ? result.data : panic("Invalid staging settings");
+}
+
+test("staging admits exact Discord IDs only, even when Vercel metadata is absent", () => {
+  const actor = "100000000000000005";
+  for (const value of [undefined, "", " ", "*", actor + ",*", "<@" + actor + ">", actor + "1"]) {
+    const config = staging(value);
+    expect(canUseBot(config, actor)).toBe(false);
+    expect(
+      canUseBot(
+        { ...config, VERCEL_TARGET_ENV: undefined, DISCORD_BOT_CLIENT_ID: wackDevverId },
+        actor,
+      ),
+    ).toBe(false);
+    expect(
+      canUseBot(
+        { ...config, VERCEL_TARGET_ENV: "production", DISCORD_BOT_CLIENT_ID: wackHackerId },
+        actor,
+      ),
+    ).toBe(true);
+  }
+  const config = staging(source + ", " + actor + " ");
+  expect(canUseBot(config, actor)).toBe(true);
+  expect(canUseBot(config, source)).toBe(true);
+  expect(canUseBot(config, parent)).toBe(false);
+});
 
 test("gateway health uses an authenticated read outside any human session", async () => {
   const secret = crypto.randomUUID();
@@ -220,6 +268,72 @@ test.skipIf(!url)(
     expect(box.paints.map((post) => post.content)).toEqual(["I requested a stop."]);
   },
 );
+
+test.skipIf(!url)(
+  "Devver denies direct requests once and ignores ordinary conversation",
+  async () => {
+    await using box = fixture();
+    const gateway = new Discord(box.client, staging(), box.ledger);
+    expect(await box.ledger.acquire()).toBe(true);
+    const denied = box.message;
+    await Promise.all([gateway.receive(denied), gateway.receive(denied)]);
+    expect(box.paints).toEqual([
+      {
+        content: "You’re not on the staging whitelist. Use Wack Hacker instead.",
+        allowedMentions: { parse: [], repliedUser: false },
+        nonce: source,
+        enforceNonce: true,
+        reply: { messageReference: source, failIfNotExists: true },
+      },
+    ]);
+    const next = "100000000000000010";
+    Object.assign(denied, { id: next, content: "hey everyone" });
+    denied.mentions.users.clear();
+    expect(await gateway.receive(denied)).toBe(false);
+    expect(box.paints).toHaveLength(1);
+    const prompt = "100000000000000011";
+    Object.assign(denied, {
+      type: MessageType.Reply,
+      reference: { messageId: prompt, channelId: denied.channelId },
+    });
+    expect(await box.ledger.cas("question-message:" + prompt, undefined, "ab".repeat(32), 60)).toBe(
+      true,
+    );
+    expect(await gateway.receive(denied)).toBe(false);
+    expect(box.paints[1]).toMatchObject({ content: stagingDenied, nonce: next });
+    expect(await box.ledger.entries()).toEqual([]);
+    expect(box.decision).not.toHaveBeenCalled();
+  },
+);
+
+test.skipIf(!url)("a listed member can still ask Devver a question", async () => {
+  await using box = fixture();
+  const gateway = new Discord(box.client, staging(box.message.author.id), box.ledger);
+  expect(await box.ledger.acquire()).toBe(true);
+  box.decision.mockResolvedValue({ kind: "reply", text: "Hello!" });
+  expect(await gateway.receive(box.message)).toBe(true);
+  await gateway.drain();
+  expect(box.paints[0]?.content).toBe("Hello!");
+});
+
+test.skipIf(!url)("a staging restart retires queued requests from removed users", async () => {
+  await using box = fixture();
+  const gateway = new Discord(box.client, staging(), box.ledger);
+  expect(await box.ledger.acquire()).toBe(true);
+  const raw = JSON.stringify({
+    phase: "received",
+    source,
+    parent,
+    channel: box.message.channelId,
+    owner: box.message.author.id,
+    at: Date.now(),
+  });
+  expect(await box.ledger.admit(source, raw)).toBe(true);
+  await gateway.sweep();
+  await gateway.drain();
+  expect(await box.ledger.outcome(source)).toBe("retired");
+  expect(box.paints).toHaveLength(0);
+});
 
 test.skipIf(!url)("a long turn reports progress once across a restart", async () => {
   await using box = fixture();

@@ -2,6 +2,7 @@
 
 import { includesChannel } from "@wack/discord/ids.ts";
 import { retryable } from "@wack/discord/nonce.ts";
+import { canUseBot, stagingDenied } from "@wack/discord/staging.ts";
 import { Result } from "better-result";
 import { type Client, MessageFlags } from "discord.js";
 import { z } from "zod";
@@ -122,6 +123,7 @@ export class Interactions {
   }
 
   #enabled(job: Running, capability?: Approval["capability"]) {
+    if (!canUseBot(this.#config, job.owner)) return false;
     if (!includesChannel(this.#config.DISCORD_CHANNEL_IDS, job.parent)) return false;
     return permits(job.organizer, capability === "public.create" ? "public" : "organizers");
   }
@@ -384,6 +386,10 @@ export class Interactions {
     )
       return;
     await button.deferUpdate();
+    if (!canUseBot(this.#config, button.user.id)) {
+      await button.followUp({ flags: MessageFlags.Ephemeral, content: stagingDenied });
+      return;
+    }
     const accepted = await this.#submit(button, id, option);
     if (!accepted && (await this.#ledger.renew()))
       await button.followUp({

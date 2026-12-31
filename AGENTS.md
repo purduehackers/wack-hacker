@@ -178,3 +178,9 @@ If the ASD-STE100 skill is available, use it when you write or revise substantia
 - Replace diagnostic placeholders with project-specific names and types.
 - Run Oxfmt and Oxlint after each correction.
 <!-- oxray:comments:end -->
+
+## Staging access
+
+Wack Devver and the Vercel staging environment require an exact Discord user ID in `STAGING_WHITELIST`.
+Both Discord clients enforce this rule before user actions. Roles and channel access cannot bypass it.
+Only the gateway replies to denied guild messages. Passive events stay silent.

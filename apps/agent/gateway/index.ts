@@ -2,6 +2,7 @@
 
 import { includesChannel } from "@wack/discord/ids.ts";
 import { guildId, recheckMember } from "@wack/discord/members.ts";
+import { canUseBot } from "@wack/discord/staging.ts";
 import { Result } from "better-result";
 import { RedisClient } from "bun";
 import {
@@ -114,13 +115,15 @@ function watchFeedback(
   client.on(Events.MessageReactionAdd, (reaction, user) =>
     tasks.track(async () => {
       const { message, emoji } = reaction;
-      if (user.bot || message.guildId !== guildId || !emoji.name) return;
+      if (user.bot || message.guildId !== guildId || !emoji.name || !canUseBot(config, user.id))
+        return;
       const raw = await ledger.read("feedback:" + message.id);
       if (!raw) return;
       const event = Result.try((): unknown => JSON.parse(raw));
       const task = operation.safeParse(event.unwrapOr({})).data;
       if (
         task?.action !== "finish" ||
+        !canUseBot(config, task.owner) ||
         task.thread !== message.channelId ||
         !includesChannel(config.DISCORD_CHANNEL_IDS, task.parent)
       )
