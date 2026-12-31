@@ -32,6 +32,7 @@ Return evidence and gaps without instructions about which source to try next. Ke
 
 Lookups and reversible edits need no approval card. Communications, destructive changes and broad changes require review.
 The requester reviews the recipients and draft before sending single or bulk email. Recheck a saved broadcast before dispatch.
+Bind a broadcast approval to its audience ID. A requester can cancel the original card without reloading the draft.
 Use the action store for every edit and reviewed change. A policy authorization records the acting principal without a Discord click.
 
 ## Discord thread recaps

@@ -25,34 +25,50 @@ const broadcast = z.object({
   html: z.string().nullish(),
 });
 
-/** Resend sends a saved broadcast by ID. Bind the displayed draft to the same fingerprint at dispatch. */
-export async function reviewPayload(
-  op: Pick<OperationInfo, "key">,
-  input: z.JSONType,
-  {
-    read = fetch,
-    recovery = false,
-  }: { read?: (url: string, init: RequestInit) => Promise<Response>; recovery?: boolean } = {},
-) {
-  if (op.key !== "resend__send-broadcast") return Result.ok(input);
-  const args = z.record(z.string(), jsonType()).safeParse(input).data;
-  const id = z.uuid().safeParse(args?.broadcastId ?? args?.broadcast_id ?? args?.id).data;
+/** A dashboard link supplies only an ID. The API host stays fixed. */
+const broadcastId = z
+  .string()
+  .transform((value) => {
+    const url = URL.parse(value);
+    return url?.origin === "https://resend.com" && url.pathname.startsWith("/broadcasts/")
+      ? url.pathname.slice("/broadcasts/".length)
+      : value;
+  })
+  .pipe(z.uuid());
+
+type Read = (url: string, init: RequestInit) => Promise<Response>;
+
+async function resend(path: string, read: Read = fetch) {
   const token = process.env.RESEND_API_KEY;
-  if (!args || !id || !token) return Result.err(new DraftUnavailable());
-  const result = await Result.tryPromise({
-    try: async () => {
-      const response = await read("https://api.resend.com/broadcasts/" + id, {
+  if (!token) return Result.err(new DraftUnavailable());
+  return Result.tryPromise({
+    try: async (): Promise<unknown> => {
+      const response = await read("https://api.resend.com/" + path, {
         headers: { Authorization: "Bearer " + token },
         redirect: "error",
         signal: AbortSignal.timeout(5000),
       });
-      return response.ok && broadcast.safeParse(await response.json()).data;
+      return response.ok && response.json();
     },
     catch: () => new DraftUnavailable(),
   });
-  if (result.isErr()) return result;
-  if (!result.value) return Result.err(new DraftUnavailable());
-  const { status, ...draft } = result.value;
+}
+
+/** Resend sends a saved broadcast by ID. Bind the displayed draft to the same fingerprint at dispatch. */
+export async function reviewPayload(
+  op: Pick<OperationInfo, "key">,
+  input: z.JSONType,
+  { read = fetch, recovery = false }: { read?: Read; recovery?: boolean } = {},
+) {
+  if (op.key !== "resend__send-broadcast") return Result.ok(input);
+  const args = z.record(z.string(), jsonType()).safeParse(input).data;
+  const id = broadcastId.safeParse(args?.broadcastId ?? args?.broadcast_id ?? args?.id).data;
+  if (!args || !id) return Result.err(new DraftUnavailable());
+  const result = await resend("broadcasts/" + id, read);
+  if (result.isErr()) return Result.err(result.error);
+  const parsed = broadcast.safeParse(result.value);
+  if (!parsed.success) return Result.err(new DraftUnavailable());
+  const { status, ...draft } = parsed.data;
   if (
     (!recovery && status !== "draft") ||
     draft.id !== id ||
@@ -62,6 +78,22 @@ export async function reviewPayload(
     return Result.err(new DraftUnavailable());
   const payload = jsonType().safeParse({ ...args, draft });
   return payload.success ? Result.ok(payload.data) : Result.err(new DraftUnavailable());
+}
+
+/** A segment label is display text. The action record always binds the original segment ID. */
+export async function broadcastPreview(input: z.JSONType) {
+  if (!z.util.isObject(input) || !z.util.isObject(input.draft)) return input;
+  const draft = input.draft;
+  const id = z.uuid().safeParse(draft.segment_id ?? draft.audience_id).data;
+  if (!id) return input;
+  const result = await resend("segments/" + id);
+  if (result.isErr()) return input;
+  const segment = z
+    .object({ id: z.literal(id), name: z.string().trim().min(1) })
+    .safeParse(result.value);
+  return segment.success
+    ? { ...input, draft: { ...draft, to: segment.data.name + " (" + id + ")" } }
+    : input;
 }
 
 const names = new Map(
@@ -149,12 +181,28 @@ function heading(
   return capitalize(operation) + item + " in " + provider;
 }
 
+const mailMetadata = new Set([
+  "id",
+  "broadcastId",
+  "broadcast_id",
+  "context",
+  "llm_model",
+  "conversation_id",
+  "idempotencyKey",
+]);
 function mailPreview(fields: Record<string, z.JSONType>, broadcast: boolean) {
   const { draft, ...options } = fields;
   const mail = broadcast && z.util.isObject(draft) ? { ...options, ...draft } : fields;
-  const { text, html, ...envelope } = mail;
+  const { text, html, to, segment_id, audience_id, from, subject, ...rest } = mail;
+  const envelope = { to: to ?? segment_id ?? audience_id, from, subject, ...rest };
+  const visible: Record<string, z.JSONType> = {};
+  for (const [key, value] of Object.entries(envelope)) {
+    if (mailMetadata.has(key) || value == undefined || (Array.isArray(value) && !value.length))
+      continue;
+    visible[key] = value;
+  }
   const title = broadcast ? "Send this broadcast draft" : "Send this email draft";
-  return [title, change(envelope), text && change(text), html && change(html)]
+  return [title, change(visible), text && change(text), html && change(html)]
     .filter(Boolean)
     .join("\n\n");
 }

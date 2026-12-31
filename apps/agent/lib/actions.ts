@@ -197,7 +197,21 @@ export class ActionStore {
   ): Promise<Outcome> {
     const parsed = request.safeParse(input);
     if (!parsed.success || !z.boolean().safeParse(approve).success) return fail("invalid");
-    const proposal = parsed.data;
+    return this.decideBound(parsed.data, actorId, approve, check);
+  }
+
+  /** A reviewer can decline the original card even if the provider can no longer load its draft. */
+  async decline(record: ActionRecord, actorId: string, check: Recheck): Promise<Outcome> {
+    if (!matches(record)) return fail("invalid");
+    return this.decideBound(record, actorId, false, check);
+  }
+
+  private async decideBound(
+    proposal: Proposal,
+    actorId: string,
+    approve: boolean,
+    check: Recheck,
+  ): Promise<Outcome> {
     if (!mayDecide(proposal, actorId)) return fail("forbidden");
     const existing = await this.bound(proposal);
     if (Result.isError(existing)) return existing;

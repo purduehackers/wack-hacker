@@ -68,8 +68,11 @@ verify(import.meta.dir, {
       "executing",
       "executing",
       "executing",
+      "executing",
+      "denied",
     ],
     requiredSteps: [
+      "Evaluate Decline Crash Resume",
       "Approve Revoke Invalidate",
       "Approve Cancel",
       "Evaluate Cancel",

@@ -55,7 +55,7 @@ async function reserveEdit(op: OperationInfo, scope: Subject, input: z.JSONType,
 
 /** Only publish tools this Discord session can actually use. */
 export function connection(
-  { session, turn, view }: DynamicContext,
+  { session, turn, view }: Pick<DynamicContext, "session" | "turn" | "view">,
   domain: string,
   server: Server,
 ) {

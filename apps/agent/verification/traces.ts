@@ -450,6 +450,7 @@ function providerPaths() {
 function approvalPaths() {
   const cases = [
     ["resend__send-email", "communication", "ask_requester"],
+    ["resend__send-broadcast", "communication", "ask_requester"],
     ["discord__delete_channel", "destructive", "ask_second_organizer"],
     ["discord__bulk_delete_messages", "destructive", "ask_second_admin"],
     ["linear__DeleteIssue", "destructive", "ask_second_organizer"],
@@ -501,6 +502,31 @@ function approvalPaths() {
       "Dispatch",
     );
   });
+}
+
+/** A crash after Cancel must resume with the same denial and zero sends. */
+function declinedBroadcast() {
+  const op = remote.get("resend__send-broadcast");
+  assert.ok(op);
+  const { risk } = operationRequest(op, scope, { broadcastId: "draft" }, ids);
+  const binding = { effect: "communication", risk, policy: reviewer(risk), sends: 0 };
+  const denied = phases(action, "submit", "reject").map((state, index) => ({
+    ...binding,
+    ...state,
+    approver: index === 2 ? "owner" : "none",
+  }));
+  const settled = denied.at(-1);
+  assert.ok(settled);
+  return via(
+    [
+      ...denied.slice(0, -1),
+      ...phases(resume, "crash", "denied").map(({ phase }) => ({ ...settled, resume: phase })),
+    ],
+    "Evaluate",
+    "Decline",
+    "Crash",
+    "Resume",
+  );
 }
 
 function verifyDiscordPolicy() {
@@ -644,6 +670,7 @@ export function effectPaths() {
     lostAudience(),
     ...providerPaths(),
     ...approvalPaths(),
+    declinedBroadcast(),
   ];
 }
 

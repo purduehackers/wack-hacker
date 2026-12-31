@@ -71,7 +71,11 @@ flowchart TD
 
 [Hunter](../../apps/agent/agent/connections/hunter.ts) sends its API key as a header. Email count, domain search, email finder and email verifier use organization read access. Saving leads requires separate review. A found address is only evidence for the lookup. Verify the intended person and recipient set before requesting a send.
 
-[Resend](../../apps/agent/agent/connections/resend.ts) can look up contacts or prepare a broadcast draft without a review. Both single and bulk sends require the requester to approve a [draft preview](../../apps/agent/agent/lib/providers/review.ts) with its recipients, subject and message. For a saved broadcast, Wack loads the [Resend draft](https://resend.com/docs/api-reference/broadcasts/get-broadcast) by ID. The approval fingerprint covers the audience, sender, subject and body. Wack reads the draft again before claiming the send. A different draft invalidates the approval. The [Cloudflare email endpoint](https://developers.cloudflare.com/api/email-sending/methods/send/) also uses requester review. Provider acceptance does not establish delivery.
+[Resend](../../apps/agent/agent/connections/resend.ts) can look up contacts or prepare a broadcast draft without a review. Single and bulk sends require the requester to approve a [draft preview](../../apps/agent/agent/lib/providers/review.ts) with recipients, subject and message. The [Cloudflare email endpoint](https://developers.cloudflare.com/api/email-sending/methods/send/) also uses requester review.
+
+Wack loads a [saved broadcast](https://resend.com/docs/api-reference/broadcasts/get-broadcast) by ID or dashboard link. The card shows the audience ID and the [segment name](https://resend.com/docs/api-reference/segments/get-segment) when available. The approval fingerprint covers the audience ID, sender, subject and body. Wack checks the draft again at approval and before dispatch. A changed draft invalidates the approval.
+
+Cancel uses the original card even when Resend is unavailable. A replacement worker can replay that decision without sending the broadcast. Provider acceptance does not establish delivery.
 
 [Receipt classification](../../apps/agent/agent/lib/providers/receipt.ts) inspects nested errors, bounces, rejected recipients and delivery details.
 

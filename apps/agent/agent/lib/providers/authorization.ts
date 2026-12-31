@@ -28,12 +28,12 @@ import {
   type Recheck,
 } from "../../../lib/approvals.ts";
 import { actionRisk, approvalNote, decide } from "../../../lib/policy.ts";
-import { approval, subject, type Subject } from "../../../lib/wire.ts";
-import type { PendingProposal } from "../interaction-policy.ts";
+import { approval, subject, type Decision, type Subject } from "../../../lib/wire.ts";
+import type { PendingProposal, StoredReview } from "../interaction-policy.ts";
 import { operations, configured, permission, type OperationInfo } from "./catalog.ts";
 import { discordOperations, mediaTools } from "./discord.ts";
 import { blast, remote } from "./policy.ts";
-import { providerReview, reviewPayload } from "./review.ts";
+import { broadcastPreview, providerReview, reviewPayload } from "./review.ts";
 import { cloudAction, sendsCloudMail } from "./scope.ts";
 
 /** Redis and session history cannot establish fresh administrator access. */
@@ -137,13 +137,35 @@ export async function editRequest(
   return (await store.edit(proposal, check)).map(() => proposal);
 }
 
+/** Cancelling a saved broadcast only needs the original card. A retry can repeat the same denial. */
+async function broadcastCancellation(
+  store: ActionStore,
+  scope: Subject,
+  ids: Coordinates,
+  cancel: boolean,
+) {
+  const saved = await store.read(ids);
+  if (saved.isErr()) return saved.error.reason === "missing" ? "preview" : "unavailable";
+  const prior = saved.value;
+  if (!cancel && prior.status !== "denied") return "preview";
+  if (
+    prior.provider !== "integration" ||
+    prior.principalId !== scope.owner ||
+    prior.destination !== scope.parent ||
+    prior.interactionId !== ids.interactionId
+  )
+    return "closed";
+  return prior;
+}
+
 /** A lost button acknowledgement must recover the same proposal without executing the tool again. */
 export async function providerProposal(
   scope: Subject,
   entry: Interaction,
   sessionId: string,
   expiresAt: number,
-): Promise<PendingProposal | "unavailable" | "closed"> {
+  decision?: Decision["decision"],
+): Promise<PendingProposal | StoredReview | "unavailable" | "closed"> {
   const call = entry.call;
   if (!call) return "closed";
   const attachment = call.name.startsWith("discord_") && mediaTools.has(call.name.slice(8));
@@ -153,25 +175,30 @@ export async function providerProposal(
   if (!op) return attachment ? "unavailable" : "closed";
   const { resource, effect } = operationFacts(op, call.input);
   if (effect === "read" || effect === "edit") return "closed";
-  const parsed = op.spec.input.safeParse(call.input);
-  if (!parsed.success) return "closed";
+  const json = jsonType().safeParse(op.spec.input.safeParse(call.input).data);
+  if (!json.success) return "closed";
   const store = actionStore();
   if (!store) return "unavailable";
-  const json = jsonType().safeParse(parsed.data);
-  if (!json.success) return "closed";
-  const draft = await reviewPayload(op, json.data);
-  if (draft.isErr()) return "unavailable";
-  const input = operationRequest(op, scope, draft.value, {
+  const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, json.data);
+  const ids = {
     sessionId,
     turnId: entry.turnId,
     callId: call.callId,
     interactionId: entry.interactionId,
     expiresAt,
-  });
-  const text =
-    approvalNote(resource, effect) + providerReview(op, draft.value, blast(op, json.data));
+  };
+  const broadcast = op.key === "resend__send-broadcast" && decision !== "approve";
+  if (broadcast) {
+    const prior = await broadcastCancellation(store, scope, ids, decision === "deny");
+    if (prior === "closed" || prior === "unavailable") return prior;
+    if (prior !== "preview") return { record: prior, check };
+  }
+  const draft = await reviewPayload(op, json.data);
+  if (draft.isErr()) return "unavailable";
+  const input = operationRequest(op, scope, draft.value, ids);
+  const preview = broadcast ? await broadcastPreview(draft.value) : draft.value;
+  const text = approvalNote(resource, effect) + providerReview(op, preview, blast(op, json.data));
   if (!approval.shape.text.safeParse(text).success) return "closed";
-  const check = (actor: string) => operatorAllowed(op, scope, actor, undefined, json.data);
   const record = await store.propose(input, check);
   if (Result.isError(record))
     return record.error.reason === "unavailable" ? "unavailable" : "closed";
